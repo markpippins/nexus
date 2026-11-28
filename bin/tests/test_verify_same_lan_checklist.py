@@ -42,7 +42,7 @@ _spec.loader.exec_module(vscl)
 
 NOW = datetime(2026, 11, 10, 12, 0, 0)
 FRESH = "2026-11-10 11:50:00"   # 10 min ago
-STALE = "2026-11-10 08:00:00"   # 4 h ago: stale for the 10-min sync tier
+STALE = "2026-11-09 08:00:00"   # 28 h ago: stale for the 26h daily sync tier
 JOURNAL_OK = "Starting x.service...\nFinished x.service."
 JOURNAL_FAIL = ("Starting x.service...\n"
                 "sync-pg-to-vanadium.service: Failed with result 'exit-code'.\n"
@@ -141,6 +141,38 @@ class Helpers(Base):
         self.assertEqual(vscl.last_meaningful_line("a\n\n  \n"), "a")
 
 
+class LogWindow(Base):
+    def test_lines_since_drops_earlier_runs(self):
+        text = ("[2026-11-25_02:53:59] Sync started: local → vanadium\n"
+                "psql: error: No route to host\n"
+                "[2026-11-28_02:45:06] Sync started: local → vanadium\n"
+                "[2026-11-28_02:45:06] Sync complete in 1552s\n")
+        kept = vscl.lines_since(text, datetime(2026, 11, 28, 2, 45, 6))
+        self.assertNotIn("error", kept)
+        self.assertIn("Sync complete", kept)
+
+    def test_lines_since_inherits_stamp_for_continuation_lines(self):
+        text = ("[2026-11-27 04:29:26] SKIP: drive absent\n"
+                "detail without a stamp\n")
+        kept = vscl.lines_since(text, datetime(2026, 11, 27, 4, 29, 26))
+        self.assertIn("detail without a stamp", kept)
+
+    def test_lines_since_falls_back_when_unstamped(self):
+        self.assertEqual(vscl.lines_since("psql: error: x", NOW), "psql: error: x")
+
+    def test_historical_error_does_not_fail_a_clean_last_run(self):
+        # NOW is 2026-11-10 12:00 and the fake timer last triggered 11:50, so
+        # the clean run must be stamped at/after 11:50 and the outage before it.
+        body = ("[2026-11-09_02:53:59] Sync started: local \u2192 vanadium\n"
+                "psql: error: connection refused\n"
+                "[2026-11-10_11:50:00] Sync started: local \u2192 vanadium\n"
+                "[2026-11-10_11:50:00] Sync complete in 1552s\n")
+        self.tmp.mkdir(exist_ok=True)
+        fresh_log(self.tmp, "sync-vanadium.log", body)
+        rep = self.vanadium_report()
+        self.assertEqual(get(rep, "V1").status, "PASS")
+
+
 class VanadiumClassifier(Base):
     def test_healthy_all_pass(self):
         rep = self.vanadium_report()
@@ -159,12 +191,25 @@ class VanadiumClassifier(Base):
         def systemctl(args):
             if args[0] == "is-enabled":
                 return 0, "enabled\n", ""
-            return 0, f"Tue 2026-11-10 12:10:00 EST 10min Tue {STALE} EST 4h ago {args[-1]}", ""
+            return 0, f"Tue 2026-11-10 12:10:00 EST 10min Tue {STALE} EST 28h ago {args[-1]}", ""
         rep = self.vanadium_report(systemctl=systemctl)
-        # sync tier has a 1h budget; V2/V3 are daily and still inside 26h.
+        # All three units are daily with a 26h budget: 28h is stale for V1 too,
+        # while V2/V3 (same threshold) are also outside it.
         self.assertEqual(get(rep, "V1").status, "FAIL")
         self.assertIn("last trigger", get(rep, "V1").evidence)
-        self.assertEqual(get(rep, "V2").status, "PASS")
+        self.assertEqual(get(rep, "V2").status, "FAIL")
+
+    def test_daily_trigger_inside_budget_passes(self):
+        # V1 tracks the real daily 02:45 run: 13h25m after it (12:10 next day,
+        # the middle of the interval) is healthy, not stale.
+        def systemctl(args):
+            if args[0] == "is-enabled":
+                return 0, "enabled\n", ""
+            return 0, (f"Tue 2026-11-10 12:10:00 EST 10min "
+                       f"Tue 2026-11-10 02:45:00 EST 13h ago {args[-1]}"), ""
+        rep = self.vanadium_report(systemctl=systemctl)
+        self.assertEqual(get(rep, "V1").status, "PASS")
+        self.assertIn("daily 02:45", get(rep, "V1").evidence)
 
     def test_failed_run_fails_when_reachable(self):
         rep = self.vanadium_report(
