@@ -130,6 +130,48 @@ class PreflightLayers(unittest.TestCase):
         self.assertIn("resolves to 127.0.0.1", p.stdout)
         self.assertIn("does not answer", p.stdout)
 
+    # -- multi-address names (2026-11-28) ---------------------------------
+    def test_ipv6_first_name_still_probes_ipv4(self):
+        """`vanadium` answered AAAA first (stale) and IPv4 second.
+
+        The old probe tested only the first address, so a name whose IPv6
+        address is dead aborted the backup even though TCP/22 was open on
+        IPv4. Every IPv4 address must be probed before giving up.
+        """
+        self.stub("getent", """
+case "$1" in
+  ahostsv4) echo "127.0.0.1 STREAM vanadium" ;;
+  ahosts|hosts)
+    echo "2600:381:c218:219b::eba STREAM vanadium"
+    echo "127.0.0.1 STREAM vanadium" ;;
+esac""")
+        self.stub("ssh", "exit 0")
+        p = self.run_lib(self.listen())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.strip(), "")
+
+    def test_all_addresses_silent_names_every_candidate(self):
+        self.stub("getent", """
+case "$1" in
+  ahostsv4) printf '%s\\n' "127.0.0.2 STREAM vanadium" "127.0.0.1 STREAM vanadium" ;;
+  ahosts|hosts) ;;
+esac""")
+        p = self.run_lib(free_port())
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("127.0.0.2", p.stdout)
+        self.assertIn("127.0.0.1", p.stdout)
+        self.assertIn("does not answer", p.stdout)
+
+    def test_ipv6_only_name_falls_back_and_says_so(self):
+        self.stub("getent", """
+case "$1" in
+  ahostsv4) exit 0 ;;
+  ahosts|hosts) echo "2600:381:c218:219b::eba STREAM vanadium" ;;
+esac""")
+        p = self.run_lib(free_port())
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("2600:381:c218:219b::eba", p.stdout)
+
     # -- layer 3 -----------------------------------------------------------
     def test_port_open_but_ssh_fails_carries_ssh_message(self):
         self.stub("getent", 'echo "127.0.0.1 vanadium"')
