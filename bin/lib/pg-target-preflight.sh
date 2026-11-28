@@ -48,10 +48,27 @@ pg_target_preflight() {
 
   # Layer 1 — name resolution. A powered-off host on a DHCP network takes its
   # name with it, so failure here means "look at the target", not "fix DNS".
-  local resolved=""
+  #
+  # A name can resolve to SEVERAL addresses, and the first is not necessarily
+  # the one that serves ssh. On 2026-11-28 `vanadium` returned a stale IPv6
+  # AAAA (2600:381:c218:219b::eba) ahead of its two IPv4 legs; the old probe
+  # tested only that first address, reported "TCP/22 does not answer", and
+  # aborted the CI backup — while plain `ssh vanadium` succeeded because ssh
+  # walks every address. So probe ALL of them: IPv4 first (the LAN legs are
+  # what serves), then whatever else the name resolves to.
+  local -a addrs=()
+  local addr a
   if [[ ! "$host" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
-    resolved="$(getent hosts "$host" 2>/dev/null | awk 'NR==1{print $1}')"
-    if [ -z "$resolved" ]; then
+    while IFS= read -r a; do
+      [ -n "$a" ] && addrs+=("$a")
+    done < <(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | awk '!seen[$0]++')
+    if [ ${#addrs[@]} -eq 0 ]; then
+      # No IPv4 answer: fall back to whatever the name has (possibly IPv6 only).
+      while IFS= read -r a; do
+        [ -n "$a" ] && addrs+=("$a")
+      done < <(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | awk '!seen[$0]++')
+    fi
+    if [ ${#addrs[@]} -eq 0 ]; then
       printf '%s\n' \
         "target unreachable: '${host}' does not resolve (no /etc/hosts entry, no DNS answer)" \
         "  a host that is powered off or off the LAN takes its name with it — this is what a dead target looks like, and it is not proof that DNS is broken" \
@@ -59,14 +76,22 @@ pg_target_preflight() {
       return 2
     fi
   else
-    resolved="$host"
+    addrs=("$host")
   fi
 
   # Layer 2 — TCP. Resolution succeeding while the port is silent isolates
-  # "host is up but the service is not" from "host is gone".
-  if ! timeout "$tmo" bash -c "exec 3<>/dev/tcp/${resolved}/${port}" 2>/dev/null; then
+  # "host is up but the service is not" from "host is gone". Every resolved
+  # address is tried; the run proceeds on the first that answers.
+  local tcp_ok=0
+  for addr in "${addrs[@]}"; do
+    if timeout "$tmo" bash -c "exec 3<>/dev/tcp/${addr}/${port}" 2>/dev/null; then
+      tcp_ok=1
+      break
+    fi
+  done
+  if [ "$tcp_ok" -eq 0 ]; then
     printf '%s\n' \
-      "target unreachable: ${host} resolves to ${resolved} but TCP/${port} does not answer" \
+      "target unreachable: ${host} resolves to ${addrs[*]} but TCP/${port} does not answer" \
       "  the name is still registered, so the host may be down, still booting, or filtered on ${port}; nothing was dumped"
     return 3
   fi
