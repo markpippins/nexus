@@ -57,8 +57,32 @@ def fresh_log(tmp: Path, name: str, body: str = "run ok\n") -> Path:
     return path
 
 
+def fake_systemctl(env_line=None):
+    """systemctl stub: is-enabled, list-timers, and show -p Environment."""
+    def systemctl(args):
+        if args[0] == "show":
+            return 0, (f"Environment={env_line}\n" if env_line
+                       else "Environment=\n"), ""
+        if args[0] == "is-enabled":
+            return 0, "enabled\n", ""
+        return 0, (f"Tue 2026-11-10 12:10:00 EST 10min "
+                   f"Tue {FRESH} EST 10min ago {args[-1]}"), ""
+    return systemctl
+
+
+def fake_ssh(mapping=None):
+    mapping = mapping or {"vanadium": "192.168.1.129",
+                          "vanadium-wifi": "192.168.1.209"}
+
+    def ssh(alias):
+        if alias not in mapping:
+            return 1, "", f"bad config line for {alias}"
+        return 0, f"hostname {mapping[alias]}\nuser codex\nport 22\n", ""
+    return ssh
+
+
 def fake_runner(tmp: Path, tcp=None, http=None, systemctl=None,
-                journalctl=None, now=NOW):
+                journalctl=None, now=NOW, ssh=None):
     """Green-by-default injected runner; tests break one surface at a time."""
     logs = {log for _u, log, _a, _c in vscl.VANADIUM_UNITS}
     for name in logs:
@@ -71,18 +95,15 @@ def fake_runner(tmp: Path, tcp=None, http=None, systemctl=None,
         return ((True, "") if host.endswith(("129", "209", "82", "229"))
                 else (False, "closed"))
 
-    def default_systemctl(args):
-        if args[0] == "is-enabled":
-            return 0, "enabled\n", ""
-        unit = args[-1]
-        return 0, (f"Tue 2026-11-10 12:10:00 EST 10min "
-                   f"Tue {FRESH} EST 10min ago {unit}"), ""
+    default_systemctl = fake_systemctl(
+        "BAR_HOST=192.168.1.129 REMOTE_DIR=pg-backups/vanadium-ci")
 
     return vscl.Runners(
         tcp=tcp or default_tcp,
         http=http or (lambda url: (200, {"status": "UP"})),
         systemctl=systemctl or default_systemctl,
         journalctl=journalctl or (lambda args: (0, JOURNAL_OK, "")),
+        ssh=ssh or fake_ssh(),
     )
 
 
@@ -109,6 +130,19 @@ class Base(unittest.TestCase):
 
 
 class Helpers(Base):
+    def test_parse_env_strips_property_prefix(self):
+        self.assertEqual(
+            vscl.parse_env("Environment=BAR_HOST=192.168.1.129 "
+                           "REMOTE_DIR=pg-backups/vanadium-ci"),
+            {"BAR_HOST": "192.168.1.129",
+             "REMOTE_DIR": "pg-backups/vanadium-ci"})
+        self.assertEqual(vscl.parse_env("Environment="), {})
+
+    def test_ssh_hostname_reads_g_output(self):
+        self.assertEqual(vscl.ssh_hostname("user codex\nhostname 192.168.1.129\n"),
+                         "192.168.1.129")
+        self.assertEqual(vscl.ssh_hostname(""), "")
+
     def test_timer_line_takes_last_stamp(self):
         line = ("Tue 2026-11-10 12:10:00 EST 10min "
                 "Mon 2026-11-09 02:59:40 EST 17h ago sync-pg-to-vanadium.timer")
@@ -275,6 +309,83 @@ class VanadiumClassifier(Base):
         rep = self.vanadium_report(systemctl=systemctl, skipped=True)
         self.assertEqual(get(rep, "V1").status, "SKIP")
         self.assertIn("--skip-remote", get(rep, "V1").evidence)
+
+
+class WiredPins(Base):
+    """Item 5: the 2026-11-28 cutover must stay pinned (record eb484a27)."""
+
+    def _report(self, **kw):
+        rep = vscl.Report()
+        vscl.check_wired_leg_pins(rep, fake_runner(self.tmp, **kw))
+        return rep
+
+    def _ports(self):
+        p = self.tmp / "ports.yaml"
+        p.write_text("canary:\n  - port: 4101\n    name: nebula\n")
+        return p
+
+    def test_pinned_config_is_green(self):
+        rep = self._report()
+        self.assertEqual([c.status for c in rep.checks], ["PASS"] * 3)
+        self.assertIn("BAR_HOST=192.168.1.129", get(rep, "L1").evidence)
+        self.assertIn("REMOTE_DIR=pg-backups/vanadium-ci",
+                      get(rep, "L1").evidence)
+        self.assertIn("vanadium -> 192.168.1.129", get(rep, "L2").evidence)
+        self.assertIn("vanadium-wifi -> 192.168.1.209", get(rep, "L3").evidence)
+
+    def test_bar_host_name_fails(self):
+        rep = self._report(systemctl=fake_systemctl(
+            "BAR_HOST=vanadium REMOTE_DIR=pg-backups/vanadium-ci"))
+        self.assertEqual(get(rep, "L1").status, "FAIL")
+        self.assertIn("BAR_HOST=vanadium", get(rep, "L1").evidence)
+        self.assertIn("want 192.168.1.129", get(rep, "L1").evidence)
+        self.assertTrue(rep.has_fail)
+
+    def test_missing_bar_host_fails(self):
+        rep = self._report(systemctl=fake_systemctl(
+            "REMOTE_DIR=pg-backups/vanadium-ci"))
+        self.assertEqual(get(rep, "L1").status, "FAIL")
+        self.assertIn("sets no BAR_HOST", get(rep, "L1").evidence)
+
+    def test_unreadable_environment_fails(self):
+        def systemctl(args):
+            return 1, "", "Failed to connect to bus"
+        rep = self._report(systemctl=systemctl)
+        self.assertEqual(get(rep, "L1").status, "FAIL")
+        self.assertIn("unreadable", get(rep, "L1").evidence)
+
+    def test_vanadium_resolving_to_wifi_leg_fails(self):
+        rep = self._report(ssh=fake_ssh({"vanadium": "192.168.1.209",
+                                        "vanadium-wifi": "192.168.1.209"}))
+        self.assertEqual(get(rep, "L2").status, "FAIL")
+        self.assertIn("192.168.1.209", get(rep, "L2").evidence)
+        self.assertEqual(get(rep, "L3").status, "PASS")
+
+    def test_missing_wifi_alias_fails(self):
+        rep = self._report(ssh=fake_ssh({"vanadium": "192.168.1.129"}))
+        self.assertEqual(get(rep, "L3").status, "FAIL")
+        self.assertIn("ssh -G vanadium-wifi failed", get(rep, "L3").evidence)
+
+    def test_build_report_carries_pins(self):
+        rep = vscl.build_report(fake_runner(self.tmp), now=NOW,
+                                ports_yaml=self._ports())
+        self.assertEqual(get(rep, "L1").status, "PASS")
+        self.assertEqual(get(rep, "L2").status, "PASS")
+
+    def test_skip_remote_still_checks_pins(self):
+        rep = vscl.build_report(fake_runner(self.tmp), now=NOW,
+                                skip_remote=True, ports_yaml=self._ports())
+        for cid in ("L1", "L2", "L3"):
+            self.assertEqual(get(rep, cid).status, "PASS", cid)
+        self.assertEqual(get(rep, "F1").status, "SKIP")
+
+    def test_pin_drift_drives_exit_1(self):
+        r = fake_runner(self.tmp, ssh=fake_ssh({"vanadium": "192.168.1.209",
+                                               "vanadium-wifi": "192.168.1.209"}))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = vscl.main(["--json"], now=NOW, runners=r)
+        self.assertEqual(code, 1)
 
 
 class Fleet(Base):
