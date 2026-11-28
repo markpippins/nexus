@@ -35,7 +35,9 @@ Usage:
   python3 bin/fleet-manifest-from-ansible.py --write         # ... and write manifest
   python3 bin/fleet-manifest-from-ansible.py --dir ~/ansible # local dir mode (tests)
   python3 bin/fleet-manifest-from-ansible.py --check         # diff vs committed
-Env: OSMIUM_ANSSH (default codex@192.168.1.162), OSMIUM_ANSIBLE_DIR
+Env: OSMIUM_ANSSH (default codex@osmium — the mDNS/DNS name, not a
+pinned address: osmium moved .162 -> .161 and a literal here failed the fetch),
+OSMIUM_ANSIBLE_DIR
 (default /home/codex/devops/ansible).
 """
 
@@ -54,7 +56,11 @@ REPO = os.path.abspath(os.path.join(SELF_DIR, ".."))
 MANIFEST_PATH = os.path.join(REPO, "bin", "config", "fleet-manifest.json")
 ANNOTATIONS_PATH = os.path.join(REPO, "bin", "config", "fleet-annotations.json")
 
-OSMIUM_SSH = os.environ.get("OSMIUM_ANSSH", "codex@192.168.1.162")
+# The control node is addressed by NAME: it takes a DHCP lease and moved
+# (.162 -> .161 by 2026-11-28), and a pinned literal turned every --write
+# into "ssh: connect to host 192.168.1.162: No route to host" while the
+# host was up. Override with OSMIUM_ANSSH only for a deliberate drill.
+OSMIUM_SSH = os.environ.get("OSMIUM_ANSSH", "codex@osmium")
 OSMIUM_DIR = os.environ.get("OSMIUM_ANSIBLE_DIR", "/home/codex/devops/ansible")
 
 DEFAULT_STATUS = "OFFLINE"
