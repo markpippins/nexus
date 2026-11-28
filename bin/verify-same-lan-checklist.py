@@ -62,7 +62,10 @@ PORTS_YAML = Path(__file__).resolve().parent.parent / "moleculer" / "ports.yaml"
 
 # (unit, log file, cadence in hours, human cadence)
 VANADIUM_UNITS = (
-    ("sync-pg-to-vanadium.timer", "sync-vanadium.log", 1.0, "10 min"),
+    # The live replica sync is a DAILY 02:45 dump|restore (OnCalendar=*-*-* 02:45:00,
+    # Persistent=true, RandomizedDelaySec=15min) that takes ~25 min; it has never
+    # run every 10 minutes. Budget is 24h + the delay + run time + a day of slack.
+    ("sync-pg-to-vanadium.timer", "sync-vanadium.log", 26.0, "daily 02:45"),
     ("backup-pg-to-vanadium.timer", "pg-backup-to-vanadium.log", 26.0, "daily 03:30"),
     ("backup-vanadium-ci.timer", "vanadium-ci-backup.log", 26.0, "daily 04:21"),
 )
@@ -118,6 +121,41 @@ def parse_local_ts(stamp: str) -> datetime:
 
 def hours_since(stamp: datetime, now: datetime) -> float:
     return (now - stamp).total_seconds() / 3600.0
+
+
+STAMP_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})[ _](\d{2}:\d{2}:\d{2})\]")
+
+
+def lines_since(text: str, since: Optional[datetime]) -> str:
+    """The log lines emitted at/after `since` (normally the last trigger).
+
+    These logs are append-only and every run writes a bracketed stamp
+    ([2026-11-28_02:45:06] or [2026-11-28 04:29:14]); continuation lines such
+    as psql's error text carry no stamp and inherit the preceding one. Without
+    this window a single historical error keeps the log reading as "reports an
+    error" for months — 8 KB of a ~40-byte-per-run log is ~4 months of history,
+    so the 11-25/11-26 outage would fail V1 until well into 2027 even though
+    every run since has completed.
+
+    Falls back to the whole text when no line carries a parseable stamp at or
+    after `since`, so an unstamped log keeps the previous whole-tail reading
+    (fail closed, never silently clean).
+    """
+    if since is None:
+        return text
+    current: Optional[datetime] = None
+    kept = []
+    for line in text.splitlines():
+        m = STAMP_RE.match(line)
+        if m:
+            try:
+                current = datetime.strptime(
+                    f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                current = None
+        if current is not None and current >= since:
+            kept.append(line)
+    return "\n".join(kept) if kept else text
 
 
 def tail(path: Path, max_bytes: int = 8192) -> str:
@@ -316,7 +354,10 @@ def check_vanadium(rep: Report, r: Runners, now: datetime,
             log_state = "fresh" if log_age_h <= max_age_h else "stale"
         except OSError:
             log_age_h, log_ev, log_state, log_text = -1.0, "log missing", "missing", ""
-        low = log_text.lower()
+        # The verdict signals describe the LAST run, not the log's whole
+        # history: a resolved outage must not keep voting. `log_ev` (the last
+        # meaningful line, shown as evidence) still comes from the full tail.
+        low = lines_since(log_text, parse_local_ts(last) if last else None).lower()
         drive_absent = ("drive absent" in low
                         or "dangling symlink" in low)
         target_down = ("target unreachable" in low
