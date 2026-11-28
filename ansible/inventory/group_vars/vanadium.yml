@@ -9,7 +9,9 @@
 # authority_host / nexus_root / nexus_controller_env now live in
 # group_vars/all.yml (fleet-wide — helium needs them too). Only the values
 # that are genuinely vanadium-specific stay here.
-standby_host: 192.168.1.209        # vanadium — this machine
+standby_host: 192.168.1.129        # vanadium eth0 (wired). Deliberately NOT .209:
+# the router name vanadium/vanadium.attlocal.net currently resolves to the
+# Wi-Fi leg (.209), which re-associates; this pins the leg DNS/ssh/backups use.
 
 # ── Code & compose ────────────────────────────────────────────────────
 nexus_repo: https://github.com/markpippins/nexus.git

@@ -2,7 +2,8 @@
 # commit real credentials. Keys are top-level (same convention as
 # ci-gateway's Config.toml).
 port = 9096
-sonarBase = "http://192.168.1.209:9000"
+# eth0 (wired); the name `vanadium` resolves to the flapping wlan0 address (.209)
+sonarBase = "http://192.168.1.129:9000"
 # base64("<sonarqube-token>:") — same scheme as ci-gateway's Config.toml
 sonarAuthBasic = "<base64-token-colon>"
 dbHost = "localhost"

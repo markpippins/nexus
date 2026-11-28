@@ -1,5 +1,6 @@
 jenkins:
-  url: "http://192.168.1.209:8080/"
+  # eth0 (wired). The name `vanadium` still resolves to wlan0 (.209), which flaps.
+  url: "http://192.168.1.129:8080/"
 unclassified:
   sonarGlobalConfiguration:
     buildWrapperEnabled: true
