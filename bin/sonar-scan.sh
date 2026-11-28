@@ -17,7 +17,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-SONAR_HOST="${SONAR_HOST_URL:-http://vanadium:9000}"
+# eth0 (wired): the name `vanadium` resolves to wlan0 .209, which re-associates.
+SONAR_HOST="${SONAR_HOST_URL:-http://192.168.1.129:9000}"
 SONAR_LOGIN="${SONAR_LOGIN:?SONAR_LOGIN must be set}"
 GATE_WAIT="${1:-false}"
 

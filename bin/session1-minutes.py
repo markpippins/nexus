@@ -35,7 +35,8 @@ WINDOW_END = dt.datetime(2026, 9, 19, 13, 30, 0, tzinfo=UTC)
 THREAD = "20aecad0-df4d-4e85-90a6-4aefdc7dafb4"
 DBA_ID = "1ea49b6d-1f57-456d-941a-626b6b344a79"
 STATE = "nexus-calendar/calendar.jsonl"
-VANADIUM = "vanadium.attlocal.net"
+# Wired leg (eth0): the router name currently resolves to wlan0 .209, which flaps.
+VANADIUM = "192.168.1.129"
 
 
 def journal(unit: str, since: str, until: str) -> str:

@@ -68,7 +68,8 @@ def fake_runner(tmp: Path, tcp=None, http=None, systemctl=None,
             fresh_log(tmp, name)
 
     def default_tcp(host, port):
-        return (True, "") if host.endswith(("209", "82", "229")) else (False, "closed")
+        return ((True, "") if host.endswith(("129", "209", "82", "229"))
+                else (False, "closed"))
 
     def default_systemctl(args):
         if args[0] == "is-enabled":
@@ -386,3 +387,39 @@ class Main(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FleetEitherLeg(Base):
+    """Vanadium's two legs: either answer is reachable, only both down is a finding."""
+
+    def _fleet(self, tcp):
+        rep = vscl.Report()
+        reachable = vscl.check_fleet(fake_runner(self.tmp, tcp=tcp), rep)
+        return reachable, get(rep, "F1")
+
+    def test_wired_only_is_reachable(self):
+        reachable, f1 = self._fleet(
+            lambda h, p: (True, "") if h == "192.168.1.129" else (False, "no route"))
+        self.assertTrue(reachable)
+        self.assertEqual(f1.status, "PASS")
+        self.assertIn("192.168.1.129:22", f1.evidence)
+        self.assertNotIn("Wi-Fi leg only", f1.evidence)
+
+    def test_wifi_only_is_reachable_not_down(self):
+        # A wlan0-only answer used to be indistinguishable from a dead host.
+        reachable, f1 = self._fleet(
+            lambda h, p: (True, "") if h == "192.168.1.209" else (False, "no route"))
+        self.assertTrue(reachable)
+        self.assertEqual(f1.status, "PASS")
+        self.assertIn("Wi-Fi leg only", f1.evidence)
+
+    def test_both_legs_down_names_every_address(self):
+        reachable, f1 = self._fleet(lambda h, p: (False, "no route"))
+        self.assertFalse(reachable)
+        self.assertEqual(f1.status, "UNREACHABLE")
+        self.assertIn("192.168.1.129", f1.evidence)
+        self.assertIn("192.168.1.209", f1.evidence)
+
+    def test_default_targets_lead_with_the_wired_leg(self):
+        self.assertEqual(vscl.VANADIUM_HOSTS[0], "192.168.1.129")
+        self.assertIn("192.168.1.209", vscl.VANADIUM_HOSTS)

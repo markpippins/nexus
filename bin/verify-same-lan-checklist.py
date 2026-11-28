@@ -4,7 +4,8 @@
 Settles the four items in `docs/system-pulse-revised-2026-11-10.md` §6 from
 titanium, printing one PASS/FAIL line per item:
 
-  item 1  fleet reachability        .209 (vanadium), .82 (thallium), .229 (helium)
+  item 1  fleet reachability        .129/.209 (vanadium, either leg), .82 (thallium),
+                                    .229 (helium)
   item 2  vanadium timers + logs    the three user timers and the three
                                     timestamped logs the summation cites
   item 3  GitHub PR metadata        honest SKIP: 16 PRs (§2c) need the network
@@ -50,7 +51,15 @@ from pathlib import Path
 
 # ------------------------------------------------------------------ constants
 
-VANADIUM_HOST = os.environ.get("NEXUS_VANADIUM_HOST", "192.168.1.209")
+# Vanadium has two legs since 2026-11-28 and the router name resolves to the WRONG
+# one (wlan0/.209, which re-associates 30x/15h). Probe BOTH and count either answer
+# as reachable: a Wi-Fi-reachable box is not a down box, and a wired-only answer is
+# the healthy state this checklist should report as PASS.
+VANADIUM_HOSTS = tuple(
+    h.strip() for h in os.environ.get("NEXUS_VANADIUM_HOST",
+                                       "192.168.1.129,192.168.1.209")
+    .replace(" ", ",").split(",") if h.strip())
+VANADIUM_HOST = VANADIUM_HOSTS[0]        # wired first; kept for single-host callers
 THALLIUM_HOST = os.environ.get("NEXUS_THALLIUM_HOST", "192.168.1.82")
 HELIUM_HOST = os.environ.get("NEXUS_HELIUM_HOST", "192.168.1.229")
 
@@ -272,17 +281,45 @@ class Runners:
 
 # ------------------------------------------------------------------- checklist
 
+def _probe_any(r: Runners, hosts, port):
+    """Probe every address; (answered, failed) as display strings.
+
+    Either leg answering is enough — the same rule as the runner watchdog's
+    probe_lan_any. One dead interface is not an unreachable host, and the
+    message has to name which address carried the verdict.
+    """
+    answered, failed = [], []
+    for host in hosts:
+        ok, err = r.tcp(host, port)
+        if ok:
+            answered.append(f"{host}:{port}")
+        else:
+            failed.append(f"{host}:{port} ({(err or 'no route')[:50]})")
+    return answered, failed
+
+
 def check_fleet(r: Runners, rep: Report):
-    for cid, label, host in (("F1", "vanadium(.209)", VANADIUM_HOST),
-                             ("F2", "thallium(.82)", THALLIUM_HOST),
-                             ("F3", "helium(.229)", HELIUM_HOST)):
+    label = "vanadium(" + "/".join(VANADIUM_HOSTS) + ")"
+    answered, failed = _probe_any(r, VANADIUM_HOSTS, SSH_PORT)
+    if answered:
+        wired_leg = f"{VANADIUM_HOSTS[0]}:{SSH_PORT}"
+        wifi_only = not any(a == wired_leg for a in answered)
+        rep.add("F1", f"reach:{label}", PASS,
+                "tcp open on " + ", ".join(answered)
+                + (" — Wi-Fi leg only; the host is up but the wire is not"
+                   if wifi_only else ""))
+    else:
+        rep.add("F1", f"reach:{label}", UNREACHABLE,
+                "no address answered: " + "; ".join(failed))
+    for cid, lbl, host in (("F2", "thallium(.82)", THALLIUM_HOST),
+                           ("F3", "helium(.229)", HELIUM_HOST)):
         ok, err = r.tcp(host, SSH_PORT)
         if ok:
-            rep.add(cid, f"reach:{label}", PASS, f"tcp/{host}:{SSH_PORT} open")
+            rep.add(cid, f"reach:{lbl}", PASS, f"tcp/{host}:{SSH_PORT} open")
         else:
-            rep.add(cid, f"reach:{label}", UNREACHABLE,
+            rep.add(cid, f"reach:{lbl}", UNREACHABLE,
                     f"tcp/{host}:{SSH_PORT} no route — off-network or host down")
-    return any(c.status == PASS for c in rep.checks if c.cid == "F1")
+    return bool(answered)
 
 
 def check_vanadium(rep: Report, r: Runners, now: datetime,
@@ -459,8 +496,8 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
     rep = Report()
 
     if skip_remote:
-        for cid, label in (("F1", "vanadium(.209)"), ("F2", "thallium(.82)"),
-                           ("F3", "helium(.229)")):
+        for cid, label in (("F1", "vanadium(" + "/".join(VANADIUM_HOSTS) + ")"),
+                           ("F2", "thallium(.82)"), ("F3", "helium(.229)")):
             rep.add(cid, f"reach:{label}", SKIP, "--skip-remote given")
         check_vanadium(rep, r, now, vanadium_reachable=False, skipped=True)
         check_github(rep)

@@ -143,8 +143,9 @@ jobs:
             if [ -z "$lan_line" ]; then
               printf 'No address on the home LAN subnet. This host reaches GitHub over a\n'
               printf 'different path (another SSID, a hotspot, an extender NAT, or a downed\n'
-              printf 'NIC), which is exactly why 192.168.1.209 is dead to ping/ARP/SSH while\n'
-              printf 'the `sonar` check stays green. Fix the association, not the runner.\n'
+              printf 'NIC). Name the missing leg from the addresses above: on 2026-11-25/26\n'
+              printf 'it was wlan0 (192.168.1.209) dead to ping/ARP/SSH while the wired leg and\n'
+              printf 'CI stayed green. Fix the association of that leg, not the runner.\n'
             else
               printf 'The host holds a 192.168.1.x address, so the fault is at the ARP/DHCP/AP\n'
               printf 'layer (stale association, client isolation, or a filter) rather than a\n'

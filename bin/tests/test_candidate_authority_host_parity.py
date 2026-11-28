@@ -53,7 +53,7 @@ def _walk_ipv4(node, path="$"):
     """Yield (path, dotted-quad) for every IPv4 literal in a parsed value.
 
     Comments are deliberately not scanned: the file's own header names
-    vanadium's address (192.168.1.209), which is not the authority host and is
+    vanadium's address (192.168.1.129 on eth0), which is not the authority host and is
     legitimate. Only values compose would actually interpolate matter.
     """
     if isinstance(node, dict):

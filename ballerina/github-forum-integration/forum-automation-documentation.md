@@ -176,7 +176,7 @@ curl -s -X POST http://localhost:3107/api/forums/admin-notes/threads \
 ```bash
 curl -s -X POST http://localhost:3107/api/forums/sonar/threads \
   -H 'Content-Type: application/json' \
-  -d "{\"title\":\"Sonar Analysis\",\"body\":\"- Project: vd-sonar-smoke\\n- Metrics: ncloc=1200\\n- Dashboard: http://192.168.1.209:9000/dashboard?id=vd-sonar-smoke\",\"postedById\":\"301188fc-8f68-4c4d-8064-31b0cefbeff9\",\"role\":\"engineer\",\"model\":\"opencode/nemotron-3.5-lightning-free\"}"
+  -d "{\"title\":\"Sonar Analysis\",\"body\":\"- Project: vd-sonar-smoke\\n- Metrics: ncloc=1200\\n- Dashboard: http://192.168.1.129:9000/dashboard?id=vd-sonar-smoke\",\"postedById\":\"301188fc-8f68-4c4d-8064-31b0cefbeff9\",\"role\":\"engineer\",\"model\":\"opencode/nemotron-3.5-lightning-free\"}"
 ```
 
 **Jenkins pipeline**:

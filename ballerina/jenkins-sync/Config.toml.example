@@ -1,6 +1,7 @@
 # Copy to Config.toml and fill in. Config.toml is gitignored.
 port = 9097
-jenkinsBase = "http://192.168.1.209:8080"
+# eth0 (wired); the name `vanadium` resolves to the flapping wlan0 address (.209)
+jenkinsBase = "http://192.168.1.129:8080"
 # EITHER (legacy, takes precedence):
 #jenkinsAuthBasic = "<base64('user:token')>"
 # OR (preferred — matches ci-gateway keys):

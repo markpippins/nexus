@@ -40,7 +40,7 @@ all:
         pi4:
             hosts:
                 vanadium:
-                    ansible_host: 192.168.1.209
+                    ansible_host: 192.168.1.129
                 barium:
                     ansible_host: 192.168.1.212
         x86:
@@ -120,7 +120,7 @@ class MembershipSpine(unittest.TestCase):
         hosts = {h["hostname"]: h for h in m["fleet"]}
         self.assertEqual(set(hosts), {"titanium", "vanadium", "barium",
                                       "osmium", "entropy"})
-        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.209")
+        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.129")
         self.assertEqual(hosts["titanium"]["ip_address"], "192.168.1.120")
 
     def test_sidecar_status_overrides_default(self):
@@ -134,7 +134,7 @@ class MembershipSpine(unittest.TestCase):
     def test_inventory_address_wins_over_sidecar_fabrication(self):
         m = _build(state=STATE_WITH_IP)
         hosts = {h["hostname"]: h for h in m["fleet"]}
-        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.209")
+        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.129")
 
     def test_ansible_host_without_address_refused(self):
         inv = INVENTORY.replace(
@@ -160,7 +160,7 @@ all:
                 pi4:
                     hosts:
                         vanadium:
-                            ansible_host: 192.168.1.209
+                            ansible_host: 192.168.1.129
         lone:
             hosts:
                 solo:

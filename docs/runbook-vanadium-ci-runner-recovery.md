@@ -100,6 +100,14 @@ address either time, and a Pi 5 has no out-of-band reset (§3).
 
 ### 1.1.1 Measured root cause (2026-11-28): it is the Wi-Fi, and a reboot is not the fix
 
+> **2026-11-28, later the same day — the rows below are the Wi-Fi-only sample, not today's
+> posture.** `eth0` is now cabled to a hub and holds `192.168.1.129` (default route, metric
+> 100); `wlan0` keeps `192.168.1.209` and still re-associates. The watchdog probes BOTH
+> addresses and counts either answer as LAN-up, so a wlan0 flap no longer pages and a real
+> dual-leg loss still does. Router DNS still maps `vanadium.attlocal.net` to `.209` (so the
+> name, and anything using it, still follows the flapping leg): reserving `.129` is operator
+> action, not something the repo can do.
+
 The short `.209` flaps are 802.11 re-associations on `wlan0`, not a wedged host. Measured
 from `titanium` plus the host's own journal after four flaps in one morning
 (03:56, 06:28, 06:49, 08:10 EST):
@@ -126,7 +134,8 @@ cycle for this.
 Fix, in order of preference:
 
 1. **Cable it.** `eth0` is down with no carrier; a wired link removes this class entirely.
-   Leave `wlan0` as failover if you want one.
+   Leave `wlan0` as failover if you want one. *(Done 2026-11-28: `eth0` up at
+   `192.168.1.129`.)*
 2. **If it must stay on Wi-Fi:** disable power save
    (`nmcli con modify <con> 802-11-wireless.powersave 2`), pin the BSSID
    (`802-11-wireless.bssid <ap-mac>`) so the client stops following WNM steering, and turn
@@ -401,7 +410,10 @@ cross-referenced; the guard is cheaper than that correction was.
 
 **Since 2026-11-26 it probes two things**, because this host has now failed in
 both directions: the runners API (above) *and* one TCP connect to the LAN address
-(`--lan-host` / `--lan-port`, default `192.168.1.209:22`). The second exists for
+(`--lan-host` / `--lan-port`; since 2026-11-28 the default is the **list**
+`192.168.1.129:22,192.168.1.209:22`, and the host counts as LAN-reachable when
+**either** address answers — wired first, because that is the default route and the
+address DNS/ssh/the backups should use). The second exists for
 §1.1 — on 2026-11-25/26 the runner stayed online and kept scanning for two days
 while its address was dead, and a runner-status-only probe is blind to exactly
 that. The rules:
