@@ -117,6 +117,10 @@ def test_lan_break_while_the_runner_stays_online_pages():
     # The alert must point at the workflow that actually ships, not at a throwaway.
     assert ".github/workflows/vanadium-diagnostic.yml" in d.message
     assert "throwaway" not in d.message
+    # ... and it must name a route the workstation token can take: dispatch an existing
+    # workflow (Actions: write), never push or create a workflow file (Workflows scope).
+    assert "gh workflow run vanadium-diagnostic.yml" in d.message
+    assert "from the default branch" not in d.message
     assert "pg-backup-to-vanadium" in d.message
     assert "2m" in d.message          # last good check 120 s before this one
 
