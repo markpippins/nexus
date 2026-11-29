@@ -30,10 +30,34 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import subprocess
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ANGULAR = REPO / "angular"
+
+
+def _committed(pattern: str) -> list[pathlib.Path]:
+    """Repo paths matching `pattern` that THIS repository commits.
+
+    A filesystem glob is checkout-dependent in both directions: CI initialises
+    submodules empty and has no ignored scratch directories, while a developer
+    checkout has `angular/data-explorer-ui` (a gitlink) and
+    `angular/application-host` (gitignored) sitting there with their own configs.
+    Scanning those makes the same commit pass in CI and fail locally on content
+    this repo neither owns nor can fix -- the module docstring's "apps whose
+    sources live outside this repo (embedded checkouts) cannot be gated here".
+
+    `git ls-files` is the definition that matches the intent: it returns nothing
+    inside a gitlink and nothing ignored, so both checkouts read the same.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z", "--", pattern],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git ls-files failed for {pattern}: {proc.stderr.strip()}")
+    return [REPO / entry for entry in proc.stdout.split("\0") if entry]
 
 
 def _serve_options(angular_json: pathlib.Path) -> dict | None:
@@ -64,8 +88,8 @@ class UiAllowedHostsTests(unittest.TestCase):
         self.assertGreater(checked, 0, "no angular apps found -- wrong repo root?")
 
     def test_every_committed_vite_app_reads_hosts_from_the_environment(self):
-        configs = sorted(ANGULAR.glob("*/vite.config.ts"))
-        self.assertGreater(len(configs), 0, "no vite configs found")
+        configs = sorted(_committed("angular/*/vite.config.ts"))
+        self.assertGreater(len(configs), 0, "no committed vite configs found")
         for cfg in configs:
             text = cfg.read_text(encoding="utf-8")
             self.assertIn(
