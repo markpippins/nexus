@@ -71,6 +71,12 @@ jobs:
       # A guard that cannot run bare is declared in the manifest, not skipped
       # here. Exit 2 means the manifest itself is invalid (stale exclusion),
       # which is a real failure and must not be confused with a red guard.
+      # This job exports no database target, and the runner no longer trusts
+      # that: it strips DB_TIER_ENV_VARS (both DSN conventions and the PG*
+      # connection variables) before running a hermetic guard, so a leaked DSN
+      # -- in a developer shell, or in a future `env:` block here -- cannot
+      # turn this tier into a DB run against the wrong database. See
+      # bin/tests/test_hermetic_dsn_isolation.py.
       - name: Discover and run every non-excluded guard
         run: make bintests
 
