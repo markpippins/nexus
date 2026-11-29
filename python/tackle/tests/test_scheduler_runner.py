@@ -22,6 +22,7 @@ run as integration probes, not here — this suite is hermetic.
 """
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -414,7 +415,7 @@ def _tick_entry(task_slug="nightshift", role="planner"):
     return {
         "id": 7, "role": role, "model_id": "m", "harness": "opencode",
         "agent_config": "{}", "schedule_type": "interval", "schedule_value": 1,
-        "cron_expr": None, "event_criteria": None, "project_dir": "/tmp",
+        "cron_expr": None, "event_criteria": None, "project_dir": os.getcwd(),
         "last_run_at": None, "metadata": None, "task_slug": task_slug,
     }
 
