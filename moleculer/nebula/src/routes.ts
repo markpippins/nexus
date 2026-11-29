@@ -9070,16 +9070,16 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // DELETE /api/artifact-provenance/:id
-  // Delete a provenance link from its base table, not the auto-updatable view.
+  // Expire the link in its base table; the row is the lineage record.
   router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       const { rowCount } = await pool.query(
-        'DELETE FROM nebula.artifact_provenance_history WHERE id = $1',
+        'UPDATE nebula.artifact_provenance_history SET valid_until = now() WHERE id = $1 AND valid_until > now()',
         [id]
       );
       if (rowCount === 0) return res.status(404).json({ error: 'Provenance record not found' });
-      res.json({ deleted: true });
+      res.json({ expired: true });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

@@ -977,13 +977,13 @@ export default class NebulaMetaController {
   async deleteArtifactProvenance({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      // Removes the link from its base table, not the auto-updatable view.
+      // Expires the link in its base table; the row is the lineage record.
       const { rowCount } = await q(
-        'DELETE FROM nebula.artifact_provenance_history WHERE id = $1',
+        'UPDATE nebula.artifact_provenance_history SET valid_until = now() WHERE id = $1 AND valid_until > now()',
         [id]
       )
       if (rowCount === 0) return response.status(404).json({ error: 'Provenance record not found' })
-      return response.json({ deleted: true })
+      return response.json({ expired: true })
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
     }

@@ -27,7 +27,7 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/architect-specs/:id` | GET /api/architect-specs/:id — detail |
 | GET | `/api/artifact-provenance` | ARTIFACT PROVENANCE GET /api/artifact-provenance — list with pagination |
 | POST | `/api/artifact-provenance` | POST /api/artifact-provenance — create |
-| DELETE | `/api/artifact-provenance/:id` | DELETE /api/artifact-provenance/:id Delete a provenance link from its base table, not the auto-updatable view. |
+| DELETE | `/api/artifact-provenance/:id` | DELETE /api/artifact-provenance/:id Expire the link in its base table; the row is the lineage record. |
 | GET | `/api/artifact-provenance/:id` | GET /api/artifact-provenance/:id — detail |
 | GET | `/api/assessments` | ASSESSMENTS GET /api/assessments — list with pagination |
 | GET | `/api/assessments/:id` | GET /api/assessments/:id — single assessment |

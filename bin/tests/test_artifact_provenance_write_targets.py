@@ -27,14 +27,15 @@ DELETE FROM in the tracked source tree, and fails when any of them names
 `artifact_provenance` instead of `artifact_provenance_history`. Fixing one
 handler while leaving a script or a twin behind does not turn it green.
 
-Why hard delete for DELETE
----------------------------
+Why DELETE expires rather than removes
+---------------------------------------
+The row is the lineage record: which source artifact a derived object came
+from, and when that link held. DELETE sets `valid_until` on the history row
+(the statement below scans it like any other write), the VIEW stops returning
+it, and the POST upsert revives the same row when the pair is re-created.
 The base table's pair key `uq_artifact_provenance_pair` is a plain UNIQUE over
-(subject_type, subject_id, source_type, source_id, relationship) with no
-validity predicate, so an SCD4-expired row keeps occupying the key. A delete
-that only sets `valid_until` leaves a row the POST upsert has to revive, and
-a caller cannot tell a removed link from a suspended one. DELETE removes the
-row; re-creating the link inserts a fresh one.
+(subject_type, subject_id, source_type, source_id, relationship), so one row
+per pair is the whole lineage — deleting it would erase that history.
 
 The database case (skipped without CONDUIT_PG_DSN / NEXUS_PG_DSN) proves the
 classification is real rather than a naming convention: `artifact_provenance`
