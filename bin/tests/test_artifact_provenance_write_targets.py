@@ -16,10 +16,10 @@ defects hid in this surface:
     raised `constraint ... for table "artifact_provenance" does not exist` on
     every call and had never written a row (bin/tests/test_on_conflict_arbiter
     pinned them).
-  * `DELETE /api/artifact-provenance/:id` in all three twins ran
-    `UPDATE nebula.artifact_provenance SET valid_until = now()`. Postgres
-    accepted it against the projection, which made the statement's real target
-    invisible to review and to the ON CONFLICT audit.
+  * `DELETE /api/artifact-provenance/:id` in all three twins ran an UPDATE
+    naming the view and setting `valid_until = now()`. Postgres accepted it
+    against the projection, which made the statement's real target invisible
+    to review and to the ON CONFLICT audit.
 
 The class of bug is "a write statement whose relation is a VIEW". This guard
 does not test one endpoint: it extracts every INSERT INTO / UPDATE ... SET /

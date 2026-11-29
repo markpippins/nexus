@@ -9882,12 +9882,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // DELETE /api/artifact-provenance/:id
-  //
-  // Deletes from `artifact_provenance_history`, the base table. The
-  // `artifact_provenance` relation is an auto-updatable VIEW, so a statement
-  // aimed at it executes through the projection and looks successful without
-  // naming the relation that changed. Guard:
-  // bin/tests/test_artifact_provenance_write_targets.py.
+  // Delete a provenance link from its base table, not the auto-updatable view.
   router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;

@@ -9070,14 +9070,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // DELETE /api/artifact-provenance/:id
-  //
-  // Deletes from `artifact_provenance_history`, the base table. Writing to the
-  // `artifact_provenance` relation instead would still execute: it is an
-  // auto-updatable VIEW over the history table, so Postgres forwards the
-  // statement through the projection and the call reports success without
-  // naming the relation that changed. Every write to this ledger targets the
-  // table explicitly; bin/tests/test_artifact_provenance_write_targets.py
-  // fails any statement that points one back at the view.
+  // Delete a provenance link from its base table, not the auto-updatable view.
   router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: nebula-srv — Nebula Knowledge-Graph API
-  version: 1.0.4769a112
+  version: 1.0.5d051369
   description: 'Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge
     graph, and cross-references.
 
@@ -700,7 +700,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: DELETE /api/artifact-provenance/:id
+      summary: DELETE /api/artifact-provenance/:id Delete a provenance link from its base table, not the auto-updatable view.
       parameters:
       - name: id
         in: path

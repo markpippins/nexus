@@ -977,8 +977,7 @@ export default class NebulaMetaController {
   async deleteArtifactProvenance({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      // Deletes from the base table, never the auto-updatable view of it.
-      // Guard: bin/tests/test_artifact_provenance_write_targets.py.
+      // Removes the link from its base table, not the auto-updatable view.
       const { rowCount } = await q(
         'DELETE FROM nebula.artifact_provenance_history WHERE id = $1',
         [id]
