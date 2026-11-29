@@ -291,6 +291,16 @@ expires.
 
 ## 9. Watchdog — catch the next outage in minutes, not from a queued check
 
+**A queued `sonar` is a blocked merge, not pending CI.** `sonar` is a *required* status
+context on `main` and `enforce_admins` is on, so a PR sitting at `N-1/N` with `sonar`
+queued cannot merge — for agents and the operator alike, and without an admin override to
+reach for. Read the runner verdict (§1) as the cause and leave the PR open; only a
+completed, successful `sonar` clears it. Verified 2026-11-29:
+`gh api repos/markpippins/nexus/branches/main/protection` → required contexts `sonar`,
+`build`, `conformance-verifier`, `mesh-register probe tests (Python 3.11)`,
+`mesh-register probe tests (Python 3.13)`, `wr-conf-006 full suite…`;
+`enforce_admins.enabled: true`; no rulesets.
+
 `bin/vanadium_runner_watchdog.py` is a one-shot probe sized for a systemd timer. It reads
 `GET /repos/markpippins/nexus/actions/runners`, compares the runner with the status it
 last recorded (default `/var/tmp/vanadium-runner-watchdog.json`), and alerts **only on a
