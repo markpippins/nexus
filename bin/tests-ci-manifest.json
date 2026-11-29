@@ -21,6 +21,14 @@
     ],
     "_why": "Membership lists for guards whose dependency the default job does not provide. A tiered guard runs in EXACTLY ONE job - the one that provides its dependency - and is skipped by the default job automatically. A tier is a membership list, not an exclusion: listed here means the guard RUNS. Only list-valued, non-underscore keys are tiers."
   },
+  "also_in_tiers": {
+    "db": [
+      "test_canonical_shape_parity.py",
+      "test_on_conflict_arbiter.py",
+      "test_persona_bridge_parity.py"
+    ],
+    "_why": "SHARED membership for mixed guards: each has a hermetic part that must run in the bare job AND a database part that only means anything against a live server. `tiers` is exclusive, so listing them there would delete their structural checks from the job that catches regressions first; leaving them out entirely (the previous state) mean their database cases were collected in every job and executed in none - three assertions dead everywhere, and one of them (test_on_conflict_arbiter) was hiding an unledgered ON CONFLICT against a view. A guard listed here runs in the default tier AND in the named tier. It may not also appear in `tiers` or in `excluded`: those are exclusive claims and the runner rejects the contradiction."
+  },
   "excluded": {
     "test_backfill_propositions.py": {
       "kind": "infrastructure",

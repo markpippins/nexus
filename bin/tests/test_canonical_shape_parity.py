@@ -40,6 +40,23 @@ SURFACES = {
 }
 
 
+def probe_dsn(dsn: str, dbname: str) -> str:
+    """Same server, different database, in whichever DSN syntax the caller used.
+
+    CI's guards-db job sets CONDUIT_PG_DSN in libpq keyword/value form
+    (`host=localhost port=5432 user=pguser password=... dbname=nebula`).
+    Splitting that on "/" does not produce a database name -- it produces a
+    single token, so the probe connection asked for a database called
+    `...=nebula/probe_canon_<pid>` and the shape proof died as an error rather
+    than running. bin/ci/local-pg-env.sh emits URL form, so BOTH are live and
+    both must work; this test is only meaningful where it actually connects.
+    """
+    if "://" in dsn:
+        return f"{dsn.rsplit('/', 1)[0]}/{dbname}"
+    kept = [part for part in dsn.split() if not part.startswith("dbname=")]
+    return " ".join([*kept, f"dbname={dbname}"])
+
+
 def render(schema: str, reftable: str) -> str:
     sql = FRAGMENT.read_text()
     return (sql.replace("__SCHEMA__", schema)
@@ -125,8 +142,7 @@ class TestFragmentAppliesToRatifiedShape(unittest.TestCase):
         self.dbname = f"probe_canon_{os.getpid()}"
         cur.execute(f'DROP DATABASE IF EXISTS "{self.dbname}"')
         cur.execute(f'CREATE DATABASE "{self.dbname}"')
-        dsn_parts = dsn.rsplit("/", 1)
-        self.dsn_probe = f"{dsn_parts[0]}/{self.dbname}"
+        self.dsn_probe = probe_dsn(dsn, self.dbname)
 
     def tearDown(self):
         if self.dbname:

@@ -86,12 +86,14 @@ KNOWN_BROKEN = {
     # a SECOND handler with the identical defect, in nebula-srv
     ("typescript/nebula-srv/src/routes.ts",
      "nebula.artifact_provenance", (), "on-constraint"),
-    # ---- provisionRole step 6, THREE verbatim copies ----
-    # tackle-srv fixed on persona-bridge-parity (6ef79aa4). The moleculer
-    # twin is still broken and was missed by that fix: moleculer services are
-    # documented as "COPIED VERBATIM from the incumbent", so a fix applied to
-    # one copy is reverted by the next port unless the other is fixed too.
-    ("typescript/tackle-srv/src/db.ts", "nebula.roles", ("name",), "update"),
+    # ---- provisionRole step 6, verbatim copies ----
+    # tackle-srv fixed on persona-bridge-parity (6ef79aa4); its pin was retired
+    # when this guard's database case ran for the first time (2026-11-29), which
+    # is the ratchet doing its job: the file now writes `roles` under
+    # `search_path=tackle` (a real table), so no clause targets the view there.
+    # The moleculer twin is still broken: moleculer services are documented as
+    # "COPIED VERBATIM from the incumbent", so a fix applied to one copy is
+    # reverted by the next port unless the other is fixed too.
     ("moleculer/tackle/services/db.ts", "nebula.roles", ("name",), "update"),
     # ---- other live code ----
     # partial-index inference cannot succeed: conflict target has no
@@ -116,8 +118,11 @@ KNOWN_BROKEN = {
     ("typescript/nebula-srv/migrations/seed-projections-crossrefs.sql",
      "nebula.projections", ("name",), "nothing"),
     # ---- test / fixture code ----
-    ("moleculer/nexus-broker/tests/fixtures/keychain-delta-ci-pg.sql",
-     "nebula.agent_records", ("id",), "nothing"),
+    # The keychain-delta CI fixture was deleted in #1018 (the broker suite now
+    # creates its own database from ci-bootstrap and inserts into
+    # agent_records_history directly), so its pin was retired when this guard's
+    # database case first ran. A pin for a file that no longer exists is a claim
+    # about a defect nothing can reproduce.
     ("python/conduit/tests/test_lifecycle.py", "plans", ("id",), "update"),
 }
 
@@ -144,6 +149,15 @@ KNOWN_UNVERIFIABLE = {
     # `resolution.relation_vocabulary` is absent from every database on this
     # server, so V182 has not been applied here (or never landed)
     ("sql/V182__relation_vocabulary.sql", "resolution.relation_vocabulary"),
+    # Absent from EVERY database, by design: created only by
+    # schemas/migrations/resolution/resolution_migration_v38_lilac_wave1_provenance.sql,
+    # which is staged INERT -- live application is operator-gated and has not
+    # happened, so no database can accept this write yet. The clause is
+    # correctly shaped (that migration's UNIQUE constraint
+    # mutation_provenance_idempotency_key_key covers the conflict target); what is
+    # unverifiable is the relation's existence here, not the ON CONFLICT target.
+    # Retire this pin the moment the migration is applied anywhere we audit.
+    ("typescript/lilac-srv/src/repository.ts", "resolution.mutation_provenance"),
     # unqualified: no table named `history` in ANY schema of `nexus`
     ("typescript/tackle-seeds/index.ts", "history"),
     # `shrapnel.stereotype_instance_storage` is absent from every database on
@@ -152,6 +166,26 @@ KNOWN_UNVERIFIABLE = {
      "shrapnel.stereotype_instance_storage"),
     ("typescript/tsp-eav-emitter/tester-attestation-request.sql",
      "shrapnel.stereotype_instance_storage"),
+    # ---- resolution surfaces that exist in NO audited database yet ----
+    # These are staged, admin-gated migrations: the files say so in their own
+    # headers, and the live `nexus` database was checked on 2026-11-29 --
+    # fingerprint_audit, reconciliation_set and requirement_port_ledger are
+    # absent there too. Their ON CONFLICT targets are correct against the DDL
+    # that creates them, so there is nothing to fix in code; what is missing is
+    # a database that has applied the migration. Applying an admin-gated
+    # migration inside CI would make the tier's schema a fiction, which is
+    # worse than saying the target is unverifiable here.
+    ("sql/V205__w_a_duplicate_history_reconciliation.sql",
+     "resolution.fingerprint_audit"),
+    ("sql/V205__w_a_duplicate_history_reconciliation.sql",
+     "resolution.reconciliation_set"),
+    ("sql/V222__port_requirements_to_resolution.sql",
+     "resolution.requirement_port_ledger"),
+    # Present in the LIVE database but not in the ci-bootstrap dump the tier
+    # seeds from: the dump predates V219's application. Verifiable as soon as
+    # the dump vintage is regenerated; until then the tier cannot see it.
+    ("sql/V219__work_request_request_kind_and_backlog_eligibility.sql",
+     "resolution.request_kind_registry"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
@@ -238,7 +272,38 @@ def _literals(text: str, ext: str):
                 j = text.find("*/", i + 2)
                 i = n if j < 0 else j + 2
                 continue
-            if ch in ("'", '"'):
+            if ch == "'":
+                # A single-quoted string in a .sql file is DATA, not SQL. This
+                # file is the case that forced the distinction: the vintage
+                # role seed stores procedure-card and persona bodies in
+                # tackle.memory/tackle.prompts, that prose contains example
+                # `INSERT INTO history ... ON CONFLICT (id) DO NOTHING` text,
+                # and scanning it reported two relations (`history`,
+                # `semantics.concept`) that no code ever writes. Comments were
+                # already stripped for the same reason; a literal is the other
+                # place non-code lives. Dollar-quoted bodies are NOT blanked --
+                # that is how this repo writes executable function bodies.
+                # Keep the quotes and the newlines so statement splitting and
+                # reported line numbers stay exactly where they were.
+                i += 1
+                newlines = 0
+                while i < n:
+                    c = text[i]
+                    if c == "\\":
+                        i += 2
+                        continue
+                    if c == "'":
+                        if i + 1 < n and text[i + 1] == "'":
+                            i += 2
+                            continue
+                        i += 1
+                        break
+                    if c == "\n":
+                        newlines += 1
+                    i += 1
+                buf.append("''" + "\n" * newlines)
+                continue
+            if ch == '"':
                 q = ch
                 buf.append(ch)
                 i += 1
@@ -314,6 +379,15 @@ def _literals(text: str, ext: str):
         i += 1
 
 
+# This guard's own extraction tests carry synthetic ON CONFLICT statements
+# (`some_table`, `t`) as INPUT for the parser. They are not statements anyone
+# executes, so auditing them against a database only ever reports them as
+# unverifiable relations that do not exist -- six lines of noise in a file whose
+# subject is other files. Same principle as stripping comments: the corpus is
+# code, and this file's fixtures are not code.
+SELF = "bin/tests/test_on_conflict_arbiter.py"
+
+
 def tracked_files() -> list[str]:
     try:
         out = subprocess.run(
@@ -323,7 +397,7 @@ def tracked_files() -> list[str]:
         return []
     return [
         f for f in out
-        if f and f.endswith(SCAN_EXT)
+        if f and f.endswith(SCAN_EXT) and f != SELF
         and not any(p in EXCLUDE_DIR_PARTS for p in f.split("/"))
         and os.path.isfile(os.path.join(ROOT, f))
     ]

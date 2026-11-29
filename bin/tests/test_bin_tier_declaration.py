@@ -36,6 +36,14 @@ So this guard asserts the JOIN, in the three directions that can drift:
 
 Cheap on purpose: it reads files and runs the runner's `--help` / bad-tier path
 only. No guards are executed, so it stays a fast gate.
+
+Shared membership (`also_in_tiers`) is checked here too, because it is a fourth
+surface that can drift: a guard listed there must still be a real guard, must
+not also be excluded or in an exclusive tier, and its tier must be declared.
+What it buys is the one thing exclusive membership cannot express -- a mixed
+guard whose hermetic checks belong in the bare job and whose database case
+belongs in the db job. The previous state (listed nowhere but the default
+tier) collected that database case in every job and ran it in none.
 """
 import json
 import pathlib
@@ -79,6 +87,10 @@ class TestTierDeclaration(unittest.TestCase):
         cls.manifest = json.loads(MANIFEST.read_text())
         cls.tiers = cls.manifest.get("tiers", {})
         cls.excluded = cls.manifest.get("excluded", {})
+        cls.also = cls.manifest.get("also_in_tiers", {})
+
+    def _declared_tiers(self):
+        return {name for name in self.tiers if not name.startswith("_")}
 
     def test_every_ci_tier_is_declared(self):
         callers = _tier_callers()
@@ -116,6 +128,37 @@ class TestTierDeclaration(unittest.TestCase):
                 f"job: it starts a database, runs nothing, and passes.")
 
     def test_tier_members_exist_and_are_not_also_excluded(self):
+        # `also_in_tiers` first: a shared membership that names an undeclared
+        # tier is a guard nobody runs there, with a manifest that says it does.
+        self.assertIsInstance(self.also, dict,
+                              "`also_in_tiers` must be an object of tier -> [guard]")
+        for tier_name, members in self.also.items():
+            if tier_name.startswith("_"):
+                self.assertIsInstance(members, str, f"{tier_name} is a prose key")
+                continue
+            self.assertIn(tier_name, self._declared_tiers(),
+                          f"`also_in_tiers.{tier_name}` names a tier `tiers` does "
+                          f"not declare; declared: {sorted(self._declared_tiers())}")
+            self.assertIsInstance(members, list,
+                                  f"`also_in_tiers.{tier_name}` must be a list")
+            self.assertTrue(members,
+                            f"`also_in_tiers.{tier_name}` is empty -- a shared "
+                            f"membership that lists nothing is a no-op that "
+                            f"looks like coverage")
+            for member in members:
+                self.assertTrue(
+                    (TESTS / member).is_file(),
+                    f"`also_in_tiers.{tier_name}` lists {member}, not a guard in "
+                    f"bin/tests/")
+                self.assertNotIn(
+                    member, self.excluded,
+                    f"{member} is excluded AND shared into {tier_name!r}; "
+                    f"excluded means it runs nowhere")
+                self.assertNotIn(
+                    member, self.tiers.get(tier_name, []),
+                    f"{member} is in the exclusive {tier_name!r} tier AND shared "
+                    f"into it; exclusive already runs it there")
+
         for name, members in self.tiers.items():
             if name.startswith("_"):
                 continue
@@ -146,6 +189,18 @@ class TestTierDeclaration(unittest.TestCase):
         self.assertIn("tiered", src,
                       "the runner no longer computes a `tiered` set, so the "
                       "default run does not exclude tiered guards.")
+        # Shared guards must survive the default selection: only EXCLUSIVE
+        # tier membership removes a guard from the bare job. If the default
+        # filter ever starts excluding `also_in_tiers` members, their hermetic
+        # checks silently leave the job that catches regressions first.
+        self.assertIn("also_in_tiers", src,
+                      "the runner no longer reads `also_in_tiers`, so shared "
+                      "guards are no longer added to the tier that provides "
+                      "their dependency -- their database cases die again")
+        self.assertIn("g.name not in excluded and g.name not in tiered", src,
+                      "the default selection changed shape; confirm it still "
+                      "excludes ONLY exclusive tier members, not shared ones, "
+                      "then update this assertion deliberately")
 
     def test_runner_fails_loud_on_unknown_tier(self):
         # The runtime half of direction 1: a workflow typo must not degrade to
