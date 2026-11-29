@@ -9,8 +9,13 @@ Covers:
   branch preserved, missing-model handling, attached-task prompt.
 - _matching_events / _stamp_consumed — event criteria match + consumed
   stamping (idempotent, no re-fire).
-- The Planner eligibility gate — SonarQube is the triage work source, so an
-  unreachable server or zero open findings must refuse the launch.
+- The bound-prompt gate — a bound `task_slug` whose prompt is missing or blank
+  must be refused with a reason in shadow AND real mode, never launched with
+  the entry title as its instruction. Shadow's `due` list must agree with what
+  the real path would launch.
+- The Planner eligibility gate — SonarQube is the triage work source only for
+  tasks whose scope is `sonar-triage`; an unreachable server or zero open
+  findings must refuse those launches, and must not touch other Planner lanes.
 
 DB-dependent tests (Runner.connect + evaluate_tick against live data) are
 run as integration probes, not here — this suite is hermetic.
@@ -325,10 +330,46 @@ class TestTaskPrompt:
         assert "- At most 5 work requests" in prompt
         assert prompt != "nightshift-planner-triage"
 
-    def test_missing_task_row_falls_back_without_raising(self):
+    def test_missing_task_row_is_reported_as_unusable(self):
         runner = Runner()
         runner._conn = _TaskConn(None)
-        assert runner._load_attached_task({"role": "planner", "task_slug": "nightshift"}) is None
+        entry = {"role": "planner", "task_slug": "nightshift"}
+        assert runner._load_attached_task(entry) is None
+        task, problem = runner._resolve_task_binding(entry)
+        assert task is None
+        assert "no active tackle.tasks row" in problem
+
+    def test_blank_prompt_body_is_unusable(self):
+        runner = Runner()
+        runner._conn = _TaskConn((
+            "nightshift", "sonar-triage", ["c"], "t", "nightshift-planner-triage",
+            "   \n\t ",
+        ))
+        task, problem = runner._resolve_task_binding(
+            {"role": "planner", "task_slug": "nightshift"})
+        assert task is not None  # the row resolves; it is the prompt that is unusable
+        assert "no body_md" in problem
+
+    def test_missing_prompt_row_is_unusable(self):
+        runner = Runner()
+        runner._conn = _TaskConn((
+            "nightshift", "sonar-triage", ["c"], None, None, None,
+        ))
+        _, problem = runner._resolve_task_binding(
+            {"role": "planner", "task_slug": "nightshift"})
+        assert "no joined tackle.prompts row" in problem
+
+    def test_launch_command_refuses_bound_entry_without_prompt(self):
+        runner = Runner()
+        runner._conn = _TaskConn((
+            "nightshift", "sonar-triage", [], "t", "nightshift-planner-triage", "",
+        ))
+        with pytest.raises(ValueError, match="no body_md"):
+            runner._launch_command({
+                "id": 11, "role": "planner", "model_id": "m", "harness": "opencode",
+                "agent_config": json.dumps({"title": "nightshift-planner-triage"}),
+                "project_dir": "/home/codex/dev", "task_slug": "nightshift",
+            })
 
 
 class _TaskCursor:
@@ -359,7 +400,110 @@ class _TaskConn:
         return cur
 
 
+#: Harness night-shift task row, in the tuple order _resolve_task_binding reads.
+SONAR_ROW = ("nightshift", "sonar-triage", ["At most 5 work requests"],
+             "Night-shift Sonar triage", "nightshift-planner-triage",
+             "Read open findings and batch them.")
+SONAR_ENTRY = {"id": 1, "role": "planner", "task_slug": "nightshift"}
+
+
+# ── tick: a bound prompt that cannot be used is skipped in BOTH modes ─
+
+
+def _tick_entry(task_slug="nightshift", role="planner"):
+    return {
+        "id": 7, "role": role, "model_id": "m", "harness": "opencode",
+        "agent_config": "{}", "schedule_type": "interval", "schedule_value": 1,
+        "cron_expr": None, "event_criteria": None, "project_dir": "/tmp",
+        "last_run_at": None, "metadata": None, "task_slug": task_slug,
+    }
+
+
+class _TickRunner(Runner):
+    """One-entry tick with live launch/record replaced by recording."""
+
+    def __init__(self, entries, conn):
+        super().__init__()
+        self._entries = entries
+        self._conn = conn
+        self.launched: list[tuple[int, dict | None]] = []
+
+    def get_enabled_entries(self):
+        return self._entries
+
+    def _is_interactive_hosted(self, role):
+        return False
+
+    def launch_agent(self, entry, task=None):
+        self.launched.append((entry["id"], task))
+        return {"status": "launched", "pid": 4242}
+
+    def record_run(self, entry_id, result):
+        pass
+
+
+class TestTickBoundPromptGate:
+    def test_missing_task_is_not_due_in_shadow(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        runner = _TickRunner([_tick_entry()], _TaskConn(None))
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["due"] == []
+        assert summary["skipped_no_prompt"] == 1
+        assert runner.launched == []
+
+    def test_blank_prompt_is_skipped_in_shadow_and_real(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        blank = ("nightshift", "sonar-triage", [], "t", "nightshift-planner-triage", "  \n ")
+        for shadow in (True, False):
+            runner = _TickRunner([_tick_entry()], _TaskConn(blank))
+            summary = runner.evaluate_tick(shadow=shadow)
+            assert summary["skipped_no_prompt"] == 1, f"shadow={shadow}"
+            assert summary["due"] == [], f"shadow={shadow}"
+            assert runner.launched == [], f"shadow={shadow}"
+
+    def test_missing_prompt_row_is_skipped_in_shadow(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        row = ("nightshift", "sonar-triage", [], None, None, None)
+        runner = _TickRunner([_tick_entry()], _TaskConn(row))
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["due"] == [] and summary["skipped_no_prompt"] == 1
+
+    def test_valid_binding_is_due_in_shadow_and_launches_for_real(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        shadow = _TickRunner([_tick_entry()], _TaskConn(SONAR_ROW))
+        summary = shadow.evaluate_tick(shadow=True)
+        assert [d["entry_id"] for d in summary["due"]] == [7]
+        assert summary["skipped_no_prompt"] == 0 and shadow.launched == []
+
+        real = _TickRunner([_tick_entry()], _TaskConn(SONAR_ROW))
+        summary = real.evaluate_tick(shadow=False)
+        assert len(real.launched) == 1
+        assert real.launched[0][1]["prompt_slug"] == "nightshift-planner-triage"
+        assert summary["due"][0]["result"] == "launched"
+
+    def test_unbound_entry_keeps_title_behaviour(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        runner = _TickRunner([_tick_entry(task_slug=None)], _TaskConn(None))
+        summary = runner.evaluate_tick(shadow=True)
+        assert [d["entry_id"] for d in summary["due"]] == [7]
+        assert summary["skipped_no_prompt"] == 0
+
+
 # ── Planner eligibility (SonarQube is the work source) ────────────────
+
+
+def _sonar_runner(row=SONAR_ROW):
+    runner = Runner()
+    runner._conn = _TaskConn(row)
+    return runner
 
 
 class TestPlannerEligibility:
@@ -368,33 +512,55 @@ class TestPlannerEligibility:
             asr, "probe_sonar_findings",
             lambda *a, **k: asr.SonarProbe(False, None, "SonarQube unreachable"),
         )
-        # No DB connection attached on purpose: a DB touch would fail open,
-        # so False proves the Sonar gate is what refused the launch.
-        assert Runner()._has_eligible_work("planner") is False
+        assert _sonar_runner()._has_eligible_work("planner", SONAR_ENTRY) is False
 
     def test_refuses_when_no_open_findings(self, monkeypatch):
         monkeypatch.setattr(
             asr, "probe_sonar_findings",
             lambda *a, **k: asr.SonarProbe(True, 0, "0 open finding(s) for project nexus"),
         )
-        assert Runner()._has_eligible_work("planner") is False
+        assert _sonar_runner()._has_eligible_work("planner", SONAR_ENTRY) is False
 
     def test_eligible_with_open_findings(self, monkeypatch):
         monkeypatch.setattr(
             asr, "probe_sonar_findings",
             lambda *a, **k: asr.SonarProbe(True, 1386, "1386 open finding(s) for project nexus"),
         )
-        assert Runner()._has_eligible_work("planner") is True
+        assert _sonar_runner()._has_eligible_work("planner", SONAR_ENTRY) is True
 
     def test_planner_gate_does_not_touch_the_role_queues(self, monkeypatch):
         monkeypatch.setattr(
             asr, "probe_sonar_findings",
             lambda *a, **k: asr.SonarProbe(True, 3, "3 open finding(s)"),
         )
+        runner = _sonar_runner()
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is True
+        # Only the binding lookup runs; no execution.requests/vision.tickets.
+        sqls = [" ".join(c.sql.split()) for c in runner._conn.cursors]
+        assert len(sqls) == 1
+        assert "execution.requests" not in sqls[0] and "vision.tickets" not in sqls[0]
+
+    def test_gate_is_scoped_to_sonar_triage_tasks(self, monkeypatch):
+        def _boom(*a, **k):
+            raise AssertionError("Sonar probe ran for a non-Sonar Planner task")
+
+        monkeypatch.setattr(asr, "probe_sonar_findings", _boom)
+        row = ("backlog", "backlog-triage", [], "Backlog triage",
+               "backlog-triage", "Triage the backlog.")
+        assert _sonar_runner(row)._has_eligible_work(
+            "planner", {"id": 2, "role": "planner", "task_slug": "backlog"}) is True
+
+    def test_unbound_planner_is_not_sonar_gated(self, monkeypatch):
+        def _boom(*a, **k):
+            raise AssertionError("Sonar probe ran for an unbound Planner")
+
+        monkeypatch.setattr(asr, "probe_sonar_findings", _boom)
+        assert Runner()._has_eligible_work("planner", {}) is True
+
+    def test_broken_binding_makes_planner_ineligible(self):
         runner = Runner()
         runner._conn = _TaskConn(None)
-        assert runner._has_eligible_work("planner") is True
-        assert runner._conn.cursors == []  # no queue query for the Planner
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is False
 
     def test_probe_parses_total_and_reports_reason(self, monkeypatch):
         calls = []
