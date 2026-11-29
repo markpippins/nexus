@@ -105,14 +105,24 @@ Planner's output instead of following it.
 Each launch resolves its bound `task_slug` against `tackle.tasks` +
 `tackle.prompts`; the task template body and acceptance criteria become the
 agent's prompt. An unbound entry falls back to the `agent_config` title (the
-pre-2026-11-20 behaviour, where a bound row launched with only that title as
-its instruction).
+pre-2026-11-20 behaviour).
 
-The Planner is additionally gated on its **work source**: the runner probes
+A **bound** entry whose prompt is unusable — no matching `tackle.tasks` row, a
+row whose `prompt_id` is unset/dangling, or a prompt whose `body_md` is blank —
+is refused with a logged reason and counted as `skipped_no_prompt`. It does not
+fall back to the title: a launch whose entire instruction is a slug is not a
+unit of work. The binding is resolved **before** the shadow branch, so
+`--shadow` reports only launches the real path would actually perform; a
+shadow "due" now proves the binding resolves, rather than merely that the
+schedule fired.
+
+The Planner is additionally gated on its **work source** — but only for tasks
+whose `tackle.tasks.scope` is `sonar-triage`. For those the runner probes
 SonarQube read-only (`/api/system/status`, then
 `/api/issues/search?projectKeys=nexus&resolved=false`) and refuses to launch
 when the server is unreachable, no token is configured, or zero findings are
-open. Builder and Reviewer keep their queue gates
+open. A Planner lane bound to any other task (or to none) is not Sonar-gated —
+the probe is not its work source. Builder and Reviewer keep their queue gates
 (`execution.requests`, `vision.tickets`). The probe performs no Sonar writeback.
 
 ## Receipt isolation (architect decision 2026-09-04, option A)
