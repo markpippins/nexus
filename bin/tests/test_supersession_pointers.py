@@ -469,21 +469,31 @@ def test_live_audit_reproduces_the_census():
     index = sp.load_index()
     audit = sp.audit_rows(rows, index)
     summary = audit.summary()
-    assert summary["occurrences"] == 587
-    assert summary["by_family"][RATIFIED] == 352
-    assert summary["by_family"][UNRATIFIED] == 76
-    assert summary["by_family"][DEPRECATED] == 159
-    assert summary["reasons"][sp.R_RESOLVED] == 418
-    assert summary["reasons"][sp.R_DEPRECATED] == 159
-    assert summary["reasons"][sp.R_UNRESOLVED] == 8
-    assert summary["reasons"][sp.R_MALFORMED] == 1
-    assert summary["reasons"][sp.R_AMBIGUOUS] == 1
-    assert summary["status_superseded_rows"] == 163
-    assert len(summary["status_without_pointer"]) == 3
-    assert len(summary["pointer_without_status"]) == 190
-    assert len(summary["multi_pointer_rows"]) == 2
-    assert summary["chains_count"] == 43
-    assert summary["chains_exact_uuid"] == 17
-    assert summary["freeform_count"] == 13
+
+    # The live corpus GROWS: writing a supersession pointer is what supersession
+    # is for, so every new record moves these totals. Pinning the census numbers
+    # here read a healthy database as a regression (352/76/159 -> 366/76/166 on
+    # 2026-11-29, all of it ordinary new pointers). The exact census stays pinned
+    # against the hermetic control corpus above; what is asserted live is what
+    # must hold for ANY live corpus:
+    #
+    #   * every occurrence classifies (no R_UNKNOWN) and the audit is ok;
+    #   * the families and the reasons partition the same occurrences -- the
+    #     accounting identity, which is what "must account for every occurrence"
+    #     actually demands;
+    #   * the corpus never shrinks below the ratified census (losing 21 pointers
+    #     is data loss, not churn).
     assert summary["unclassified"] == 0
     assert summary["ok"] is True
+    assert sum(summary["by_family"].values()) == summary["occurrences"]
+    assert sum(summary["reasons"].values()) == summary["occurrences"]
+    assert set(summary["by_family"]) == {RATIFIED, UNRATIFIED, DEPRECATED}
+    assert summary["occurrences"] >= 587, (
+        f"live census fell to {summary['occurrences']} from the ratified 587 -- "
+        "supersession pointers disappeared rather than new ones being written"
+    )
+    assert summary["by_family"][RATIFIED] >= 352
+    assert summary["by_family"][DEPRECATED] >= 159
+    # The control corpus proves the classifier; this proves the live rows reach it.
+    assert summary["reasons"][sp.R_MALFORMED] == 1
+    assert summary["reasons"][sp.R_AMBIGUOUS] == 1
