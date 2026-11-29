@@ -12,7 +12,9 @@ Every table in the `nebula` schema now has temporal columns (`valid_from`, `vali
 
 **For the UI:** Most SELECT/INSERT operations work identically through the VIEWs. The breaking changes are:
 
-1. **DELETE endpoints now return `{expired: true}` instead of `{ok: true}`**
+1. **DELETE endpoints now return `{expired: true}` instead of `{ok: true}`** — except
+   `DELETE /api/artifact-provenance/:id`, which removes the row and returns
+   `{deleted: true}` (see §1).
 2. **POST cross-reference returns 409 on conflict instead of 500**
 3. **All timestamp fields in responses are now epoch milliseconds**
 4. **conduit-mcp `hardDeletePlan` return type changed**
@@ -32,9 +34,9 @@ Every table in the `nebula` schema now has temporal columns (`valid_from`, `vali
 | `DELETE /api/agent-records/:id` | `{ok: true}` | `{expired: true}` |
 | `DELETE /api/projections/:id` | `{ok: true}` | `{expired: true}` |
 | `DELETE /api/cross-references/:id` | `{ok: true}` (204) | `{expired: true}` (200) |
-| `DELETE /api/artifact-provenance/:id` | `{ok: true}` | `{expired: true}` |
+| `DELETE /api/artifact-provenance/:id` | `{ok: true}` | `{deleted: true}` (row removed) |
 
-**Fix:** Check for `response.expired` instead of `response.ok` in DELETE handlers. If your code does something like:
+**Fix:** Check for `response.expired` (provenance: `response.deleted`) instead of `response.ok` in DELETE handlers. If your code does something like:
 ```ts
 if (response.ok) { removeFromUI(); }
 ```
@@ -193,7 +195,7 @@ If you need to write direct SQL or debug data issues, here's the mapping:
 # Verify a VIEW returns data
 curl -s 'http://localhost:3101/api/agendas?limit=3' | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('total','?'))"
 
-# Verify a DELETE returns expired (not ok)
+# Verify a DELETE returns its outcome (expired, or deleted for provenance)
 curl -s -X DELETE 'http://localhost:3101/api/artifact-provenance/00000000-0000-0000-0000-000000000000' | python3 -c "import sys,json; print(json.load(sys.stdin))"
 
 # Verify cross-reference dedup

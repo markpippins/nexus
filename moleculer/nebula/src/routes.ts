@@ -9042,11 +9042,12 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       // conflict target naming a constraint on it can never be inferred:
       // Postgres raises `constraint "uq_artifact_provenance_pair" for table
       // "artifact_provenance" does not exist` and the endpoint 500s on every
-      // call. This is the fourth verbatim copy of that INSERT; the nebula-srv and
-      // adonis twins are still pinned in bin/tests/test_on_conflict_arbiter.py
-      // KNOWN_BROKEN, and this copy was unledgered until the guard's database
-      // case was actually executed. The constraint lives on the history table,
-      // which is where the write belongs. The upsert revives the validity pair
+      // call. This is the fourth verbatim copy of that INSERT; the nebula-srv
+      // and adonis twins carried the same defect (pinned in
+      // bin/tests/test_on_conflict_arbiter.py KNOWN_BROKEN until their pins
+      // were retired) and now write the history table too. This copy was
+      // unledgered until the guard's database case was actually executed. The
+      // constraint lives on the history table, which is where the write belongs. The upsert revives the validity pair
       // because the unique key is the whole (subject, source, relationship)
       // tuple, not a partial index over live rows -- otherwise a re-created link
       // would be returned with 201 while the VIEW filtered it out.
@@ -9069,15 +9070,23 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // DELETE /api/artifact-provenance/:id
+  //
+  // Deletes from `artifact_provenance_history`, the base table. Writing to the
+  // `artifact_provenance` relation instead would still execute: it is an
+  // auto-updatable VIEW over the history table, so Postgres forwards the
+  // statement through the projection and the call reports success without
+  // naming the relation that changed. Every write to this ledger targets the
+  // table explicitly; bin/tests/test_artifact_provenance_write_targets.py
+  // fails any statement that points one back at the view.
   router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       const { rowCount } = await pool.query(
-        'UPDATE nebula.artifact_provenance SET valid_until = now() WHERE id = $1 AND valid_until > now()',
+        'DELETE FROM nebula.artifact_provenance_history WHERE id = $1',
         [id]
       );
       if (rowCount === 0) return res.status(404).json({ error: 'Provenance record not found' });
-      res.json({ expired: true });
+      res.json({ deleted: true });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
