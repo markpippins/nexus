@@ -21,6 +21,18 @@ Tiered means it RUNS -- there, and only there. See
 bin/tests/test_bin_tier_declaration.py, which fails if a workflow names a tier
 the manifest does not declare.
 
+A tier boundary is an ENVIRONMENT, not just a file list. Several guards decide
+at import time whether to touch a database by reading CONDUIT_PG_DSN /
+NEXUS_PG_DSN, so whatever the developer's shell had exported silently changed
+what the hermetic tier WAS: after `eval "$(bin/ci/local-pg-env.sh)"` the same
+commit ran their DB cases against a scratch database that lacks the relations
+they pin, and turned red with no code change at all. An environment variable
+must not be able to do that. The default tier therefore runs with every
+database-target variable stripped -- DB_TIER_ENV_VARS below -- and only
+`--tier db` sees them. bin/tests/test_hermetic_dsn_isolation.py proves both
+halves: a leaked DSN changes nothing in the hermetic tier, and the db tier
+still receives it.
+
 Exit codes:
   0  every discovered guard ran and passed
   1  at least one guard failed
@@ -46,6 +58,46 @@ TESTS = REPO / "bin" / "tests"
 MANIFEST = REPO / "bin" / "tests-ci-manifest.json"
 PER_GUARD_TIMEOUT = int(os.environ.get("BIN_TEST_TIMEOUT", "180"))
 
+# Everything that names a database, or the credentials to reach one. The
+# hermetic tier is defined as a run with NO database target, so these are
+# removed from its guard environment rather than trusted to be unset. The db
+# tier is the one job that is supposed to see them, and it keeps them.
+#
+# This is a boundary, not a convenience: a guard that silently borrows the
+# developer's database is not hermetic, and its verdict then depends on state
+# no commit records. Stripping is observable -- main() says which variables it
+# removed -- so a DB case that stops running is visible instead of mysterious.
+DB_TIER_ENV_VARS = (
+    "CONDUIT_PG_DSN",
+    "NEXUS_PG_DSN",
+    "PGHOST",
+    "PGPORT",
+    "PGUSER",
+    "PGPASSWORD",
+    "PGDATABASE",
+    "PGCONNECT_TIMEOUT",
+    "GUARD_PGDATABASE",
+)
+
+
+def guard_env(tier: str | None,
+              base: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment one guard (and its collection pass) runs with.
+
+    A CI runner has no ambient PYTHONPATH. Guards that pass only because
+    something exported one are not passing; scrub it so that is visible.
+
+    `tier` is the tier being run, or None for the default (hermetic) tier. Only
+    the db tier is allowed to inherit a database target.
+    """
+    env = dict(os.environ if base is None else base)
+    env.pop("PYTHONPATH", None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if tier is None:
+        for name in DB_TIER_ENV_VARS:
+            env.pop(name, None)
+    return env
+
 
 def discovered() -> list[pathlib.Path]:
     return sorted(TESTS.glob("test_*.py"))
@@ -57,11 +109,8 @@ def load_manifest() -> dict:
     return json.loads(MANIFEST.read_text())
 
 
-def run_one(guard: pathlib.Path) -> tuple[int, str, float]:
-    # A CI runner has no ambient PYTHONPATH. Guards that pass only because
-    # something exported one are not passing; scrub it so that is visible.
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+def run_one(guard: pathlib.Path, tier: str | None) -> tuple[int, str, float]:
+    env = guard_env(tier)
     t0 = time.time()
     try:
         # Run through pytest, NOT as a bare script. A pytest-style guard has no
@@ -81,10 +130,11 @@ def run_one(guard: pathlib.Path) -> tuple[int, str, float]:
         return -9, f"TIMEOUT >{PER_GUARD_TIMEOUT}s", time.time() - t0
 
 
-def collected(guard: pathlib.Path) -> int:
+def collected(guard: pathlib.Path, tier: str | None) -> int:
     """How many tests pytest actually finds in a guard. 0 == it would run nothing."""
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Same environment as the run itself: collection is where a guard decides
+    # whether its DB case is collected at all, so the two must agree.
+    env = guard_env(tier)
     try:
         r = subprocess.run(
             [sys.executable, "-m", "pytest", str(guard), "--collect-only", "-q",
@@ -182,11 +232,17 @@ def main() -> int:
                    if g.name not in excluded and g.name not in tiered]
         print(f"bin/tests: {len(guards)} discovered, {len(run_set)} running, "
               f"{len(excluded)} excluded, {len(tiered)} tiered\n")
+        # Say it out loud when it matters: a DB case that silently stops running
+        # looks like coverage, and the reason it stopped is not in the output.
+        leaked = [n for n in DB_TIER_ENV_VARS if n in os.environ]
+        if leaked:
+            print(f"bin/tests: hermetic tier -- unsetting {', '.join(leaked)} "
+                  f"so a leaked database target cannot change this run\n")
 
     failures, total, ran = [], 0.0, 0
     for g in run_set:
-        n = collected(g)
-        rc, out, dt = run_one(g)
+        n = collected(g, args.tier)
+        rc, out, dt = run_one(g, args.tier)
         total += dt
         ran += max(n, 0)
         if rc == 0 and n <= 0:
