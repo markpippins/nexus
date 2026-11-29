@@ -10,6 +10,9 @@ titanium, printing one PASS/FAIL line per item:
                                     timestamped logs the summation cites
   item 3  GitHub PR metadata        honest SKIP: 16 PRs (§2c) need the network
   item 4  twin / JVM liveness       19 moleculer 41xx canary ports + :8092
+  item 5  wired-leg pins            the CI backup unit's BAR_HOST and the
+                                    `ssh` aliases resolve to the wired leg
+                                    (.129), not the flapping Wi-Fi leg (.209)
 
 Statuses, and what they mean:
 
@@ -60,6 +63,17 @@ VANADIUM_HOSTS = tuple(
                                        "192.168.1.129,192.168.1.209")
     .replace(" ", ",").split(",") if h.strip())
 VANADIUM_HOST = VANADIUM_HOSTS[0]        # wired first; kept for single-host callers
+
+# The 2026-11-28 cutover (record eb484a27) pinned both LAN paths to the wired leg
+# by hand: a systemd drop-in for the CI backup transfer and a ~/.ssh/config alias
+# for the interactive name. Those pins are host-local config, not network state,
+# so item 5 reads them directly and fails when either drifts back to the name
+# (which resolves to .209, the leg that re-associates 30x/15h).
+WIRED_HOST = os.environ.get("NEXUS_VANADIUM_WIRED", "192.168.1.129")
+WIFI_HOST = os.environ.get("NEXUS_VANADIUM_WIFI", "192.168.1.209")
+CI_BACKUP_UNIT = os.environ.get("NEXUS_CI_BACKUP_UNIT",
+                                "backup-vanadium-ci.service")
+SSH_ALIASES = (("vanadium", WIRED_HOST), ("vanadium-wifi", WIFI_HOST))
 THALLIUM_HOST = os.environ.get("NEXUS_THALLIUM_HOST", "192.168.1.82")
 HELIUM_HOST = os.environ.get("NEXUS_HELIUM_HOST", "192.168.1.229")
 
@@ -258,12 +272,27 @@ class Runners:
     """Injected process/network surfaces so tests can substitute fakes."""
 
     def __init__(self, timeout=DEFAULT_TIMEOUT, tcp=None, http=None,
-                 systemctl=None, journalctl=None):
+                 systemctl=None, journalctl=None, ssh=None):
         self.timeout = timeout
         self.tcp = tcp or (lambda h, p: probe_tcp(h, p, timeout))
         self.http = http or (lambda u: fetch_json(u, timeout))
         self.systemctl = systemctl or self._systemctl
         self.journalctl = journalctl or self._journalctl
+        self.ssh = ssh or self._ssh_g
+
+    @staticmethod
+    def _ssh_g(alias):
+        """`ssh -G <alias>` — the hostname ssh itself would connect to."""
+        try:
+            p = subprocess.run(["ssh", "-G", alias], capture_output=True,
+                               text=True, timeout=30)
+            return p.returncode, p.stdout, p.stderr
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 127, "", f"ssh unavailable: {exc}"
+
+    def unit_env(self, unit):
+        """Effective Environment= of a user unit (drop-ins included)."""
+        return self.systemctl(["show", unit, "-p", "Environment"])
 
     @staticmethod
     def _systemctl(args):
@@ -455,6 +484,82 @@ def check_vanadium(rep: Report, r: Runners, now: datetime,
             rep.add(cid, f"vanadium:{unit.split('.')[0]}", PASS, detail)
 
 
+def parse_env(text: str):
+    """KEY=VALUE map from `systemctl show -p Environment` output.
+
+    The property line is `Environment=A=1 B=2`, so each line loses the
+    `Environment=` prefix before its assignments are split.
+    """
+    env = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("Environment="):
+            line = line[len("Environment="):]
+        for token in line.split():
+            if "=" in token:
+                key, value = token.split("=", 1)
+                env[key] = value
+    return env
+
+
+def ssh_hostname(stdout: str):
+    """The `hostname` line of `ssh -G` output (empty when absent)."""
+    for line in stdout.splitlines():
+        if line.startswith("hostname "):
+            return line.split(None, 1)[1].strip()
+    return ""
+
+
+def check_wired_leg_pins(rep: Report, r: Runners):
+    """Item 5: the wired-leg cutover must stay pinned without hand re-checks.
+
+    Two host-local surfaces, both read fresh every run:
+      L1  backup-vanadium-ci.service effective Environment carries
+          BAR_HOST=<wired leg>. If it reads `vanadium` (or anything else) the
+          transfer resolves the name to .209 and the run's preflight and
+          transfer are on different legs.
+      L2  `ssh -G vanadium` resolves to the wired leg.
+      L3  `ssh -G vanadium-wifi` still resolves to the Wi-Fi leg, so intended
+          Wi-Fi access stays an explicit alias instead of the default.
+
+    These are config checks, not network probes: they run under --skip-remote
+    too, because they say nothing about whether either leg is currently up.
+    """
+    rc, out, err = r.unit_env(CI_BACKUP_UNIT)
+    env = parse_env(out) if rc == 0 else {}
+    bar_host = env.get("BAR_HOST")
+    if rc != 0:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"{CI_BACKUP_UNIT} environment unreadable: "
+                f"{(err or out).strip()[:110]}")
+    elif bar_host is None:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"{CI_BACKUP_UNIT} sets no BAR_HOST — the transfer would "
+                f"resolve the name instead of {WIRED_HOST}")
+    elif bar_host != WIRED_HOST:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"BAR_HOST={bar_host}, want {WIRED_HOST} — transfer is back on "
+                "the name/Wi-Fi leg")
+    else:
+        remote_dir = env.get("REMOTE_DIR", "")
+        rep.add("L1", "wired:backup-unit", PASS,
+                f"BAR_HOST={bar_host}"
+                + (f" REMOTE_DIR={remote_dir}" if remote_dir else ""))
+
+    for cid, alias, want in (("L2", SSH_ALIASES[0][0], SSH_ALIASES[0][1]),
+                             ("L3", SSH_ALIASES[1][0], SSH_ALIASES[1][1])):
+        rc, out, err = r.ssh(alias)
+        got = ssh_hostname(out) if rc == 0 else ""
+        if rc != 0:
+            rep.add(cid, f"wired:ssh:{alias}", FAIL,
+                    f"ssh -G {alias} failed: {(err or out).strip()[:110]}")
+        elif got == want:
+            rep.add(cid, f"wired:ssh:{alias}", PASS, f"{alias} -> {got}")
+        else:
+            rep.add(cid, f"wired:ssh:{alias}", FAIL,
+                    f"{alias} -> {got or 'no hostname'}, want {want}")
+
+
 def check_github(rep: Report):
     """Item 3 is a network item; say so instead of guessing."""
     rep.add("G1", "github:pr-metadata", SKIP,
@@ -542,6 +647,7 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
             rep.add(cid, f"reach:{label}", SKIP, "--skip-remote given")
         check_vanadium(rep, r, now, vanadium_reachable=False, skipped=True)
         check_github(rep)
+        check_wired_leg_pins(rep, r)
         rep.add("T1", "twins:41xx", SKIP, "--skip-remote given")
         rep.add("J1", "jvm:thallium:8092", SKIP, "--skip-remote given")
         rep.add("J2", "jvm:helium:8092", SKIP, "--skip-remote given")
@@ -550,6 +656,7 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
     vanadium_reachable = check_fleet(r, rep)
     check_vanadium(rep, r, now, vanadium_reachable)
     check_github(rep)
+    check_wired_leg_pins(rep, r)
     twins = load_twin_ports(ports_yaml)
     check_twins(rep, r, twins)
     check_jvm(rep, r,
