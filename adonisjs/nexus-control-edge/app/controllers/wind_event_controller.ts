@@ -91,7 +91,7 @@ export default class WindEventController {
       `INSERT INTO wind.events (event_type, subject, payload, source)
        VALUES ($1, $2, $3::jsonb, $4)
        RETURNING id, event_type, subject, payload, source, created_at`,
-      [event_type, subject || `nexus.wind.v1.events.${event_type.replace(/\./g, '.')}`, JSON.stringify(payload || {}), source || 'api']
+      [event_type, subject || `nexus.wind.v1.events.${event_type}`, JSON.stringify(payload || {}), source || 'api']
     )
     const event = result.rows[0]
 
