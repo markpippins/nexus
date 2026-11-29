@@ -69,13 +69,40 @@ API — so a green `sonar` check is *not* evidence the host is healthy, and
 `ssh`/`.209` are unavailable exactly when they are wanted.
 
 The one channel that survives this fault is a job running on the runner itself.
-**`.github/workflows/vanadium-diagnostic.yml` ships on the default branch** (landed
-in PR #1078): `workflow_dispatch` only, `runs-on: [self-hosted, vanadium]`,
+**`.github/workflows/vanadium-diagnostic.yml` has been on `main` since PR #1078
+(2026-11-27T18:18Z)**, and `workflow_dispatch` is only published from the default
+branch — a condition already met, so no file has to be created before this can run.
+It is `workflow_dispatch` only, `runs-on: [self-hosted, vanadium]`,
 `permissions: contents: read`, `timeout-minutes: 10`, no checkout, no third-party
-action. It is dispatch-only on purpose — vanadium is a single runner slot, so a
-scheduled diagnostic would sit in the queue and starve the scans. Dispatch it
-(**Actions → vanadium-diagnostic → Run workflow**; `sonar_check` defaults to true)
-and read the **verdict** block in the job summary: it names the interface the
+action, and dispatch-only on purpose: vanadium is a single runner slot, so a
+scheduled diagnostic would sit in the queue and starve the scans.
+
+Dispatch it with the workstation token — **verified 2026-11-28** with exactly the
+fine-grained PAT in §9.1 (exit 0, run created):
+
+```bash
+gh workflow run vanadium-diagnostic.yml -R markpippins/nexus   # sonar_check defaults true
+gh run list -R markpippins/nexus --workflow vanadium-diagnostic.yml -L 1
+gh run view <id> -R markpippins/nexus --log | tail -40         # or read the job summary
+```
+
+Or in the browser: **Actions → vanadium-diagnostic → Run workflow**. Dispatch needs
+`Actions: Read and write` at most and never the `Workflows` permission: running an
+existing workflow does not edit it.
+
+**Editing the workflow is the half this token cannot take.** A commit that adds or
+changes anything under `.github/workflows/` needs `Workflows: Read and write`, and the
+workstation token deliberately omits it — the same scope that refused the first
+attempt. Do that in the browser, where the signed-in session rather than the PAT
+authorises the write: open
+`https://github.com/markpippins/nexus/edit/main/.github/workflows/vanadium-diagnostic.yml`
+(**Add file → Create new file** at that path if the workflow is missing), paste
+[`docs/vanadium-diagnostic.workflow.yml`](vanadium-diagnostic.workflow.yml), commit.
+That file is a byte-identical copy of the live workflow, and
+`bin/tests/test_workflow_paste_copy.py` fails if the two drift, so a paste can never
+be a stale revision.
+
+Read the **verdict** block in the job summary: it names the interface the
 kernel would use for github.com and whether the host holds a `192.168.1.x`
 address. The steps print
 
@@ -264,6 +291,16 @@ expires.
 
 ## 9. Watchdog — catch the next outage in minutes, not from a queued check
 
+**A queued `sonar` is a blocked merge, not pending CI.** `sonar` is a *required* status
+context on `main` and `enforce_admins` is on, so a PR sitting at `N-1/N` with `sonar`
+queued cannot merge — for agents and the operator alike, and without an admin override to
+reach for. Read the runner verdict (§1) as the cause and leave the PR open; only a
+completed, successful `sonar` clears it. Verified 2026-11-29:
+`gh api repos/markpippins/nexus/branches/main/protection` → required contexts `sonar`,
+`build`, `conformance-verifier`, `mesh-register probe tests (Python 3.11)`,
+`mesh-register probe tests (Python 3.13)`, `wr-conf-006 full suite…`;
+`enforce_admins.enabled: true`; no rulesets.
+
 `bin/vanadium_runner_watchdog.py` is a one-shot probe sized for a systemd timer. It reads
 `GET /repos/markpippins/nexus/actions/runners`, compares the runner with the status it
 last recorded (default `/var/tmp/vanadium-runner-watchdog.json`), and alerts **only on a
@@ -305,7 +342,11 @@ PAT that means exactly:
 | Every other permission | **No access** |
 
 `Actions: Read-only` is **not** sufficient and is not needed — the probe makes exactly one
-call. Classic PATs need `repo` (account-wide; use them only where a fine-grained token is
+call. Two separate grants are worth keeping apart: **dispatching** an existing workflow
+(`gh workflow run`) needs `Actions: Read and write` and nothing more — verified on
+2026-11-28, §1.1 — while **pushing a change to a workflow file** is what requires
+`Workflows: Read and write`. The workstation token carries the first and not the second,
+so workflow edits belong in the browser (§1.1). Classic PATs need `repo` (account-wide; use them only where a fine-grained token is
 unavailable). A token that reaches other repositories, or that carries write permissions
 (`Issues: Read and write` and friends), is a worse credential than the one it replaced even
 if the probe happens to work.
@@ -419,9 +460,10 @@ while its address was dead, and a runner-status-only probe is blind to exactly
 that. The rules:
 
 - **LAN breaks while the runner is online** → `alert=lan-down`: one message naming
-  the backups it breaks and how to get a dump off the host (a throwaway job — no
-  diagnostic workflow is in the repo yet), and when the last good check was (the
-  poll cannot know the exact moment, only the window).
+  the backups it breaks, how to get a dump off the host (`gh workflow run
+  vanadium-diagnostic.yml -R markpippins/nexus`, which needs `Actions: Read and
+  write` on the token and no `Workflows` permission — §1.1), and when the last good
+  check was (the poll cannot know the exact moment, only the window).
 - **The host is offline** → one alert, not two: the LAN verdict is recorded
   silently, and a **return without its LAN identity** escalates on the check that
   sees the runner come back ("It came back without its LAN identity").
