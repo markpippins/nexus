@@ -91,6 +91,12 @@ jobs:
   # declares `tiers.db`, and `run_bin_tests.py --tier db` runs exactly those guards. The
   # default job automatically skips every tiered guard, so a DB guard can never run (and
   # fail closed) in the job that lacks its dependency.
+  #
+  # Mixed guards live in `also_in_tiers.db` instead: they stay in the default job
+  # (their hermetic checks must fail there first) and are added to THIS job so their
+  # database cases execute instead of skipping in every job at once. That is the
+  # difference between "tiered" and "shared", and the runner rejects a manifest that
+  # claims both for one guard.
   guards-db:
     name: bin/tests guards (db tier)
     runs-on: ubuntu-latest

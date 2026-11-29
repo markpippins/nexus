@@ -9038,12 +9038,27 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
         return res.status(400).json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' });
       }
+      // `nebula.artifact_provenance` is a VIEW over its SCD4 history table, so a
+      // conflict target naming a constraint on it can never be inferred:
+      // Postgres raises `constraint "uq_artifact_provenance_pair" for table
+      // "artifact_provenance" does not exist` and the endpoint 500s on every
+      // call. This is the fourth verbatim copy of that INSERT; the nebula-srv and
+      // adonis twins are still pinned in bin/tests/test_on_conflict_arbiter.py
+      // KNOWN_BROKEN, and this copy was unledgered until the guard's database
+      // case was actually executed. The constraint lives on the history table,
+      // which is where the write belongs. The upsert revives the validity pair
+      // because the unique key is the whole (subject, source, relationship)
+      // tuple, not a partial index over live rows -- otherwise a re-created link
+      // would be returned with 201 while the VIEW filtered it out.
       const { rows: [row] } = await pool.query(
-        `INSERT INTO nebula.artifact_provenance
+        `INSERT INTO nebula.artifact_provenance_history
          (subject_type, subject_id, source_type, source_id, source_version, relationship, metadata)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT ON CONSTRAINT uq_artifact_provenance_pair
-         DO UPDATE SET metadata = EXCLUDED.metadata, source_version = EXCLUDED.source_version
+         DO UPDATE SET metadata = EXCLUDED.metadata,
+                       source_version = EXCLUDED.source_version,
+                       valid_until = '9999-12-31 00:00:00+00'::timestamptz,
+                       recorded_until_dt = '9999-12-31 00:00:00+00'::timestamptz
          RETURNING *`,
         [subjectType, subjectId, sourceType, sourceId, sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {})]
       );

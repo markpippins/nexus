@@ -21,6 +21,16 @@ Tiered means it RUNS -- there, and only there. See
 bin/tests/test_bin_tier_declaration.py, which fails if a workflow names a tier
 the manifest does not declare.
 
+Mixed guards take `also_in_tiers` instead. `tiers` is EXCLUSIVE membership: it
+is right for a guard whose every test needs the dependency, and wrong for one
+that is mostly hermetic with a single database case. Making those exclusive
+would delete their structural checks from the bare job, which is where a
+parser or contract regression should fail first; leaving them hermetic-only
+leaves the database case skipped everywhere, so nobody runs it at all. A guard
+listed in `also_in_tiers.db` therefore runs in the DEFAULT tier and in the db
+tier: the bare job keeps its hermetic checks, the db job executes the case
+that needs a database.
+
 A tier boundary is an ENVIRONMENT, not just a file list. Several guards decide
 at import time whether to touch a database by reading CONDUIT_PG_DSN /
 NEXUS_PG_DSN, so whatever the developer's shell had exported silently changed
@@ -202,6 +212,46 @@ def main() -> int:
               if not tier.startswith("_") and isinstance(members, list)
               for name in members}
 
+    # Shared membership: runs in the default tier AND in the named tier. See
+    # the module docstring. Unlike `tiers`, this does not remove anything from
+    # the default run.
+    also_in_tiers = manifest.get("also_in_tiers", {})
+    if not isinstance(also_in_tiers, dict):
+        print("MANIFEST INVALID -- `also_in_tiers` must be an object of "
+              "tier -> [guard]", file=sys.stderr)
+        return 2
+    shared: set[str] = set()
+    for tier_name, members in also_in_tiers.items():
+        if tier_name.startswith("_"):
+            continue
+        declared = [t for t in tiers if not t.startswith("_")]
+        if tier_name not in declared:
+            print(f"MANIFEST INVALID -- `also_in_tiers` names tier {tier_name!r}, "
+                  f"which `tiers` does not declare; declared: {sorted(declared)}",
+                  file=sys.stderr)
+            return 2
+        if not isinstance(members, list):
+            print(f"MANIFEST INVALID -- `also_in_tiers.{tier_name}` must be a list",
+                  file=sys.stderr)
+            return 2
+        for name in members:
+            if not (TESTS / name).is_file():
+                print(f"MANIFEST INVALID -- `also_in_tiers.{tier_name}` lists "
+                      f"{name}, which is not a guard in bin/tests/", file=sys.stderr)
+                return 2
+            if name in excluded:
+                print(f"MANIFEST INVALID -- {name} is excluded AND listed in "
+                      f"`also_in_tiers.{tier_name}`; excluded means it runs "
+                      f"nowhere", file=sys.stderr)
+                return 2
+            if name in tiered:
+                print(f"MANIFEST INVALID -- {name} is in an exclusive tier AND in "
+                      f"`also_in_tiers.{tier_name}`; exclusive membership already "
+                      f"runs it there, and the two claims contradict",
+                      file=sys.stderr)
+                return 2
+        shared |= set(members)
+
     if args.tier is not None:
         if args.tier not in tiers:
             print(f"MANIFEST INVALID -- unknown tier {args.tier!r}; "
@@ -212,7 +262,7 @@ def main() -> int:
             print(f"MANIFEST INVALID -- tier {args.tier!r} is not a list",
                   file=sys.stderr)
             return 2
-        members = set(tiers[args.tier])
+        members = set(tiers[args.tier]) | set(also_in_tiers.get(args.tier, []))
         missing = sorted(n for n in members if not (TESTS / n).is_file())
         if missing:
             print(f"MANIFEST INVALID -- tier {args.tier!r} lists guards that do "
@@ -225,13 +275,16 @@ def main() -> int:
                   "is a silently vacuous CI job", file=sys.stderr)
             return 2
         run_set = [g for g in guards if g.name in members]
+        n_shared = len(set(also_in_tiers.get(args.tier, [])))
         print(f"bin/tests: tier {args.tier!r} -- {len(run_set)} of {len(guards)} "
-              f"guards selected\n")
+              f"guards selected ({len(members) - n_shared} exclusive, "
+              f"{n_shared} shared)\n")
     else:
         run_set = [g for g in guards
                    if g.name not in excluded and g.name not in tiered]
         print(f"bin/tests: {len(guards)} discovered, {len(run_set)} running, "
-              f"{len(excluded)} excluded, {len(tiered)} tiered\n")
+              f"{len(excluded)} excluded, {len(tiered)} tiered, "
+              f"{len(shared)} shared-tier\n")
         # Say it out loud when it matters: a DB case that silently stops running
         # looks like coverage, and the reason it stopped is not in the output.
         leaked = [n for n in DB_TIER_ENV_VARS if n in os.environ]
