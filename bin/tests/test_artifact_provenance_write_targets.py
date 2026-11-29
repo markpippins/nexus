@@ -31,11 +31,12 @@ Why DELETE expires rather than removes
 ---------------------------------------
 The row is the lineage record: which source artifact a derived object came
 from, and when that link held. DELETE sets `valid_until` on the history row
-(the statement below scans it like any other write), the VIEW stops returning
-it, and the POST upsert revives the same row when the pair is re-created.
-The base table's pair key `uq_artifact_provenance_pair` is a plain UNIQUE over
-(subject_type, subject_id, source_type, source_id, relationship), so one row
-per pair is the whole lineage — deleting it would erase that history.
+(the statement below scans it like any other write) and the VIEW stops
+returning it. A later POST for the same pair opens a NEW interval row — the
+closed one keeps its recorded valid_from/valid_until — because migration 073
+scopes the pair uniqueness to the active row (valid_until at the sentinel)
+instead of the whole pair. Deleting instead of expiring would erase history
+that the append-only intervals exist to hold.
 
 The database case (skipped without CONDUIT_PG_DSN / NEXUS_PG_DSN) proves the
 classification is real rather than a naming convention: `artifact_provenance`

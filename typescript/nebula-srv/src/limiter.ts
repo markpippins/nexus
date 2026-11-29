@@ -62,6 +62,26 @@ export const requirementMoveLimiter = rateLimit({
 });
 
 /**
+ * Limiter for the artifact-provenance write endpoints
+ * (POST /api/artifact-provenance, DELETE /api/artifact-provenance/:id).
+ *
+ * Scoped to these two routes, 300 req/min/IP, same posture as the others.
+ * Both writes land on the SCD4 history ledger (append-only intervals since
+ * migration 073), so a flood appends or closes intervals other lineage reads
+ * depend on; the POST also does insert-then-refresh against the active row.
+ *
+ * CodeQL js/missing-rate-limiting remediation (the POST's insert/refresh
+ * rewrite moved it into new-code scope).
+ */
+export const artifactProvenanceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "nebula-srv artifact provenance rate limit exceeded" },
+});
+
+/**
  * Limiter for the P4a requirement-delete cascade endpoints
  * (DELETE /api/systems/:id, /api/subsystems/:id, /api/features/:id,
  *  DELETE /api/requirements/:id).

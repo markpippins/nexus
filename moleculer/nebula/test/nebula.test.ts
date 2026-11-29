@@ -421,3 +421,71 @@ describe("DELETE /api/artifact-provenance/:id", () => {
     expect(res.body).toEqual({ error: "Provenance record not found" });
   });
 });
+
+describe("POST /api/artifact-provenance", () => {
+  const pair = {
+    subjectType: "artifact",
+    subjectId: "0a000000-0000-0000-0000-0000000000aa",
+    sourceType: "artifact",
+    sourceId: "0a000000-0000-0000-0000-0000000000bb",
+    relationship: "derived_from",
+    metadata: { probe: "insert" },
+  };
+
+  function provenanceRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "0a000000-0000-0000-0000-0000000000cc",
+      subject_type: pair.subjectType,
+      subject_id: pair.subjectId,
+      source_type: pair.sourceType,
+      source_id: pair.sourceId,
+      source_version: null,
+      relationship: pair.relationship,
+      metadata: pair.metadata,
+      created_at: new Date("2026-11-29T00:00:00Z"),
+      valid_from: new Date("2026-11-29T00:00:00Z"),
+      valid_until: new Date("9999-12-31T00:00:00Z"),
+      recorded_on_dt: new Date("2026-11-29T00:00:00Z"),
+      recorded_until_dt: new Date("9999-12-31T00:00:00Z"),
+      ...overrides,
+    };
+  }
+
+  it("inserts a new interval without naming the dropped pair constraint", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [provenanceRow()], rowCount: 1 });
+
+    const res = await request(app).post("/api/artifact-provenance").send(pair);
+
+    expect(res.status).toBe(201);
+    expect(res.body.id).toBe("0a000000-0000-0000-0000-0000000000cc");
+    const sql = String(poolMock.query.mock.calls[0][0]);
+    expect(sql).toMatch(/INSERT INTO nebula\.artifact_provenance_history\b/);
+    expect(sql).toMatch(/ON CONFLICT DO NOTHING/);
+    expect(sql).not.toMatch(/uq_artifact_provenance_pair/);
+  });
+
+  it("refreshes the active interval when the insert collides", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    poolMock.query.mockResolvedValueOnce({ rows: [provenanceRow({ metadata: { probe: "refresh" } })], rowCount: 1 });
+
+    const res = await request(app)
+      .post("/api/artifact-provenance")
+      .send({ ...pair, metadata: { probe: "refresh" } });
+
+    expect(res.status).toBe(201);
+    expect(poolMock.query).toHaveBeenCalledTimes(2);
+    const updateSql = String(poolMock.query.mock.calls[1][0]);
+    expect(updateSql).toMatch(/UPDATE nebula\.artifact_provenance_history\b/);
+    expect(updateSql).toContain("valid_until = '9999-12-31 00:00:00+00'");
+  });
+
+  it("409s when the pair is closed and no active interval exists", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    poolMock.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+    const res = await request(app).post("/api/artifact-provenance").send(pair);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/migration 073/);
+  });
+});

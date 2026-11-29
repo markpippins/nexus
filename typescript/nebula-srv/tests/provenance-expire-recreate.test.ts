@@ -1,26 +1,34 @@
 #!/usr/bin/env npx tsx
 /**
- * Provenance lifecycle: create -> expire -> recreate.
+ * Provenance lifecycle: create -> expire -> recreate, with an append-only
+ * history.
  *
  * DELETE /api/artifact-provenance/:id expires the link; it does not remove the
- * row. The row is the lineage record (which source artifact a derived object
- * came from, and when that link held), so the observable outcome must be:
+ * row, and a later write must NOT revive that row. Each closed interval is
+ * history: the re-create opens a NEW active row while the closed row keeps the
+ * exact valid_from / valid_until it recorded at expiry.
  *
- *   1. create:   the row exists in `artifact_provenance_history` with
- *                valid_until at the sentinel and is returned by the VIEW;
- *   2. expire:   DELETE returns {expired: true}, the SAME row is still there
- *                with valid_until closed (the [valid_from, valid_until)
- *                interval is recorded) and the VIEW stops returning it;
- *   3. recreate: POSTing the same pair revives that same row — same id, same
- *                original valid_from — rather than deleting and minting a new
- *                lineage; the VIEW returns it again.
+ * Observable outcome this test requires:
+ *
+ *   1. create:   one active row for the pair (valid_until at the sentinel),
+ *                returned by the VIEW;
+ *   2. expire:   DELETE returns {expired: true}; the same row is still there,
+ *                valid_until closed, and the VIEW stops returning it;
+ *   3. recreate: POSTing the same pair returns a DIFFERENT row id and the pair
+ *                now holds TWO rows: the original, re-read after the recreate
+ *                and still carrying the exact valid_from / valid_until it had
+ *                right after the expiry, plus a new active row with a later
+ *                valid_from. The VIEW exposes only the active one.
+ *   4. post-while-active: a third POST refreshes the active row in place (no
+ *                third row, same id).
  *
  * The pair is unique per run, so the test cannot collide with a real link.
  *
  * Runs in the service-test-gates workflow against the throwaway database and a
- * live nebula-srv. Requires PG_DB_NAME to name that database: pointed at the
- * wrong database the assertions would be meaningless (and the fixtures would
- * touch real data), so it refuses to run without it.
+ * live nebula-srv, which applies the pending migrations (073 scopes the pair
+ * uniqueness to active rows). Requires PG_DB_NAME to name that database:
+ * pointed at the wrong database the assertions would be meaningless (and the
+ * fixtures would touch real data), so it refuses to run without it.
  *
  * Usage:
  *   NEBULA_TEST_BASE=http://localhost:3199 \
@@ -36,6 +44,8 @@ const BASE = process.env.NEBULA_TEST_BASE || 'http://localhost:3101';
 const DB_NAME = process.env.PG_DB_NAME || '';
 
 const SENTINEL = Date.UTC(9999, 11, 31);
+/** Epoch ms for a pg timestamptz (Date) or an ISO string; String(Date) drops ms. */
+const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
 
 let failures = 0;
 function check(cond: boolean, label: string, detail?: unknown): void {
@@ -81,6 +91,12 @@ function httpReq(method: string, reqPath: string, body?: unknown): Promise<{ sta
   });
 }
 
+interface Interval {
+  id: string;
+  valid_from: Date;
+  valid_until: Date;
+}
+
 async function main(): Promise<void> {
   if (!DB_NAME) {
     console.error('FAIL: set PG_DB_NAME to the throwaway database this server runs against (refusing to guess)');
@@ -105,111 +121,174 @@ async function main(): Promise<void> {
     metadata: { probe: 'provenance-expire-recreate' },
   };
 
-  let id: string | undefined;
+  const PAIR_WHERE = `subject_type = $1 AND subject_id = $2 AND source_type = $3
+                      AND source_id = $4 AND relationship = $5`;
+  const pairParams = [pair.subjectType, pair.subjectId, pair.sourceType, pair.sourceId, pair.relationship];
+
+  const intervals = async (): Promise<Interval[]> =>
+    (
+      await pool.query(
+        `select id, valid_from, valid_until from nebula.artifact_provenance_history
+          where ${PAIR_WHERE} order by valid_from`,
+        pairParams,
+      )
+    ).rows as Interval[];
+
+  let activeId: string | undefined;
 
   try {
     // 1. create
     const created = await httpReq('POST', '/api/artifact-provenance', pair);
-    id = created.body?.id;
+    activeId = created.body?.id;
     check(created.status === 201, 'create returns 201', created);
-    check(typeof id === 'string' && id.length > 0, 'create returns a row id', created.body);
 
-    const rowAfterCreate = await pool.query(
-      'select id, valid_from, valid_until from nebula.artifact_provenance_history where id = $1',
-      [id],
-    );
-    check(rowAfterCreate.rowCount === 1, 'create writes one base-table row', rowAfterCreate.rowCount);
-    const originalValidFrom = rowAfterCreate.rows[0]?.valid_from as Date | undefined;
+    const afterCreate = await intervals();
+    check(afterCreate.length === 1, 'create leaves exactly one row for the pair', afterCreate.length);
+    check(!!activeId && afterCreate[0]?.id === activeId, 'create returns the row it inserted', {
+      id: activeId,
+      rows: afterCreate.map((r) => r.id),
+    });
     check(
-      !!originalValidFrom && (originalValidFrom as any) instanceof Date,
-      'base-table row carries valid_from',
-      originalValidFrom,
-    );
-    check(
-      Date.parse(String(rowAfterCreate.rows[0]?.valid_until)) === SENTINEL,
-      'new link is open (valid_until at the sentinel)',
-      rowAfterCreate.rows[0]?.valid_until,
+      Date.parse(String(afterCreate[0]?.valid_until)) === SENTINEL,
+      'the new link is open (valid_until at the sentinel)',
+      afterCreate[0]?.valid_until,
     );
 
-    const viewAfterCreate = await httpReq('GET', `/api/artifact-provenance/${id}`);
+    const viewAfterCreate = await httpReq('GET', `/api/artifact-provenance/${activeId}`);
     check(viewAfterCreate.status === 200, 'the VIEW returns the new link', viewAfterCreate.status);
 
     // 2. expire
-    const expired = await httpReq('DELETE', `/api/artifact-provenance/${id}`);
+    const expired = await httpReq('DELETE', `/api/artifact-provenance/${activeId}`);
     check(expired.status === 200, 'expire returns 200', expired);
     check(expired.body?.expired === true, 'DELETE reports {expired: true}', expired.body);
 
-    const rowAfterExpire = await pool.query(
-      'select id, valid_from, valid_until from nebula.artifact_provenance_history where id = $1',
-      [id],
-    );
-    check(rowAfterExpire.rowCount === 1, 'expire keeps the base-table row (lineage survives)', rowAfterExpire.rowCount);
+    const afterExpire = await intervals();
+    check(afterExpire.length === 1, 'expire keeps the row (lineage survives)', afterExpire.length);
+    const closed = afterExpire[0];
+    check(closed?.id === activeId, 'expire acts on the same row identity', {
+      before: activeId,
+      after: closed?.id,
+    });
+    check(!!closed && ms(closed.valid_until) < Date.now(), 'expire closes valid_until', closed?.valid_until);
     check(
-      rowAfterExpire.rows[0]?.id === id,
-      'expire acts on the same row identity',
-      { before: id, after: rowAfterExpire.rows[0]?.id },
-    );
-    const expiredAt = rowAfterExpire.rows[0]?.valid_until ? new Date(rowAfterExpire.rows[0].valid_until) : undefined;
-    const originalStart = rowAfterExpire.rows[0]?.valid_from ? new Date(rowAfterExpire.rows[0].valid_from) : undefined;
-    check(
-      !!expiredAt && Date.parse(String(expiredAt)) < Date.now(),
-      'expire closes valid_until',
-      expiredAt,
-    );
-    check(
-      !!originalStart && !!originalValidFrom && originalStart.getTime() === originalValidFrom.getTime(),
-      'expire preserves the original valid_from',
-      { before: originalValidFrom, after: originalStart },
-    );
-    check(
-      !!expiredAt && !!originalStart && expiredAt.getTime() > originalStart.getTime(),
-      'the original [valid_from, valid_until) interval is recorded',
-      { from: originalStart, to: expiredAt },
+      !!closed && ms(closed.valid_until) > ms(closed.valid_from),
+      'the closed interval is a real interval',
+      { from: closed?.valid_from, to: closed?.valid_until },
     );
 
-    const viewAfterExpire = await httpReq('GET', `/api/artifact-provenance/${id}`);
+    const viewAfterExpire = await httpReq('GET', `/api/artifact-provenance/${activeId}`);
     check(viewAfterExpire.status === 404, 'the VIEW hides the expired link', viewAfterExpire.status);
 
-    const secondExpire = await httpReq('DELETE', `/api/artifact-provenance/${id}`);
+    const secondExpire = await httpReq('DELETE', `/api/artifact-provenance/${activeId}`);
     check(secondExpire.status === 404, 'a second expire reports not-found', secondExpire.status);
+
+    // The exact values later writes must not touch.
+    const recordedFrom = closed!.valid_from.toISOString();
+    const recordedUntil = closed!.valid_until.toISOString();
 
     // 3. recreate
     const recreated = await httpReq('POST', '/api/artifact-provenance', pair);
     check(recreated.status === 201, 'recreate returns 201', recreated);
-    check(recreated.body?.id === id, 'recreate revives the original row, not a new one', {
-      original: id,
-      recreated: recreated.body?.id,
+    check(
+      typeof recreated.body?.id === 'string' && recreated.body.id !== activeId,
+      'recreate opens a NEW row rather than reviving the closed one',
+      { closed: activeId, recreated: recreated.body?.id },
+    );
+
+    const afterRecreate = await intervals();
+    check(afterRecreate.length === 2, 'the pair now holds two intervals (one closed, one active)', afterRecreate.length);
+
+    // The whole point: re-read the original row AFTER the recreate.
+    const originalRow = (
+      await pool.query(
+        'select id, valid_from, valid_until from nebula.artifact_provenance_history where id = $1',
+        [activeId],
+      )
+    ).rows[0] as Interval | undefined;
+    check(!!originalRow, 'the original row is still present after the recreate', originalRow?.id);
+    check(
+      originalRow?.valid_from?.toISOString() === recordedFrom,
+      'the original valid_from is exactly as recorded at expiry',
+      { recorded: recordedFrom, now: originalRow?.valid_from },
+    );
+    check(
+      originalRow?.valid_until?.toISOString() === recordedUntil,
+      'the original valid_until is exactly as recorded at expiry',
+      { recorded: recordedUntil, now: originalRow?.valid_until },
+    );
+
+    const newRow = afterRecreate.find((r) => r.id === recreated.body?.id);
+    check(!!newRow, 'the new interval is visible in the base table', recreated.body?.id);
+    check(
+      !!newRow && ms(newRow.valid_from) >= Date.parse(recordedUntil),
+      'the new interval starts at or after the close of the old one',
+      { oldUntil: recordedUntil, newFrom: newRow?.valid_from },
+    );
+    const strictlyLater = await pool.query(
+      `select count(*)::int n from nebula.artifact_provenance_history
+        where id = $1 and valid_from > $2::timestamptz`,
+      [recreated.body.id, recordedUntil],
+    );
+    check(
+      strictlyLater.rows[0]?.n === 1,
+      'the new interval starts strictly after the closed one (database precision)',
+      { newId: recreated.body.id, oldUntil: recordedUntil },
+    );
+    check(
+      ms(newRow?.valid_until) === SENTINEL,
+      'the new interval is the active one',
+      newRow?.valid_until,
+    );
+
+    const activeRows = await pool.query(
+      `select count(*)::int n from nebula.artifact_provenance_history
+        where ${PAIR_WHERE} and valid_until = '9999-12-31 00:00:00+00'::timestamptz`,
+      pairParams,
+    );
+    check(activeRows.rows[0]?.n === 1, 'exactly one active row exists for the pair', activeRows.rows[0]?.n);
+
+    const viewActive = await pool.query(
+      `select count(*)::int n from nebula.artifact_provenance where ${PAIR_WHERE}`,
+      pairParams,
+    );
+    check(viewActive.rows[0]?.n === 1, 'the VIEW exposes exactly the active interval', viewActive.rows[0]?.n);
+
+    check(
+      (await httpReq('GET', `/api/artifact-provenance/${activeId}`)).status === 404,
+      'the VIEW still hides the closed interval',
+    );
+    check(
+      (await httpReq('GET', `/api/artifact-provenance/${recreated.body.id}`)).status === 200,
+      'the VIEW returns the active interval',
+    );
+
+    // 4. post while active refreshes in place
+    const refreshed = await httpReq('POST', '/api/artifact-provenance', { ...pair, metadata: { probe: 'refresh' } });
+    check(refreshed.status === 201, 'posting while active returns 201', refreshed);
+    check(refreshed.body?.id === recreated.body.id, 'posting while active refreshes the same row', {
+      first: recreated.body.id,
+      refreshed: refreshed.body?.id,
     });
+    check((await intervals()).length === 2, 'posting while active adds no row', (await intervals()).length);
 
-    const rowAfterRecreate = await pool.query(
-      'select id, valid_from, valid_until from nebula.artifact_provenance_history where id = $1',
-      [id],
-    );
-    check(rowAfterRecreate.rowCount === 1, 'recreate does not mint a second row for the pair', rowAfterRecreate.rowCount);
-    const startAfterRecreate = rowAfterRecreate.rows[0]?.valid_from
-      ? new Date(rowAfterRecreate.rows[0].valid_from)
-      : undefined;
-    check(
-      !!startAfterRecreate && !!originalValidFrom && startAfterRecreate.getTime() === originalValidFrom.getTime(),
-      'the original interval start survives expire + recreate',
-      { before: originalValidFrom, after: startAfterRecreate },
-    );
-    check(
-      Date.parse(String(rowAfterRecreate.rows[0]?.valid_until)) === SENTINEL,
-      'recreate reopens the link',
-      rowAfterRecreate.rows[0]?.valid_until,
-    );
-
-    const viewAfterRecreate = await httpReq('GET', `/api/artifact-provenance/${id}`);
-    check(viewAfterRecreate.status === 200, 'the VIEW returns the recreated link', viewAfterRecreate.status);
-
-    // cleanup: expire the fixture; the row stays as an expired lineage record.
-    const cleanup = await httpReq('DELETE', `/api/artifact-provenance/${id}`);
+    // cleanup: expire the active row; both intervals remain as history.
+    const cleanup = await httpReq('DELETE', `/api/artifact-provenance/${recreated.body.id}`);
     check(cleanup.status === 200, 'cleanup expires the fixture', cleanup.status);
+
+    const finalRows = await intervals();
+    check(finalRows.length === 2, 'both intervals survive as history', finalRows.length);
+    check(
+      finalRows.every((r) => ms(r.valid_until) < Date.now()),
+      'no fixture is left active',
+      finalRows.map((r) => r.valid_until),
+    );
   } finally {
-    if (id) {
+    if (activeId) {
       // A failed run must not leave a live fixture behind.
-      await httpReq('DELETE', `/api/artifact-provenance/${id}`).catch(() => undefined);
+      const rows = await intervals().catch(() => [] as Interval[]);
+      for (const row of rows) {
+        await httpReq('DELETE', `/api/artifact-provenance/${row.id}`).catch(() => undefined);
+      }
     }
     await pool.end();
   }
@@ -218,7 +297,7 @@ async function main(): Promise<void> {
     console.error(`\n${failures} check(s) failed`);
     process.exit(1);
   }
-  console.log('\nprovenance expire/recreate: all checks passed');
+  console.log('\nprovenance create/expire/recreate: all checks passed');
 }
 
 main().catch((err) => {
