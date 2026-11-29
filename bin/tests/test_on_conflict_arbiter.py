@@ -81,11 +81,12 @@ KNOWN_BROKEN = {
     # `constraint "uq_artifact_provenance_pair" for table
     # "artifact_provenance" does not exist`; the history table held 0 rows
     # before and after, so this endpoint had never written anything.
-    ("adonisjs/nexus-control-edge/app/controllers/nebula_meta_controller.ts",
-     "nebula.artifact_provenance", (), "on-constraint"),
-    # a SECOND handler with the identical defect, in nebula-srv
-    ("typescript/nebula-srv/src/routes.ts",
-     "nebula.artifact_provenance", (), "on-constraint"),
+    #
+    # Both copies (adonis and nebula-srv) now INSERT into
+    # `artifact_provenance_history`, where the constraint lives, so their pins
+    # were retired. bin/tests/test_artifact_provenance_write_targets.py holds
+    # the broader rule (no provenance write may target the view), so a revert
+    # fails there even before this guard's DB case runs.
     # ---- provisionRole step 6, verbatim copies ----
     # tackle-srv fixed on persona-bridge-parity (6ef79aa4); its pin was retired
     # when this guard's database case ran for the first time (2026-11-29), which

@@ -397,3 +397,27 @@ describe("requirement delete guard (P4a) — same contract as nebula-srv", () =>
     expect(state.deleted).toEqual([[REQ]]);
   });
 });
+
+describe("DELETE /api/artifact-provenance/:id", () => {
+  const id = "0a000000-0000-0000-0000-0000000000ff";
+
+  it("deletes the base-table row instead of writing through the view", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    const res = await request(app).delete(`/api/artifact-provenance/${id}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: true });
+    const sql = String(poolMock.query.mock.calls[0][0]);
+    expect(sql).toMatch(/DELETE FROM nebula\.artifact_provenance_history\b/);
+  });
+
+  it("404s when the base-table row is already gone", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+    const res = await request(app).delete(`/api/artifact-provenance/${id}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Provenance record not found" });
+  });
+});

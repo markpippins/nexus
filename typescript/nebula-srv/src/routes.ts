@@ -9858,12 +9858,20 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
         return res.status(400).json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' });
       }
+      // The constraint lives on `artifact_provenance_history`; naming the view
+      // here raises `constraint ... for table "artifact_provenance" does not
+      // exist` and the endpoint had never written a row. The upsert also
+      // revives the validity pair, because the unique key covers expired rows
+      // too and a re-created link must not come back invisible.
       const { rows: [row] } = await pool.query(
-        `INSERT INTO nebula.artifact_provenance
+        `INSERT INTO nebula.artifact_provenance_history
          (subject_type, subject_id, source_type, source_id, source_version, relationship, metadata)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT ON CONSTRAINT uq_artifact_provenance_pair
-         DO UPDATE SET metadata = EXCLUDED.metadata, source_version = EXCLUDED.source_version
+         DO UPDATE SET metadata = EXCLUDED.metadata,
+                       source_version = EXCLUDED.source_version,
+                       valid_until = '9999-12-31 00:00:00+00'::timestamptz,
+                       recorded_until_dt = '9999-12-31 00:00:00+00'::timestamptz
          RETURNING *`,
         [subjectType, subjectId, sourceType, sourceId, sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {})]
       );
@@ -9874,15 +9882,16 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // DELETE /api/artifact-provenance/:id
+  // Delete a provenance link from its base table, not the auto-updatable view.
   router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       const { rowCount } = await pool.query(
-        'UPDATE nebula.artifact_provenance SET valid_until = now() WHERE id = $1 AND valid_until > now()',
+        'DELETE FROM nebula.artifact_provenance_history WHERE id = $1',
         [id]
       );
       if (rowCount === 0) return res.status(404).json({ error: 'Provenance record not found' });
-      res.json({ expired: true });
+      res.json({ deleted: true });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
