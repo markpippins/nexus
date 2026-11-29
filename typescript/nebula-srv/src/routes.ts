@@ -9858,23 +9858,45 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
         return res.status(400).json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' });
       }
-      // The constraint lives on `artifact_provenance_history`; naming the view
-      // here raises `constraint ... for table "artifact_provenance" does not
-      // exist` and the endpoint had never written a row. The upsert also
-      // revives the validity pair, because the unique key covers expired rows
-      // too and a re-created link must not come back invisible.
-      const { rows: [row] } = await pool.query(
+      // The pair uniqueness is partial (migration 073: active rows only), so a
+      // write after an expiry INSERTs a new interval instead of reviving the
+      // closed row. A live row still collides; DO NOTHING then refreshes that
+      // row's metadata, which keeps one open interval per pair without naming a
+      // constraint that a partial index cannot back.
+      const params = [
+        subjectType, subjectId, sourceType, sourceId,
+        sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {}),
+      ];
+      const inserted = await pool.query(
         `INSERT INTO nebula.artifact_provenance_history
          (subject_type, subject_id, source_type, source_id, source_version, relationship, metadata)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT ON CONSTRAINT uq_artifact_provenance_pair
-         DO UPDATE SET metadata = EXCLUDED.metadata,
-                       source_version = EXCLUDED.source_version,
-                       valid_until = '9999-12-31 00:00:00+00'::timestamptz,
-                       recorded_until_dt = '9999-12-31 00:00:00+00'::timestamptz
+         ON CONFLICT DO NOTHING
          RETURNING *`,
-        [subjectType, subjectId, sourceType, sourceId, sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {})]
+        params
       );
+      let row = inserted.rows[0];
+      if (!row) {
+        const { rows: [active] } = await pool.query(
+          `UPDATE nebula.artifact_provenance_history
+              SET metadata = $7,
+                  source_version = $5
+            WHERE subject_type = $1
+              AND subject_id = $2
+              AND source_type = $3
+              AND source_id = $4
+              AND relationship = $6
+              AND valid_until = '9999-12-31 00:00:00+00'::timestamptz
+            RETURNING *`,
+          params
+        );
+        row = active;
+      }
+      if (!row) {
+        return res.status(409).json({
+          error: 'Provenance link is closed and no active interval exists (migration 073 not applied?)',
+        });
+      }
       res.status(201).json(camelCaseRow(row));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
