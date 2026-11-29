@@ -12,7 +12,7 @@ import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
 import { normalizeTags } from './tagNormalizer';
 import { expandTags } from './tagExpansion';
-import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, attestationsLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter } from './limiter';
+import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, artifactProvenanceLimiter, attestationsLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter } from './limiter';
 import { routingTagErrorMessage, routingCaseErrorMessage } from './routing-tags';
 import { blankRecordError, bodyRequiredError, normalizeHarnessJobId } from './agent-record-write-guard';
 import { metadataNamespaceError } from './metadata-namespace';
@@ -9852,7 +9852,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // POST /api/artifact-provenance — create
-  router.post('/artifact-provenance', async (req: Request, res: Response) => {
+  router.post('/artifact-provenance', artifactProvenanceLimiter, async (req: Request, res: Response) => {
     try {
       const { subjectType, subjectId, sourceType, sourceId, sourceVersion, relationship, metadata } = req.body;
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
@@ -9905,7 +9905,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // DELETE /api/artifact-provenance/:id
   // Expire the link in its base table; the row is the lineage record.
-  router.delete('/artifact-provenance/:id', async (req: Request, res: Response) => {
+  router.delete('/artifact-provenance/:id', artifactProvenanceLimiter, async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       const { rowCount } = await pool.query(
