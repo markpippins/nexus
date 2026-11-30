@@ -162,6 +162,33 @@ The server uses hardcoded defaults in `src/index.ts`. To customize, either modif
 
 ---
 
+## Migrations
+
+Schema changes ship as numbered SQL files in `migrations/` (`NNN-description.sql`)
+and are applied by the startup runner in `src/migrate.ts`. Do not apply them by
+hand with `psql`; the runner owns ordering, the ledger, and the target gate.
+
+1. Author `migrations/NNN-description.sql`, numbered after the highest applied
+   version. Keep it safe on a populated database.
+2. Record the file's sha256 in `migrations/attestations.json`. The runner
+   content-binds pending migrations to that manifest (Decision 23) and refuses
+   bytes it has not seen.
+3. Apply through the runner: start (or boot once with) nebula-srv against the
+   target database and `NEBULA_MIGRATE_TARGET=<host>:<port>:<database>` matching
+   that database exactly. The log shows `applying vNNN` then `vNNN applied`, and
+   `nebula.schema_version` is stamped with the version and content hash.
+4. Verify the ledger row and the object the migration changed before treating
+   the apply as done.
+5. **Restart nebula-srv after applying migrations — mandatory.** A process that
+   started before the DDL keeps the code it loaded, including references to
+   objects the migration dropped or renamed. Migration 073 dropped
+   `uq_artifact_provenance_pair`, which the build running since Nov 23 still
+   named in its provenance POST; without the restart that write would have
+   failed at runtime against the migrated schema. Restart conduit-mcp too when
+   its SQL layer changed, and confirm `/health` before resuming traffic.
+
+---
+
 ## Project Structure
 
 ```

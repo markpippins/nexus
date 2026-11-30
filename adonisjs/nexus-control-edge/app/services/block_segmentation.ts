@@ -369,6 +369,12 @@ export async function updateSegment(
   if (sets.length === 0) return null
 
   vals.push(segmentId)
+  // The view exposes only the LIVE side of the interval
+  // (`NOW() >= as_of_dt AND NOW() < expiration_dt`), so an expired segment is
+  // not reachable through this statement — the write can neither rewrite nor
+  // resurrect a closed row. A zero-row UPDATE used to return `null` (read as
+  // 404), hiding the distinction between a missing segment and an immutable
+  // closed interval; distinguish the two below and fail loudly for the latter.
   const { sql, values } = toKnex(
     `UPDATE nebula.segments SET ${sets.join(', ')} WHERE id = ?
      RETURNING id, conversation_id, snapshot_id, start_block_id,
@@ -378,14 +384,39 @@ export async function updateSegment(
     vals
   )
   const { rows: [segment] } = await q(sql, values)
-  return segment || null
+  if (segment) return segment
+
+  const { rows: [historical] } = await q(
+    `SELECT expiration_dt
+       FROM nebula.segments_history
+      WHERE id = ?
+      ORDER BY as_of_dt DESC
+      LIMIT 1`,
+    [segmentId]
+  )
+  if (historical) {
+    const closedAt =
+      historical.expiration_dt instanceof Date
+        ? historical.expiration_dt.toISOString()
+        : String(historical.expiration_dt)
+    throw new Error(
+      `segment ${segmentId} is closed (expired ${closedAt}); closed intervals are immutable — close-and-insert a new segment instead`
+    )
+  }
+  return null
 }
 
 // ── 6. Supersede a segment (bitemporal expire) ───────────────────────
 
 export async function supersedeSegment(segmentId: string): Promise<{ ok: boolean }> {
+  // `nebula.segments` closes through `expiration_dt` (INSTEAD OF view over
+  // segments_history); there is no `valid_until` column, so the old statement
+  // failed with 42703. Close the LIVE interval only.
   const { rowCount } = await q(
-    'UPDATE nebula.segments SET valid_until = now() WHERE id = ? AND valid_until > now()',
+    `UPDATE nebula.segments_history
+        SET expiration_dt = NOW()
+      WHERE id = ?
+        AND expiration_dt = '9999-12-31 23:59:59+00'::timestamptz`,
     [segmentId]
   )
   if (rowCount === 0) throw new Error('Segment not found')
