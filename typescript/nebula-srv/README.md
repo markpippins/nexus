@@ -179,13 +179,16 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    `nebula.schema_version` is stamped with the version and content hash.
 4. Verify the ledger row and the object the migration changed before treating
    the apply as done.
-5. **Restart nebula-srv after applying migrations — mandatory.** A process that
-   started before the DDL keeps the code it loaded, including references to
-   objects the migration dropped or renamed. Migration 073 dropped
+5. **Restart nebula-srv after applying migrations — mandatory when the
+   migration alters schema objects nebula-srv references (constraints, indexes,
+   columns); recommended after any migration.** A process that started before
+   the DDL keeps the code it loaded, including references to objects the
+   migration dropped or renamed. Migration 073 dropped
    `uq_artifact_provenance_pair`, which the build running since Nov 23 still
    named in its provenance POST; without the restart that write would have
    failed at runtime against the migrated schema. Restart conduit-mcp too when
-   its SQL layer changed, and confirm `/health` before resuming traffic.
+   its SQL layer changed, confirm `/health`, and get operator confirmation
+   before resuming traffic.
 
 ---
 
