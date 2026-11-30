@@ -193,6 +193,21 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    `ON CONFLICT DO NOTHING` + refresh-active form no later than the apply. Get
    operator confirmation before resuming traffic.
 
+   **Applied state (2026-11-30):** ledger 74. Migration 074 was applied by the
+   branch runner at 12:39Z from
+   `nexus-worktrees/blueprints-append-only`; the old
+   `blueprints_history_plan_number_key` is gone and
+   `uq_blueprints_plan_number_active` is present. `conduit-mcp` was started from
+   that worktree on the fixed upsert before the apply (manual process on :3100,
+   since `conduit-mcp.service` is failed) and proved with two idempotent plan
+   updates against one active row. `nebula-srv` and the Adonis control edge were
+   already on post-#1097 code; `moleculer/nebula` is not running. Helium's
+   `cand-control-edge` container (2026-11-16 build) still names 073's dropped
+   `uq_artifact_provenance_pair` in its provenance POST, so that endpoint was
+   already broken by 073; it has no `blueprints_history` writes and is not a 074
+   risk. Repeat the restart set above for any future constraint-dropping
+   migration.
+
 ---
 
 ## Project Structure

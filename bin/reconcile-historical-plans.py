@@ -175,7 +175,7 @@ def insert_row(c: dict) -> str:
         "INSERT INTO nebula.blueprints_history "
         "(id, plan_number, title, payload, blueprint_status) VALUES ("
         f"'{pid}', '{num}', '{title}', '{payload}'::jsonb, 'archived') "
-        f"ON CONFLICT (plan_number) DO NOTHING;"
+        f"ON CONFLICT DO NOTHING;"
     )
 
 
