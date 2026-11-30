@@ -199,8 +199,15 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    `blueprints_history_plan_number_key` is gone and
    `uq_blueprints_plan_number_active` is present. `conduit-mcp` was started from
    that worktree on the fixed upsert before the apply (manual process on :3100,
-   since `conduit-mcp.service` is failed) and proved with two idempotent plan
-   updates against one active row. `nebula-srv` and the Adonis control edge were
+   since `conduit-mcp.service` is failed). The create path was proved from zero
+   rows: no live MCP tool accepts a new plan number (`create_plan` throws;
+   `update_plan`/`report_plan_metadata` require an existing row;
+   `bootstrap_unclaimed_plans` only issues receipts), so `upsertPlan` in
+   `typescript/conduit-mcp/src/db.ts` — the module behind those tools — was
+   called twice for a previously absent `ZZ074CREATE`: call 1 inserted one
+   active row, call 2 refreshed that same row (total 1, active 1, second
+   title/goal applied). The probe was deleted (55 plans). `nebula-srv` and the
+   Adonis control edge were
    already on post-#1097 code; `moleculer/nebula` is not running. Helium's
    `cand-control-edge` container (2026-11-16 build) still names 073's dropped
    `uq_artifact_provenance_pair` in its provenance POST, so that endpoint was
