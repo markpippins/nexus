@@ -179,16 +179,19 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    `nebula.schema_version` is stamped with the version and content hash.
 4. Verify the ledger row and the object the migration changed before treating
    the apply as done.
-5. **Restart nebula-srv after applying migrations — mandatory when the
-   migration alters schema objects nebula-srv references (constraints, indexes,
-   columns); recommended after any migration.** A process that started before
-   the DDL keeps the code it loaded, including references to objects the
-   migration dropped or renamed. Migration 073 dropped
-   `uq_artifact_provenance_pair`, which the build running since Nov 23 still
-   named in its provenance POST; without the restart that write would have
-   failed at runtime against the migrated schema. Restart conduit-mcp too when
-   its SQL layer changed, confirm `/health`, and get operator confirmation
-   before resuming traffic.
+5. **Upgrade every writer that shares the migrated database in the same
+   window — mandatory when the migration drops or renames an object.** A
+   process keeps the code it loaded at start, including references to objects
+   the migration removed. Before resuming traffic, restart (or pause) each
+   service pointed at the same database and confirm `/health`: nebula-srv (the
+   runner), `nexus-control-edge` (Adonis, :8082), `moleculer/nebula` (:4101,
+   canary; it does not run migrations itself), and conduit-mcp when its SQL
+   layer changed. Migration 073 dropped `uq_artifact_provenance_pair`; builds
+   before #1097 still name it in `ON CONFLICT ON CONSTRAINT`, so a stale twin
+   fails its provenance POST against the migrated schema. Migration 074 drops
+   `blueprints_history_plan_number_key`; conduit-mcp must ship the
+   `ON CONFLICT DO NOTHING` + refresh-active form no later than the apply. Get
+   operator confirmation before resuming traffic.
 
 ---
 
