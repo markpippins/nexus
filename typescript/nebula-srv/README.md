@@ -215,6 +215,17 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    risk. Repeat the restart set above for any future constraint-dropping
    migration.
 
+   **Vanadium replicated (2026-11-30):** the same runner applied 074 to
+   `192.168.1.129:5432:nexus` (dry run listed only 074; ledger 74 at 14:39Z).
+   The old `blueprints_history_plan_number_key` is gone and
+   `uq_blueprints_plan_number_active` matches main's definition; plans stayed
+   55/55. Append-only was proved on `ZZ074APPEND`: create, expire it
+   (`valid_until = now()`), then call `upsertPlan` twice. The first call opened
+   a new interval (new id, `valid_from` after the closed `valid_until`); the
+   second refreshed that new interval. The closed row kept its id, title, and
+   `valid_until`. Probe deleted; vanadium back to 55/55. Vanadium runs no
+   conduit or nebula writer container, so no process restart was needed there.
+
 ---
 
 ## Project Structure
