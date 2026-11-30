@@ -3301,28 +3301,56 @@ export async function upsertPlan(plan: UpsertPlanInput): Promise<void> {
   // is the 431-receipt key: carried verbatim, never renumbered, never regenerated.
   const effectivePlanNumber = planNumber || plan.title?.slice(0, 8).toUpperCase() || uuid.slice(0, 8);
 
-  await qRun(
+  const params = {
+    uuid,
+    planNumber: effectivePlanNumber,
+    title: plan.title ?? "",
+    payload: JSON.stringify(payload),
+    blueprintStatus,
+    createdAt: plan.created_at || new Date().toISOString(),
+    updatedAt: plan.updated_at || new Date().toISOString(),
+  };
+
+  // SCD4 append-only (migration 074): the unique key is scoped to the ACTIVE
+  // interval, so a write after `hardDeletePlan()` must OPEN a new row, never
+  // collide with the closed one and overwrite its payload. `DO NOTHING` also
+  // keeps this executable on a database where 074 has not been applied yet
+  // (the whole-table unique still exists there): the insert then loses to a
+  // closed row, and the active-refresh below finds nothing — a loud failure
+  // instead of silently rewriting history.
+  const inserted = await qOne(
     `INSERT INTO nebula.blueprints_history
        (id, plan_number, title, payload, blueprint_status, created_at, updated_at)
      VALUES
        (@uuid::uuid, @planNumber, @title, @payload::jsonb, @blueprintStatus,
         @createdAt::timestamptz, @updatedAt::timestamptz)
-     ON CONFLICT (plan_number) DO UPDATE SET
-       title           = EXCLUDED.title,
-       payload         = blueprints_history.payload || EXCLUDED.payload,
-       blueprint_status = CASE WHEN EXCLUDED.blueprint_status = 'archived' THEN 'archived'
-                               ELSE blueprints_history.blueprint_status END,
-       updated_at      = EXCLUDED.updated_at`,
-    {
-      uuid,
-      planNumber: effectivePlanNumber,
-      title: plan.title ?? "",
-      payload: JSON.stringify(payload),
-      blueprintStatus,
-      createdAt: plan.created_at || new Date().toISOString(),
-      updatedAt: plan.updated_at || new Date().toISOString(),
-    },
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
+    params,
   );
+
+  if (!inserted) {
+    // The live interval for this plan_number already exists: refresh it in
+    // place. The `valid_until` predicate is what keeps a CLOSED row out of
+    // reach — without it this would be the revive bug again.
+    const refreshed = await qOne(
+      `UPDATE nebula.blueprints_history
+          SET title           = @title,
+              payload         = payload || @payload::jsonb,
+              blueprint_status = CASE WHEN @blueprintStatus = 'archived' THEN 'archived'
+                                      ELSE blueprint_status END,
+              updated_at      = @updatedAt::timestamptz
+        WHERE plan_number = @planNumber
+          AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+        RETURNING id`,
+      params,
+    );
+    if (!refreshed) {
+      throw new Error(
+        `blueprint ${effectivePlanNumber} has no active interval and its closed row cannot be revived (migration 074 not applied?)`,
+      );
+    }
+  }
 }
 
 export function checkpointWal(): void {
@@ -3363,17 +3391,26 @@ export async function softDeletePlan(planId: string): Promise<boolean> {
   const changes = await qRun(
     `UPDATE nebula.blueprints_history
         SET blueprint_status = 'archived', updated_at = @now::timestamptz
-      WHERE plan_number = @planId AND blueprint_status != 'archived'`,
+      WHERE plan_number = @planId
+        AND blueprint_status != 'archived'
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)`,
     { planId, now: new Date().toISOString() },
   );
   return changes > 0;
 }
 
 export async function undeletePlan(planId: string): Promise<boolean> {
+  // Active-row only (migration 074 / architect decision 9d13a8de): undeleting
+  // must never flip the status of a CLOSED interval back to open-ish. With the
+  // partial unique in place there is at most one active row per plan_number, so
+  // this targets a single row; on a pre-074 database the whole-table unique
+  // still guarantees the same.
   const changes = await qRun(
     `UPDATE nebula.blueprints_history
         SET blueprint_status = 'pending', updated_at = @now::timestamptz
-      WHERE plan_number = @planId AND blueprint_status = 'archived'`,
+      WHERE plan_number = @planId
+        AND blueprint_status = 'archived'
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)`,
     { planId, now: new Date().toISOString() },
   );
   return changes > 0;

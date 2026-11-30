@@ -60,5 +60,6 @@
   "070-restore-harvests-triggers.sql": "b9e2333808670c7825469d49fea4b19927ceef77ce3b609d62324b1db2083ed6",
   "071-role-inbox-pointers.sql": "cf39197efec8819018eab8c2efe054da832f5a7753c2393973c71a54b0be23ba",
   "072-requirement-compilation-receipts.sql": "f0ce66347e3dfba69b999219ab292d36560062dc50a0a7e4c77dfaf6f2eec564",
-  "073-artifact-provenance-active-pair-unique.sql": "d5c83c00212704f438dba3159ae0cb5bc97dceeae64290c752629c756430de77"
+  "073-artifact-provenance-active-pair-unique.sql": "d5c83c00212704f438dba3159ae0cb5bc97dceeae64290c752629c756430de77",
+  "074-blueprints-active-plan-number-unique.sql": "3be0465be1ee3d77bab80765bd268ca3c9982ae25a6e7a36ebc3f3c104835f4c"
 }
