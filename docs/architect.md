@@ -1,8 +1,11 @@
 Architect — Status Briefing
+
+_Health rows for conduit-mcp and nebula-mcp were re-checked live on 2026-11-30. The remaining rows, the Pipeline State and the Architect Inbox are the 2026-07-03 briefing and have not been re-run._
+
 System Health
 Component	Status
-conduit-mcp (port 3100)	✅ Healthy (PID 2204)
-nebula-mcp (port 3101)	✅ Responding
+conduit-mcp (port 3100)	✅ Healthy (PID 1800666, running since 2026-11-30 15:32)
+nebula-mcp (port 3102)	✅ Responding (nebula-srv also answers on 3101)
 Circuit Breaker	✅ Not tripped
 Conduit Paused	No
 Builder	Idle (no PID)
