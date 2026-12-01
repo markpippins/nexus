@@ -23,14 +23,22 @@
 #
 # `projection drift (governed docs match their rendered baseline)` is in the
 # branch-protection required_status_checks contexts on `main`; the live job is
-# deliberately not, so a sleeping laptop cannot freeze the repo. Neither job
-# has a `paths:` filter: GitHub leaves a path-filtered required check
+# deliberately not, so a sleeping laptop cannot freeze the repo. The hosted job
+# has no `paths:` filter: GitHub leaves a path-filtered required check
 # "Expected" forever on PRs that miss the filter, which blocks merges instead
-# of guarding them, and the live job would otherwise go silent on most PRs.
+# of guarding them.
 #
-# Because the live job cannot block, it also runs on a nightly schedule and
-# files a GitHub issue when it finds drift (`Raise a GitHub issue...` below).
-# A reporting check nobody reads is not a gate; the issue is the notification.
+# The live job cannot block, so its red is a notification rather than a gate,
+# and it only runs where that notification is actionable: after a merge to
+# `main`, nightly, and on demand (`workflow_dispatch`). Never on a pull
+# request: there the comparison is the PR checkout against the sha tackle-srv
+# recorded at the *host's* last render, so a PR that changes a governed doc can
+# only be green after someone renders on the host — the branch's own bytes are
+# not what that comparison is about. The one thing a PR run could notice, a
+# re-render on the host with no commit, shows up as a red on an unrelated PR
+# where nobody can fix it; the nightly run catches the same thing within a day
+# and files an issue (`Raise a GitHub issue...` below) with the log, which is
+# the notification actually worth having.
 # Scheduled workflows run from the default branch, so this starts firing once
 # this file is on `main`.
 #
@@ -76,18 +84,21 @@ jobs:
     # `X64` is what keeps this on titanium: vanadium is the only other
     # self-hosted runner and it is ARM64. Not a required context on `main` on
     # purpose: it is the only gate that needs titanium awake and tackle-srv
-    # up, so blocking on it would trade a stale doc for a frozen repo. It still
-    # has no `paths:` filter, so it reports on every PR.
+    # up, so blocking on it would trade a stale doc for a frozen repo.
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     # issues: write is only for the nightly drift report; contents stays read.
     permissions:
       contents: read
       issues: write
-    # Fork PR code must never execute on a runner that holds the database
-    # route and the host checkout. A skipped job blocks that PR's merge, which
-    # is the correct outcome for this repo (no out-of-tree contributors).
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Merge to `main`, nightly, on demand — never a pull request; the header
+    # says why a PR red here could not be acted on. `refs/pull/*` stays
+    # excluded so a dispatch against a merge ref still cannot run fork code on
+    # the runner that holds the database route and the host checkout.
+    if: >-
+      github.event_name != 'pull_request'
+      && !contains(github.ref, 'refs/pull/')
+      && (github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     steps:
       - uses: actions/checkout@v4
       # Fail with the real reason (connection refused) instead of a urllib
@@ -104,9 +115,9 @@ jobs:
           set -uo pipefail
           # tackle-srv stores absolute target paths rooted at its own checkout,
           # so --repo-root is that root and --worktree maps each path onto this
-          # job's checkout. Comparing the checkout (not the host working copy)
-          # is what makes this a PR gate: the bytes under review are the bytes
-          # hashed against `last_sha256`.
+          # job's checkout. Comparing the checkout rather than the host working
+          # copy is the point: the committed bytes are hashed against whatever
+          # `last_sha256` the host recorded at its most recent render.
           #
           # `tee` + pipefail keeps drift's exit status while capturing the
           # output the report step quotes.
