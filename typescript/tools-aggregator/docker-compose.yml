@@ -23,7 +23,7 @@ services:
       context: ./nexus/typescript/tackle-mcp
       dockerfile: Dockerfile
     ports:
-      - "3101:3101"
+      - "3400:3400"
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus

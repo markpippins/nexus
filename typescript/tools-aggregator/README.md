@@ -25,7 +25,7 @@ The **Tools Aggregator** provides centralized discovery and invocation of all to
                  │                    │
         ┌────────▼──────┐   ┌────────▼──────┐
         │ conduit-mcp   │   │ tackle-mcp    │  ... (7 other services)
-        │ Port: 3100    │   │ Port: 3101    │
+        │ Port: 3100    │   │ Port: 3400    │
         └───────────────┘   └───────────────┘
 ```
 
@@ -406,6 +406,6 @@ CMD ["npm", "start"]
 ```bash
 docker run -p 3210:3210 \
   -e CONDUIT_MCP_URL=http://host.docker.internal:3100 \
-  -e TACKLE_MCP_URL=http://host.docker.internal:3101 \
+  -e TACKLE_MCP_URL=http://host.docker.internal:3400 \
   tools-aggregator
 ```
