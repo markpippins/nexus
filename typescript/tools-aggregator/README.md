@@ -409,3 +409,13 @@ docker run -p 3210:3210 \
   -e TACKLE_MCP_URL=http://host.docker.internal:3400 \
   tools-aggregator
 ```
+
+> **Compose is an alternative to the native tier, not a side-by-side run.**
+> Every port `docker-compose.yml` publishes (3100, 3102, 3210, 3400, 3500) is
+> also bound by the native nexus services while that tier is up, so
+> `docker compose up` fails with "address already in use" unless the native
+> tier is stopped first. `tackle-mcp` keeps `3400:3400` because 3400 is the
+> port the server binds — moving the host side would put host access on a port
+> nothing listens on. `knowledge-mcp`, `vision-mcp`, `terrain-mcp` and
+> `peb-mcp` are stdio-only, have no Dockerfile, and are not compose services;
+> they arrive through the mcp-bridge (3131/3132/3134/3133).
