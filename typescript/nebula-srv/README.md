@@ -197,10 +197,21 @@ hand with `psql`; the runner owns ordering, the ledger, and the target gate.
    branch runner at 12:39Z from
    `nexus-worktrees/blueprints-append-only`; the old
    `blueprints_history_plan_number_key` is gone and
-   `uq_blueprints_plan_number_active` is present. `conduit-mcp` was started from
-   that worktree on the fixed upsert before the apply (manual process on :3100,
-   since `conduit-mcp.service` is failed). The create path was proved from zero
-   rows: no live MCP tool accepts a new plan number (`create_plan` throws;
+   `uq_blueprints_plan_number_active` is present. As of 2026-12-01 the writer
+   behind :3100 is **not** the 074-safe one: `conduit-mcp.service` is a user
+   unit that is `active (running)` — `MainPID` 1800638, started 2026-11-30
+   15:32:15 EST — with
+   `WorkingDirectory=/home/codex/dev/nexus/typescript/conduit-mcp`, the main
+   checkout, whose `src/db.ts` is byte-identical to `origin/main` and still
+   upserts with `ON CONFLICT (plan_number) DO UPDATE` (line 3310). That
+   inference has no matching unique constraint on this schema and fails with
+   42P10 — confirmed against the live database with `EXPLAIN`, which needs no
+   write — so every `upsertPlan` call through that process fails. Restarting
+   the unit does not change that on its own: `WorkingDirectory` is what selects
+   the code, so repoint the unit at a checkout carrying the fixed writer, or
+   move the main checkout onto the merged commit, before restarting it. The
+   create path was proved on the branch checkout from zero rows: no live MCP
+   tool accepts a new plan number (`create_plan` throws;
    `update_plan`/`report_plan_metadata` require an existing row;
    `bootstrap_unclaimed_plans` only issues receipts), so `upsertPlan` in
    `typescript/conduit-mcp/src/db.ts` — the module behind those tools — was
