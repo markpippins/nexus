@@ -124,17 +124,28 @@ jobs:
           ./bin/tackle-projector.sh drift \
             --repo-root "${NEXUS_REPO_ROOT:-/home/codex/dev/nexus}" \
             --worktree "$GITHUB_WORKSPACE" 2>&1 | tee "$RUNNER_TEMP/drift.txt"
-      # Reporting path for the nightly run only: a red scheduled run notifies
-      # whoever last touched this file, which is easy to miss, so the finding
-      # also lands where the docs work already lives. Guarded on the drift step
-      # itself so a tackle-srv outage files no drift issue.
-      - name: Raise a GitHub issue when the nightly run finds drift
-        if: failure() && steps.drift.outcome == 'failure' && github.event_name == 'schedule'
+      # Reporting path for every live run on `main`: the nightly sweep and the
+      # post-merge run after a push. A red X in Actions only notifies whoever
+      # last touched this file, which is easy to miss, so the finding also lands
+      # where the docs work already lives — one issue for both triggers,
+      # commented on when it recurs. Guarded on the drift step itself so a
+      # tackle-srv outage files no drift issue.
+      - name: Raise a GitHub issue when a live run on main finds drift
+        if: >-
+          failure()
+          && steps.drift.outcome == 'failure'
+          && (github.event_name == 'schedule'
+              || (github.event_name == 'push'
+                  && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')))
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DRIFT_LOG: ${{ runner.temp }}/drift.txt
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # Which live trigger this is: only the report's opening line and
+          # footer differ between the nightly sweep and a post-merge run.
+          TRIGGER: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -151,7 +162,18 @@ jobs:
           except OSError:
               log = "(drift produced no output)"
 
-          body = f"""The nightly live projection-drift check on titanium found that a governed doc no longer matches the `last_sha256` tackle-srv recorded at its last render.
+          # A red at merge time and a red at 03:17 mean the same thing and go to
+          # the same issue; only the sentence naming the run differs.
+          run_url = os.environ["RUN_URL"]
+          if os.environ.get("TRIGGER") == "schedule":
+              when = "nightly live projection-drift check on titanium"
+              footer = f"Nightly run: {run_url}"
+          else:
+              ref = os.environ.get("REF_NAME") or "main"
+              when = f"live projection-drift check on titanium after the merge to `{ref}`"
+              footer = f"Post-merge run: {run_url}"
+
+          body = f"""The {when} found that a governed doc no longer matches the `last_sha256` tackle-srv recorded at its last render.
 
           This is the case the committed baseline cannot see: `docs/projection-baselines.json` still matches what was committed, but the database moved underneath it, so the affected docs are now stale views.
 
@@ -164,7 +186,7 @@ jobs:
               bin/tackle-projector.sh render <name>
               bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json
 
-          Nightly run: {os.environ['RUN_URL']}
+          {footer}
           """
 
 
