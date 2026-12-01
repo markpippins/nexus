@@ -71,8 +71,18 @@ Recorded as `McpServer` rows (type: "MCP").
 | # | Name | Port | Path | Transport | Dependencies |
 |---|---|---|---|---|---|
 | 12 | conduit-mcp | 3100 | `typescript/conduit-mcp/` | streamable HTTP (stateless `POST /`); also serves REST `POST /tools/call` | nebula-srv |
-| 13 | nebula-mcp | 3102 | `typescript/nebula-mcp/` | SSE | nebula-srv |
-| 14 | peb-mcp | TBD | `typescript/peb-mcp/` | SSE | peb-kernel |
+| 13 | nebula-mcp | 3102 | `typescript/nebula-mcp/` | streamable HTTP (sessionful `POST /`, `mcp-session-id`); legacy `GET /sse` + `POST /messages?sessionId=` still served | nebula-srv |
+| 14 | peb-mcp | — (stdio) | `typescript/peb-mcp/` | stdio (`StdioServerTransport`) — no HTTP listener | peb-kernel (`:8098`) |
+
+**Ports/transports verified 2026-12-01.** nebula-mcp answers `POST /`
+(`mcp-session-id` returned, 110 tools listed) *and* `GET /sse` (streams
+`event: endpoint` → `/messages?sessionId=…`); both are live, with streamable
+HTTP as the primary path. peb-mcp has no port by design — its entry point
+connects a `StdioServerTransport`, so a client spawns it over stdio. `:3106`
+is **cascade-srv** (`GET /` → `{"name":"cascade-srv","port":3106}`), so the
+tools-aggregator compose file's `3106:3106` mapping and its
+`PEB_MCP_URL=http://peb-mcp:3106` describe a listener that peb-mcp does not
+have.
 
 ---
 
@@ -220,9 +230,10 @@ peb-adapters, peb-observability, peb-bootstrap, peb-test.
 3. **SDK libraries:** `broker-client` and `utils` are libraries, not
    servers — excluded.
 
-4. **TBD ports:** Several services need port confirmation — notably peb-mcp,
-   the AdonisJS proxy, Ballerina demo, Moleculer search, and most Python
-   services.
+4. **TBD ports:** Several services need port confirmation — the AdonisJS
+   proxy, Ballerina demo, Moleculer search, and most Python services. peb-mcp
+   is not one of them: it is a stdio server with no port (see the MCP table
+   note above).
 
 5. **Spring service-broker:** The monolith has 14 submodules. They share a
    parent POM and are built together. Should the terrain record them as one
