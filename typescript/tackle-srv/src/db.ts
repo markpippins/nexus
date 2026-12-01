@@ -1025,6 +1025,21 @@ Nexus follows a database-first architecture: canonical state lives in PostgreSQL
       );
     },
   },
+  {
+    version: 23,
+    description: "Enable the 12 nexus-* documentation projections so GET /projections/drift is a real gate over the governed repo docs (README.md, ARCHITECTURE.md, the per-language READMEs, docs/architect.md, docs/archive/legacy-broker-mesh-readme.md). v22 removed the five unrendered workspace stubs, which left nothing enabled and drift verifying nothing at all. Guarded on last_sha256 IS NOT NULL: a config that has never been rendered has no baseline and is not enabled here.",
+    up: async (exec) => {
+      const res = await exec(
+        `UPDATE ${TACKLE_SCHEMA}.projection_configs
+            SET enabled = 1, updated_at = NOW()
+          WHERE name LIKE 'nexus-%'
+            AND last_sha256 IS NOT NULL`,
+      );
+      console.log(
+        `[tackle-migrations] v23: enabled ${res?.rowCount ?? 0} rendered nexus-* projection(s)`,
+      );
+    },
+  },
 ];
 
 /**
