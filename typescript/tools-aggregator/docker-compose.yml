@@ -90,20 +90,6 @@ services:
     networks:
       - nexus
 
-  peb-mcp:
-    build:
-      context: ./nexus/typescript/peb-mcp
-      dockerfile: Dockerfile
-    ports:
-      - "3106:3106"
-    environment:
-      - NODE_ENV=production
-      - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
-    depends_on:
-      - postgres
-    networks:
-      - nexus
-
   role-memory-srv:
     build:
       context: ./nexus/typescript/role-memory-srv
@@ -137,7 +123,12 @@ services:
       - KNOWLEDGE_MCP_URL=http://knowledge-mcp:3103
       - TERRAIN_MCP_URL=http://terrain-mcp:3104
       - VISION_MCP_URL=http://vision-mcp:3105
-      - PEB_MCP_URL=http://peb-mcp:3106
+      # peb-mcp has no HTTP listener: typescript/peb-mcp/src/index.ts connects a
+      # StdioServerTransport, so there is no port to map (3106 is cascade-srv).
+      # The aggregator reads MCP_BRIDGE_PEB_URL (default http://localhost:3133)
+      # and the stdio→SSE mcp-bridge spawns peb-mcp as a child. The bridge runs
+      # as a systemd unit today, not as a service in this file, so there is no
+      # stable in-network URL to set here.
       - ROLE_MEMORY_URL=http://role-memory-srv:3500
     depends_on:
       - conduit-mcp

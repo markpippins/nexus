@@ -237,7 +237,7 @@ Set these environment variables to customize the aggregator:
 | `KNOWLEDGE_MCP_URL` | `http://localhost:3103` | Knowledge MCP service URL |
 | `TERRAIN_MCP_URL` | `http://localhost:3104` | Terrain MCP service URL |
 | `VISION_MCP_URL` | `http://localhost:3105` | Vision MCP service URL |
-| `PEB_MCP_URL` | `http://localhost:3106` | PEB MCP service URL |
+| `MCP_BRIDGE_PEB_URL` | `http://localhost:3133` | PEB MCP via the stdio→SSE bridge — `peb-mcp` itself is stdio-only and has no HTTP port |
 | `ROLE_MEMORY_URL` | `http://localhost:3500` | Role Memory service URL |
 
 ## Integration with Harness
@@ -309,7 +309,7 @@ nebula-mcp     → http://localhost:3102
 knowledge-mcp  → http://localhost:3103
 terrain-mcp    → http://localhost:3104
 vision-mcp     → http://localhost:3105
-peb-mcp        → http://localhost:3106
+peb-mcp        → http://localhost:3133  (stdio-only; reached via the mcp-bridge)
 role-memory-srv → http://localhost:3500
 ```
 
