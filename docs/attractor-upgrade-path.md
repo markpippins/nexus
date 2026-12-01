@@ -771,7 +771,7 @@ Nexus has four active MCP servers, each exposing tools via JSON-RPC:
 
 | Server | Port | Tools | Canonical Responsibility |
 |--------|------|-------|--------------------------|
-| **conduit-mcp** | 3100 | `update_plan`, `revise_plan`, `report_plan_metadata`, `issue_receipt`, `bootstrap_unclaimed_plans`, `claim_ticket`, etc. (34 in `tools/list`; `create_plan` is still advertised but retired — its handler throws `TOOL_NOT_FOUND`, use `nebula_create_plan`) | Plan lifecycle state management |
+| **conduit-mcp** | 3100 | `update_plan`, `revise_plan`, `report_plan_metadata`, `issue_receipt`, `bootstrap_unclaimed_plans`, `claim_ticket`, etc. (34 in `tools/list`; its plan-creation tool is still advertised under a `[DEPRECATED — use nebula_create_plan instead]` description, but the handler throws `TOOL_NOT_FOUND` — create plans with `nebula_create_plan` on nebula-mcp) | Plan lifecycle state management |
 | **nebula-mcp** | 3102 | `nebula_create_agent_record`, `nebula_list_agent_records`, `nebula_create_harvest`, `nebula_list_requirements`, etc. | Agent artifacts and knowledge graph |
 | **tackle-mcp** | 3400 | `memory_get_procedures`, `memory_get_procedure`, `memory_refresh`, model config tools | Role memory and AI configuration |
 | **assembly-mcp** | 3113 (`POST /`); its REST mirror `assembly-srv` is 3107 (`/api/forums`, `/api/users`) | Forum/thread/comment CRUD, user management | Cross-role communication |
@@ -797,7 +797,7 @@ Attractor node handlers and MCP tools are **conceptually similar but architectur
 
 1. **Handlers call MCP tools as implementation.** A `codergen` handler might call `tackle-mcp` tools to resolve model config. A `tool` handler might call `conduit-mcp` to create receipts. This is a **composition pattern**: handlers are the orchestrators, MCP tools are the primitives.
 
-2. **MCP tools could represent pipeline state.** The `conduit-mcp` server already exposes plan lifecycle tools. Adding pipeline-graph-specific tools (`list_pipelines`, `get_pipeline_status`, `get_pipeline_node`) would give the UI visibility into pipeline execution without coupling it to the engine.
+2. **MCP tools could represent pipeline state.** The `conduit-mcp` server already exposes plan lifecycle tools. Adding pipeline-graph-specific tools (`list_pipelines`, `get_pipeline_status`, `get_pipeline_node` — **proposed, not in the live catalog**: none of the three resolves against conduit-mcp's 34 `tools/list` entries as of 2026-12-01) would give the UI visibility into pipeline execution without coupling it to the engine.
 
 3. **Handler registry vs MCP tool registry.** These should remain separate. The handler registry maps `type` strings to `Handler` instances for pipeline execution. The MCP tool registries map `tool_name` to tool implementations for external API access. A handler *may* call MCP tools, but handlers are not exposed as MCP tools directly.
 
@@ -828,7 +828,7 @@ Attractor node handlers and MCP tools are **conceptually similar but architectur
 
 **Key principle:** Handlers compose MCP tools; they do not replace them. The MCP layer remains the stable API for external access to pipeline state. Handlers add graph-aware orchestration on top.
 
-**Migration path:** No MCP tools need to be removed or changed. New pipeline-specific MCP tools may be added to `conduit-mcp` for pipeline graph management (`register_pipeline`, `get_pipeline_graph`, `validate_pipeline`).
+**Migration path:** No MCP tools need to be removed or changed. New pipeline-specific MCP tools may be added to `conduit-mcp` for pipeline graph management (`register_pipeline`, `get_pipeline_graph`, `validate_pipeline` — **proposed, none exists in the live catalog today**).
 
 ---
 
