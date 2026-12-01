@@ -5,8 +5,21 @@
 #   tackle-projector.sh render <name|all> [--force] [--worktree <dir>] [--repo-root <dir>]
 #   tackle-projector.sh status
 #   tackle-projector.sh drift [--worktree <dir>] [--repo-root <dir>]
+#   tackle-projector.sh drift --manifest <file> [--worktree <dir>] [--repo-root <dir>]
+#   tackle-projector.sh drift --write-manifest <file> [--repo-root <dir>]
 #
-# Requires tackle-srv to be running on port 3410 (or TACKLE_SRV_URL).
+# `drift` exits 1 when any target is DRIFTED or MISSING, so it can be a CI
+# gate. UNRENDERED is reported but does not fail: a target with no stored sha
+# has no baseline to have drifted from.
+#
+# --manifest checks a committed baseline (docs/projection-baselines.json)
+# instead of the live server, so CI needs neither tackle-srv nor PostgreSQL.
+# --write-manifest regenerates that baseline from the live server and refuses
+# to record any target whose on-disk sha differs from its stored render sha
+# (baselining a drifted tree would launder the drift into a passing gate).
+#
+# Requires tackle-srv to be running on port 3410 (or TACKLE_SRV_URL), except
+# for the --manifest check.
 # When --worktree <dir> is supplied, or when tackle-srv runs under systemd
 # ProtectHome=read-only (returning EROFS on server-side writes), the CLI
 # evaluates source_query via TACKLE_PG_DSN / CONDUIT_PG_DSN (or JSON rows
@@ -17,7 +30,7 @@
 set -euo pipefail
 
 TACKLE_SRV="${TACKLE_SRV_URL:-http://localhost:3410}"
-REPO_ROOT_DEFAULT="/home/codex/dev/nexus"
+REPO_ROOT_DEFAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 _curl() {
     local result
@@ -44,6 +57,15 @@ Commands:
                         Report each target as drifted / unrendered / missing /
                         clean. Never-rendered targets (no stored sha) are NOT
                         drift: there is no baseline to have drifted from.
+                        Exits 1 if anything is DRIFTED or MISSING.
+  drift --manifest <file> [--worktree <dir>]
+                        Check a committed sha256 baseline instead of the live
+                        server; needs no tackle-srv and no database. Used by
+                        .github/workflows/projection-drift.yml.
+  drift --write-manifest <file>
+                        Regenerate that baseline from the live server. Refuses
+                        (exit 2) if any target on disk differs from its stored
+                        render sha.
 
 Environment:
   TACKLE_SRV_URL   tackle-srv base URL (default: http://localhost:3410)
@@ -291,6 +313,8 @@ PY
 cmd_drift() {
     local worktree=""
     local repo_root="${REPO_ROOT_DEFAULT}"
+    local manifest=""
+    local write_manifest=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --worktree)
@@ -301,12 +325,147 @@ cmd_drift() {
                 repo_root="${2:-}"
                 shift 2
                 ;;
+            --manifest)
+                manifest="${2:-}"
+                shift 2
+                ;;
+            --write-manifest)
+                write_manifest="${2:-}"
+                shift 2
+                ;;
             *)
                 echo "Unknown drift option: $1" >&2
                 exit 1
                 ;;
         esac
     done
+
+    if [[ -n "$write_manifest" ]]; then
+        TACKLE_SRV_ENV="$TACKLE_SRV" \
+        TACKLE_MANIFEST="$write_manifest" \
+        TACKLE_REPO_ROOT="$repo_root" \
+        python3 - <<'PY'
+import datetime
+import hashlib
+import json
+import os
+import sys
+import urllib.request
+
+srv = os.environ["TACKLE_SRV_ENV"]
+dest = os.environ["TACKLE_MANIFEST"]
+root = os.environ["TACKLE_REPO_ROOT"].rstrip("/")
+
+with urllib.request.urlopen(f"{srv}/projections", timeout=10) as r:
+    projs = json.loads(r.read().decode()).get("projections", [])
+
+entries: list[dict] = []
+refused: list[tuple[str, str, str]] = []
+for p in projs:
+    if not p.get("enabled"):
+        continue
+    tpath = p.get("target_path") or ""
+    if not tpath or "{{" in tpath:
+        continue
+    if not tpath.startswith(root + "/"):
+        refused.append((p.get("name", "?"), tpath, "target outside repo root"))
+        continue
+    rel = tpath[len(root) + 1:]
+    on_disk = os.path.join(root, rel)
+    if not os.path.exists(on_disk):
+        refused.append((p.get("name", "?"), tpath, "target file missing"))
+        continue
+    disk = hashlib.sha256(open(on_disk, "rb").read()).hexdigest()
+    stored = p.get("last_sha256") or ""
+    if disk != stored:
+        refused.append(
+            (
+                p.get("name", "?"),
+                tpath,
+                f"disk sha {disk[:12]} != stored render sha {(stored or 'none')[:12]}",
+            )
+        )
+        continue
+    entries.append({"name": p["name"], "path": rel, "sha256": disk})
+
+if refused:
+    for name, tpath, why in refused:
+        print(f"REFUSED {name} ({tpath}): {why}", file=sys.stderr)
+    print(
+        "Refusing to write a baseline from unverified files: a baseline taken "
+        "from a drifted tree would pin the wrong bytes as canonical. Render or "
+        "repair the targets above first.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+payload = {
+    "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
+    "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
+    "projections": entries,
+}
+open(dest, "w", encoding="utf-8").write(json.dumps(payload, indent=2) + "\n")
+print(f"Wrote {len(entries)} projection baseline(s) to {dest}")
+for e in entries:
+    print(f"  {e['path']}  {e['sha256'][:12]}")
+PY
+        return
+    fi
+
+    if [[ -n "$manifest" ]]; then
+        TACKLE_MANIFEST="$manifest" \
+        TACKLE_REPO_ROOT="$repo_root" \
+        TACKLE_WORKTREE="$worktree" \
+        python3 - <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+path = os.environ["TACKLE_MANIFEST"]
+root = (os.environ.get("TACKLE_WORKTREE") or os.environ["TACKLE_REPO_ROOT"]).rstrip("/")
+
+try:
+    data = json.loads(open(path, encoding="utf-8").read())
+except OSError as exc:
+    print(f"Error: cannot read projection baseline {path}: {exc}", file=sys.stderr)
+    sys.exit(2)
+except json.JSONDecodeError as exc:
+    print(f"Error: projection baseline {path} is not valid JSON: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+rows_in = data.get("projections") or []
+if not rows_in:
+    print(f"Error: projection baseline {path} lists no projections", file=sys.stderr)
+    sys.exit(2)
+
+rows: list[tuple[str, str]] = []
+for entry in rows_in:
+    rel = entry.get("path") or ""
+    tpath = os.path.join(root, rel) if rel else root
+    if not rel or not os.path.exists(tpath):
+        rows.append((tpath, "MISSING"))
+    elif hashlib.sha256(open(tpath, "rb").read()).hexdigest() != entry.get("sha256"):
+        rows.append((tpath, "DRIFTED"))
+    else:
+        rows.append((tpath, ""))
+
+tally = {"DRIFTED": 0, "MISSING": 0, "": 0}
+for _, kind in rows:
+    tally[kind] += 1
+print(f"Manifest: {path}")
+print(
+    f"Total: {len(rows)}  Drifted: {tally['DRIFTED']}  Unrendered: 0  "
+    f"Missing: {tally['MISSING']}  Clean: {tally['']}"
+)
+for tpath, kind in rows:
+    if kind:
+        print(f"  {tpath} [{kind}]")
+sys.exit(1 if (tally["DRIFTED"] or tally["MISSING"]) else 0)
+PY
+        return
+    fi
 
     echo "Checking projection drift..."
     if [[ -z "$worktree" ]]; then
@@ -340,13 +499,16 @@ for e in entries:
     if k:
         tp = e.get("target_path", "")
         print(f"  {tp} [{k}]")
+# drift is a gate: stale or vanished targets must be able to fail a CI run.
+# UNRENDERED deliberately does not fail - there is no baseline to be stale from.
+sys.exit(1 if (drifted or missing) else 0)
 '
     else
         TACKLE_SRV_ENV="$TACKLE_SRV" \
         TACKLE_WORKTREE="$worktree" \
         TACKLE_REPO_ROOT="$repo_root" \
         python3 - <<'PY'
-import hashlib, json, os, urllib.request
+import hashlib, json, os, sys, urllib.request
 
 srv = os.environ["TACKLE_SRV_ENV"]
 wt = os.environ["TACKLE_WORKTREE"].rstrip("/")
@@ -382,6 +544,7 @@ print(f"Total: {len(entries)}  Drifted: {tally['DRIFTED']}  Unrendered: {tally['
 for path, k in entries:
     if k:
         print(f"  {path} [{k}]")
+sys.exit(1 if (tally["DRIFTED"] or tally["MISSING"]) else 0)
 PY
     fi
 }
