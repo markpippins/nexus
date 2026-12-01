@@ -40,9 +40,15 @@ that check (connection refused on :3105), so its count is still the 2026-08-09 o
 | address-tts-mcp | 3105 | streamable HTTP (stateless POST /) | ❌ none | 3 (2026-08-09; still down at the 2026-12-01 check) | `POST /` |
 | semantics-mcp | 3161 | streamable HTTP (stateless POST /) | ❌ none | 82 | `POST /` |
 | assembly-mcp | 3113 | streamable HTTP (stateless POST /) | ❌ none | 26 | `POST /` |
-| command-router (in tools-aggregator) | 3210 | native in-process (REST `/tools/call` + `/commands/*`) | ❌ none | 3 | `POST /tools/call` — `command_lookup` / `command_execute` / `command_completions` folded in from slash-command-mcp (D-2026-08-16-002; :3220 retired) |
+| command-router (in tools-aggregator) | 3210 | native in-process (REST `/tools/call` + `/commands/*`) | ❌ none | 39 aggregated — service-broker 4, assembly 26, ui-tools 6, command-router 3 | `POST /tools/call` — `command_lookup` / `command_execute` / `command_completions` folded in from slash-command-mcp (D-2026-08-16-002; :3220 retired) |
 | tackle-mcp | 3400 | streamable HTTP (stateless POST /) | ❌ none | 42 | `POST /` |
 | sonar-mcp | 3137 (via mcp-bridge) | stdio child → SSE bridge (aggregator-discovered, like terrain-mcp) | bridge-managed | 6 | via bridge; direct: spawn `node dist/index.js` (stdio) |
+
+`:3210` is an aggregator, not a server: `GET /tools` answers `{"total":39}` — the
+union of service-broker-mcp (4), assembly-mcp (26), ui-tools-mcp (6) and its own
+command-router tools (3, reachable over `POST /tools/call`). Only the three
+`command_*` tools are native to it; the rest are discovered via each service's
+`tools/list`.
 
 Live and registry disagree for two services: `mcp.command_registry` holds 102
 semantics commands against 82 served, and 31 conduit commands against 34 served.

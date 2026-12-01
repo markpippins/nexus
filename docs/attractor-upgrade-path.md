@@ -771,7 +771,7 @@ Nexus has four active MCP servers, each exposing tools via JSON-RPC:
 
 | Server | Port | Tools | Canonical Responsibility |
 |--------|------|-------|--------------------------|
-| **conduit-mcp** | 3100 | `create_plan`, `create_receipt`, `list_plans`, `get_plan_status`, `create_proposed_plan`, `promote_plan`, etc. | Plan lifecycle state management |
+| **conduit-mcp** | 3100 | `update_plan`, `revise_plan`, `report_plan_metadata`, `issue_receipt`, `bootstrap_unclaimed_plans`, `claim_ticket`, etc. (34 in `tools/list`; `create_plan` is still advertised but retired — its handler throws `TOOL_NOT_FOUND`, use `nebula_create_plan`) | Plan lifecycle state management |
 | **nebula-mcp** | 3102 | `nebula_create_agent_record`, `nebula_list_agent_records`, `nebula_create_harvest`, `nebula_list_requirements`, etc. | Agent artifacts and knowledge graph |
 | **tackle-mcp** | 3400 | `memory_get_procedures`, `memory_get_procedure`, `memory_refresh`, model config tools | Role memory and AI configuration |
 | **assembly-mcp** | 3113 (`POST /`); its REST mirror `assembly-srv` is 3107 (`/api/forums`, `/api/users`) | Forum/thread/comment CRUD, user management | Cross-role communication |
