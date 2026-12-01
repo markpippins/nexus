@@ -7,8 +7,14 @@ reached over the wire. Source of truth for Gap 2 of to-do `8e09a57f`
 ## Rules of thumb
 
 1. **`POST /` is the universal JSON-RPC endpoint.** All HTTP MCP servers
-   accept JSON-RPC at `POST http://localhost:<port>/`. There is **no**
-   `POST /tools/call` route anywhere — that path 404s.
+   accept JSON-RPC at `POST http://localhost:<port>/`. A **REST-shaped
+   `POST /tools/call`** route exists on only two of them — conduit-mcp
+   (`:3100`) and the tools-aggregator (`:3210`, see its row below); on every
+   other server that path 404s. Probe with an unknown tool name to tell them
+   apart: the REST routes answer with a structured `TOOL_NOT_FOUND` naming the
+   tool (`:3100` → 400, `:3210` → 404), while an MCP server answers Express's
+   bare `Cannot POST /tools/call` (`:3113`, `:3161`, `:3400`) or a route menu
+   (`:3102`, `:3137` — "Available: GET /sse, POST /messages, POST /").
 2. **Two transport behaviors exist:**
    - **Stateless** — `tools/list` and `tools/call` work immediately with
      no handshake. `Content-Type: application/json` only.

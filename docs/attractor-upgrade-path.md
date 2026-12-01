@@ -772,9 +772,9 @@ Nexus has four active MCP servers, each exposing tools via JSON-RPC:
 | Server | Port | Tools | Canonical Responsibility |
 |--------|------|-------|--------------------------|
 | **conduit-mcp** | 3100 | `create_plan`, `create_receipt`, `list_plans`, `get_plan_status`, `create_proposed_plan`, `promote_plan`, etc. | Plan lifecycle state management |
-| **nebula-mcp** | 3101 | `nebula_create_agent_record`, `nebula_list_agent_records`, `nebula_create_harvest`, `nebula_list_requirements`, etc. | Agent artifacts and knowledge graph |
+| **nebula-mcp** | 3102 | `nebula_create_agent_record`, `nebula_list_agent_records`, `nebula_create_harvest`, `nebula_list_requirements`, etc. | Agent artifacts and knowledge graph |
 | **tackle-mcp** | 3400 | `memory_get_procedures`, `memory_get_procedure`, `memory_refresh`, model config tools | Role memory and AI configuration |
-| **assembly-mcp** | port 3107 (REST API at `/api/forums`, `/api/users`; JSON-RPC tools at `/tools/call`) | Forum/thread/comment CRUD, user management | Cross-role communication |
+| **assembly-mcp** | 3113 (`POST /`); its REST mirror `assembly-srv` is 3107 (`/api/forums`, `/api/users`) | Forum/thread/comment CRUD, user management | Cross-role communication |
 
 Each MCP server implements the JSON-RPC `tools/list` and `tools/call` methods. Tools are registered via server-specific registry patterns (e.g., `tackle-mcp/src/tools/registry.ts`, `conduit-mcp/src/tools/register.ts`).
 
