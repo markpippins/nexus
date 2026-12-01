@@ -152,7 +152,63 @@ def test_tackle_projector_status_and_worktree_render(tmp_path: pathlib.Path) -> 
             text=True,
             check=True,
         )
-        assert "Total: 1  Drifted: 0  Clean: 1" in d_clean.stdout
+        assert "Total: 1  Drifted: 0  Unrendered: 0  Missing: 0  Clean: 1" in d_clean.stdout
+
+        # 6. A target with no stored sha is UNRENDERED, never DRIFTED: there is
+        #    no baseline to have drifted from (#1101 drift report).
+        projs[0]["last_sha256"] = None
+        d_unrendered = subprocess.run(
+            [str(PROJECTOR), "drift", "--worktree", str(fake_wt), "--repo-root", str(fake_repo)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "Total: 1  Drifted: 0  Unrendered: 1  Missing: 0  Clean: 0" in d_unrendered.stdout
+        assert "[UNRENDERED]" in d_unrendered.stdout
+        assert "[DRIFTED]" not in d_unrendered.stdout
+
+        # 7. A rendered target whose file disappeared is MISSING, not drifted
+        projs[0]["last_sha256"] = expected_sha
+        projs[0]["target_path"] = str(fake_repo / "GONE.md")
+        d_missing = subprocess.run(
+            [str(PROJECTOR), "drift", "--worktree", str(fake_wt), "--repo-root", str(fake_repo)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "Total: 1  Drifted: 0  Unrendered: 0  Missing: 1  Clean: 0" in d_missing.stdout
+        assert "[MISSING]" in d_missing.stdout
+
+
+def test_drift_server_path_separates_unrendered_from_drifted(tmp_path: pathlib.Path) -> None:
+    """The server payload is authoritative for render state, so the CLI must
+    honour its unrendered/missing classes instead of folding them into drift."""
+    projs: list[dict] = []
+    drift_payload = {
+        "total": 3,
+        "drifted": 1,
+        "unrendered": 1,
+        "missing": 1,
+        "clean": 0,
+        "entries": [
+            {"name": "a", "target_path": "/r/DRIFTED.md", "drift": True},
+            {"name": "b", "target_path": "/r/UNRENDERED.md", "drift": False,
+             "unrendered": True, "untracked": True},
+            {"name": "c", "target_path": "/r/MISSING.md", "missing": True, "drift": False},
+        ],
+    }
+    with _MockTackleServer(projs, drift_payload) as srv:
+        env = dict(os.environ)
+        env["TACKLE_SRV_URL"] = f"http://127.0.0.1:{srv.port}"
+        env["TACKLE_SKIP_DB_STAMP"] = "1"
+        res = subprocess.run([str(PROJECTOR), "drift"], env=env,
+                             capture_output=True, text=True, check=True)
+    assert "Total: 3  Drifted: 1  Unrendered: 1  Missing: 1  Clean: 0" in res.stdout
+    assert "/r/DRIFTED.md [DRIFTED]" in res.stdout
+    assert "/r/UNRENDERED.md [UNRENDERED]" in res.stdout
+    assert "/r/MISSING.md [MISSING]" in res.stdout
 
 
 @pytest.mark.parametrize(("proj_name", "rel_path"), EXPECTED_PROJECTIONS)
