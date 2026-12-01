@@ -36,9 +36,9 @@
 # only be green after someone renders on the host — the branch's own bytes are
 # not what that comparison is about. The one thing a PR run could notice, a
 # re-render on the host with no commit, shows up as a red on an unrelated PR
-# where nobody can fix it; the nightly run catches the same thing within a day
-# and files an issue (`Raise a GitHub issue...` below) with the log, which is
-# the notification actually worth having.
+# where nobody can fix it; the nightly run and the post-merge run report it the
+# same way (`Raise a GitHub issue...` below), with the log, into one issue that
+# is commented on when it recurs — the notification actually worth having.
 # Scheduled workflows run from the default branch, so this starts firing once
 # this file is on `main`.
 #
@@ -87,7 +87,8 @@ jobs:
     # up, so blocking on it would trade a stale doc for a frozen repo.
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
-    # issues: write is only for the nightly drift report; contents stays read.
+    # issues: write is only for the drift report (nightly and post-merge);
+    # contents stays read.
     permissions:
       contents: read
       issues: write
