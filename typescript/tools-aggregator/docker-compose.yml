@@ -118,17 +118,15 @@ services:
       - TOOLS_AGGREGATOR_PORT=3210
       - TOOLS_AGGREGATOR_HOST=0.0.0.0
       - CONDUIT_MCP_URL=http://conduit-mcp:3100
-      - TACKLE_MCP_URL=http://tackle-mcp:3101
+      - TACKLE_MCP_URL=http://tackle-mcp:3400
       - NEBULA_MCP_URL=http://nebula-mcp:3102
-      - KNOWLEDGE_MCP_URL=http://knowledge-mcp:3103
-      - TERRAIN_MCP_URL=http://terrain-mcp:3104
-      - VISION_MCP_URL=http://vision-mcp:3105
-      # peb-mcp has no HTTP listener: typescript/peb-mcp/src/index.ts connects a
-      # StdioServerTransport, so there is no port to map (3106 is cascade-srv).
-      # The aggregator reads MCP_BRIDGE_PEB_URL (default http://localhost:3133)
-      # and the stdio→SSE mcp-bridge spawns peb-mcp as a child. The bridge runs
-      # as a systemd unit today, not as a service in this file, so there is no
-      # stable in-network URL to set here.
+      # knowledge-mcp, vision-mcp, terrain-mcp and peb-mcp are stdio-only: they
+      # have no HTTP listener to address on this network. discovery.ts reaches
+      # them through the stdio→SSE mcp-bridge via MCP_BRIDGE_KNOWLEDGE_URL /
+      # MCP_BRIDGE_VISION_URL / MCP_BRIDGE_TERRAIN_URL / MCP_BRIDGE_PEB_URL
+      # (host bridge ports 3131 / 3132 / 3134 / 3133). The bridge runs as a
+      # systemd unit today, not as a service in this file, so there is no stable
+      # in-network URL to set here.
       - ROLE_MEMORY_URL=http://role-memory-srv:3500
     depends_on:
       - conduit-mcp
