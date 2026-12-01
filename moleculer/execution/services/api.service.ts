@@ -1,5 +1,6 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway for the execution-srv twin.
@@ -13,14 +14,14 @@ import ApiGateway from "moleculer-web";
  * NO AUTH GATE: the incumbent is CORS + express.json only — parity is the
  * contract. Read-only: every route is a SELECT.
  */
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
     this.parseServiceSchema({
       name: "api",
       mixins: [ApiGateway],
       settings: {
-        port: process.env.SERVICE_PORT || 4110,
+        port: Number(process.env.SERVICE_PORT) || 4110,
         ip: "0.0.0.0",
         routes: [
           {
