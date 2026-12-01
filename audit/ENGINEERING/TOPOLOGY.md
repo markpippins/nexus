@@ -70,7 +70,7 @@ Recorded as `McpServer` rows (type: "MCP").
 
 | # | Name | Port | Path | Transport | Dependencies |
 |---|---|---|---|---|---|
-| 12 | conduit-mcp | 3100 | `typescript/conduit-mcp/` | SSE | nebula-srv |
+| 12 | conduit-mcp | 3100 | `typescript/conduit-mcp/` | streamable HTTP (stateless `POST /`); also serves REST `POST /tools/call` | nebula-srv |
 | 13 | nebula-mcp | 3102 | `typescript/nebula-mcp/` | SSE | nebula-srv |
 | 14 | peb-mcp | TBD | `typescript/peb-mcp/` | SSE | peb-kernel |
 
