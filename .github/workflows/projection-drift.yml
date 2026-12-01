@@ -7,44 +7,39 @@
 # but no workflow ran it, and it exited 0 even while reporting drift, so wiring
 # it in as-is would have produced a green check that guarded nothing.
 #
-# docs/projection-baselines.json pins the sha256 of each enabled projection's
-# target as of its last canonical render. This job re-hashes the checked-in
-# files and fails on any mismatch, so a doc change that did not come from a
-# render cannot land silently.
+# Two gates, both required on `main`:
 #
-# The baseline is committed because CI cannot ask the source of truth: the 12
-# targets read their bodies from `nebula.agent_records` on the live PostgreSQL,
-# which a bare runner has no route to. The gate therefore proves the checked-in
-# docs still match the bytes that were canonically rendered — it cannot notice
-# the database changing underneath them. When a doc legitimately changes,
-# render it (`bin/tackle-projector.sh render <name>`), regenerate the baseline
+#   drift       (hosted) docs still match docs/projection-baselines.json, the
+#               committed sha256 of each target as of its last canonical render.
+#               Costs seconds and needs no services, so it can always report.
+#   live-drift  (titanium) the same comparison against tackle-srv's stored
+#               `last_sha256` in `tackle.projection_configs`. This is the half
+#               the baseline cannot see: if a row is re-rendered on the host
+#               without committing the new bytes, the database moves and every
+#               doc silently becomes a stale view. Only a host that can reach
+#               tackle-srv and its PostgreSQL can notice that.
+#
+# Required status checks were wired on `main` for both job names
+# (`projection drift (governed docs match their rendered baseline)` and
+# `projection drift (live: database render sha)`) via the branch-protection
+# required_status_checks contexts. That is why neither job has a `paths:`
+# filter: GitHub leaves a path-filtered required check "Expected" forever on
+# PRs that miss the filter, which blocks merges instead of guarding them.
+#
+# When a doc legitimately changes, render it (`bin/tackle-projector.sh render
+# <name>`), regenerate the baseline
 # (`bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json`)
-# and commit both. The regeneration refuses to run against drifted files, so a
-# stale tree cannot be blessed as the new baseline.
+# and commit both. That regeneration refuses to run against drifted files, so a
+# stale tree cannot be blessed as the new baseline. A render also updates the
+# database sha, which is what keeps `live-drift` green.
 name: Governed doc projection drift
 
 on:
   push:
     branches: [main, master, dev, feature/*]
-    paths:
-      - 'docs/projection-baselines.json'
-      - 'bin/tackle-projector.sh'
-      - '.github/workflows/projection-drift.yml'
-      - '**/README.md'
-      - 'ARCHITECTURE.md'
-      - 'docs/architect.md'
-      - 'docs/archive/legacy-broker-mesh-readme.md'
   pull_request:
     # every base, incl. stacked-PR bases — a base filter silently skips the gate
     branches: ['**']
-    paths:
-      - 'docs/projection-baselines.json'
-      - 'bin/tackle-projector.sh'
-      - '.github/workflows/projection-drift.yml'
-      - '**/README.md'
-      - 'ARCHITECTURE.md'
-      - 'docs/architect.md'
-      - 'docs/archive/legacy-broker-mesh-readme.md'
   workflow_dispatch:
 
 permissions:
@@ -64,3 +59,36 @@ jobs:
       # exits 1 on DRIFTED or MISSING and 0 only when every pinned doc matches.
       - name: Governed docs must match their rendered baseline
         run: ./bin/tackle-projector.sh drift --manifest docs/projection-baselines.json
+
+  live-drift:
+    name: "projection drift (live: database render sha)"
+    # `X64` is what keeps this on titanium: vanadium is the only other
+    # self-hosted runner and it is ARM64. Do not add `paths:` here either — see
+    # the header note about required checks that never report.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    # Fork PR code must never execute on a runner that holds the database
+    # route and the host checkout. A skipped job blocks that PR's merge, which
+    # is the correct outcome for this repo (no out-of-tree contributors).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      # Fail with the real reason (connection refused) instead of a urllib
+      # traceback from inside `drift`, so a down service is not read as drift.
+      - name: tackle-srv must be reachable
+        env:
+          TACKLE_SRV_URL: http://localhost:3410
+        run: curl -fsS --max-time 10 "${TACKLE_SRV_URL}/projections" > /dev/null
+      - name: Checked-out docs must match the database render sha
+        env:
+          TACKLE_SRV_URL: http://localhost:3410
+        run: |
+          set -euo pipefail
+          # tackle-srv stores absolute target paths rooted at its own checkout,
+          # so --repo-root is that root and --worktree maps each path onto this
+          # job's checkout. Comparing the checkout (not the host working copy)
+          # is what makes this a PR gate: the bytes under review are the bytes
+          # hashed against `last_sha256`.
+          ./bin/tackle-projector.sh drift \
+            --repo-root "${NEXUS_REPO_ROOT:-/home/codex/dev/nexus}" \
+            --worktree "$GITHUB_WORKSPACE"
