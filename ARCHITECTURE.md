@@ -203,7 +203,7 @@ Tiers overlap deliberately. Moleculer (`20` twin apps) and the JVM tier (`jvm/sp
 
 We do not run every competing distribution on one machine (**One Distro Per Host**). Placement is a scheduling decision, not a lifecycle one.
 
-### 8.2 Two Independent Axes
+### 8.2 Two independent axes
 
 | Axis | Question | States | Default |
 |---|---|---|---|
@@ -218,13 +218,13 @@ We do not run every competing distribution on one machine (**One Distro Per Host
 
 Nothing here ends in silent deletion. Porting to a new tier **adds** an implementation; deleting an implementation requires an explicit recorded decision.
 
-### 8.3 Ports Find Holes — They Do Not Migrate
+### 8.3 Ports find holes — they do not migrate
 
 **We are not "moving from X to Y". We are "finding holes in X by implementing in Y."**
 
-Every port surfaces errors and unexamined assumptions in the source implementation. Writing the new implementation and correcting the contract + source implementation are **the same deliverable**. A port that surfaces zero discrepancies is a prompt to check whether the verification instrument had teeth. Port receipts must carry a **falsification count**; see [`docs/PORT-RECEIPT.md`](docs/PORT-RECEIPT.md).
+Every port surfaces errors and unexamined assumptions in the source implementation. Writing the new implementation and correcting the contract + source implementation are **the same deliverable**. **A port that surfaces zero discrepancies has failed.** It means the second implementation was too similar to be independent, not that the first was correct. Treat a clean port as a prompt to ask whether the instrument had teeth. Port receipts must carry a **falsification count**; see [`docs/PORT-RECEIPT.md`](docs/PORT-RECEIPT.md).
 
-### 8.4 Contract Provenance
+### 8.4 Contract provenance
 
 Where a contract and a runtime disagree, **the contract is the contract of record**. The runtime is evidence about the contract, not the reverse.
 
