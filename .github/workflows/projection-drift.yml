@@ -28,6 +28,12 @@
 # "Expected" forever on PRs that miss the filter, which blocks merges instead
 # of guarding them, and the live job would otherwise go silent on most PRs.
 #
+# Because the live job cannot block, it also runs on a nightly schedule and
+# files a GitHub issue when it finds drift (`Raise a GitHub issue...` below).
+# A reporting check nobody reads is not a gate; the issue is the notification.
+# Scheduled workflows run from the default branch, so this starts firing once
+# this file is on `main`.
+#
 # When a doc legitimately changes, render it (`bin/tackle-projector.sh render
 # <name>`), regenerate the baseline
 # (`bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json`)
@@ -42,6 +48,9 @@ on:
   pull_request:
     # every base, incl. stacked-PR bases — a base filter silently skips the gate
     branches: ['**']
+  schedule:
+    # 03:17 America/New_York (08:17 UTC), well clear of the 03:00 job cluster.
+    - cron: '17 8 * * *'
   workflow_dispatch:
 
 permissions:
@@ -70,7 +79,11 @@ jobs:
     # up, so blocking on it would trade a stale doc for a frozen repo. It still
     # has no `paths:` filter, so it reports on every PR.
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 5
+    timeout-minutes: 10
+    # issues: write is only for the nightly drift report; contents stays read.
+    permissions:
+      contents: read
+      issues: write
     # Fork PR code must never execute on a runner that holds the database
     # route and the host checkout. A skipped job blocks that PR's merge, which
     # is the correct outcome for this repo (no out-of-tree contributors).
@@ -84,15 +97,102 @@ jobs:
           TACKLE_SRV_URL: http://localhost:3410
         run: curl -fsS --max-time 10 "${TACKLE_SRV_URL}/projections" > /dev/null
       - name: Checked-out docs must match the database render sha
+        id: drift
         env:
           TACKLE_SRV_URL: http://localhost:3410
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # tackle-srv stores absolute target paths rooted at its own checkout,
           # so --repo-root is that root and --worktree maps each path onto this
           # job's checkout. Comparing the checkout (not the host working copy)
           # is what makes this a PR gate: the bytes under review are the bytes
           # hashed against `last_sha256`.
+          #
+          # `tee` + pipefail keeps drift's exit status while capturing the
+          # output the report step quotes.
           ./bin/tackle-projector.sh drift \
             --repo-root "${NEXUS_REPO_ROOT:-/home/codex/dev/nexus}" \
-            --worktree "$GITHUB_WORKSPACE"
+            --worktree "$GITHUB_WORKSPACE" 2>&1 | tee "$RUNNER_TEMP/drift.txt"
+      # Reporting path for the nightly run only: a red scheduled run notifies
+      # whoever last touched this file, which is easy to miss, so the finding
+      # also lands where the docs work already lives. Guarded on the drift step
+      # itself so a tackle-srv outage files no drift issue.
+      - name: Raise a GitHub issue when the nightly run finds drift
+        if: failure() && steps.drift.outcome == 'failure' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRIFT_LOG: ${{ runner.temp }}/drift.txt
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GH_REPO"]
+          title = "Governed doc drift: main no longer matches the stored render sha"
+
+          try:
+              log = open(os.environ["DRIFT_LOG"], encoding="utf-8").read().strip()
+          except OSError:
+              log = "(drift produced no output)"
+
+          body = f"""The nightly live projection-drift check on titanium found that a governed doc no longer matches the `last_sha256` tackle-srv recorded at its last render.
+
+          This is the case the committed baseline cannot see: `docs/projection-baselines.json` still matches what was committed, but the database moved underneath it, so the affected docs are now stale views.
+
+          ~~~text
+          {log}
+          ~~~
+
+          To clear it, render the target on the host, regenerate the baseline, and commit both:
+
+              bin/tackle-projector.sh render <name>
+              bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json
+
+          Nightly run: {os.environ['RUN_URL']}
+          """
+
+
+          def api(path, method="GET", payload=None):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}{path}",
+                  method=method,
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "User-Agent": "nexus-projection-drift",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return json.loads(r.read().decode() or "{}")
+
+
+          if os.environ.get("DRY_RUN") == "1":
+              print(f"DRY_RUN: would report {len(body)} bytes; no API call made")
+              print(body)
+              raise SystemExit(0)
+
+          # One issue, commented on each night it recurs: a nightly repeat should
+          # not spawn a new issue per day, and closing it is the operator's ack.
+          open_issues = api("/issues?state=open&per_page=100")
+          existing = next(
+              (
+                  i
+                  for i in open_issues
+                  if "pull_request" not in i and i.get("title", "").startswith("Governed doc drift")
+              ),
+              None,
+          )
+          if existing:
+              api(f"/issues/{existing['number']}/comments", "POST", {"body": body})
+              print(f"Commented on issue #{existing['number']}")
+          else:
+              created = api("/issues", "POST", {"title": title, "body": body})
+              print(f"Opened issue #{created['number']}")
+          PY
