@@ -138,14 +138,15 @@ projectionsRouter.get("/", async (_req, res) => {
   }
 });
 
-// GET /projections/drift — classify every enabled projection's target:
-//   clean       rendered and the on-disk sha still matches last_sha256
-//   drifted     rendered before and the file no longer matches that sha
-//   unrendered  never rendered (last_sha256 IS NULL) — no baseline exists, so
-//               the file cannot be called drifted; it IS a first-render
-//               clobber hazard (render backs the file up before adopting)
-//   missing     target file does not exist
+// GET /projections/drift — compare on-disk sha vs last_sha256 for all enabled projections
 projectionsRouter.get("/drift", async (_req, res) => {
+  // Classification of each enabled projection's target:
+  //   clean       rendered and the on-disk sha still matches last_sha256
+  //   drifted     rendered before and the file no longer matches that sha
+  //   unrendered  never rendered (last_sha256 IS NULL) — no baseline exists, so
+  //               the file cannot be called drifted; it IS a first-render
+  //               clobber hazard (render backs the file up before adopting)
+  //   missing     target file does not exist
   try {
     const projections = await listProjections();
     const driftReport: any[] = [];
