@@ -47,6 +47,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -200,6 +202,48 @@ class Boot:
             state[name] = ok
             self.record(f"preflight {name}", "ok" if ok else "degraded", f"{base} → {detail}")
         return state
+
+    # 1b ─ local tooling ---------------------------------------------------
+    # gh releases before 2.82.1 fetch `projectCards` in the GraphQL lookup that
+    # precedes every `pr edit`. GitHub answers NOT_FOUND for that field (Projects
+    # classic sunset), the pull request node comes back null, and the command
+    # exits 1 without touching title or body. The single error line reads like a
+    # deprecation notice, so a session that pipes the command into tail/grep
+    # loses the edit and sees exit 0 from the pipeline. Flag the binary at boot.
+    GH_PR_EDIT_MIN = (2, 82, 1)
+
+    def tooling(self) -> None:
+        """Report whether the local `gh` can actually write PR title/body.
+
+        Degraded, never failed: the boot continues, but the session knows not
+        to trust `gh pr edit` on this host (strict mode counts it).
+        """
+        print("== tooling ==")
+        gh = shutil.which("gh")
+        if not gh:
+            self.record("tooling-gh", "skipped", "gh not installed")
+            return
+        try:
+            res = subprocess.run([gh, "--version"], capture_output=True, text=True, timeout=15)
+        except Exception as e:
+            self.record("tooling-gh", "degraded",
+                        f"gh --version failed: {type(e).__name__}: {str(e)[:100]}")
+            return
+        m = re.search(r"gh version (\d+)\.(\d+)\.(\d+)", res.stdout or "")
+        if not m:
+            self.record("tooling-gh", "degraded",
+                        f"unparseable gh version: {((res.stdout or '') + (res.stderr or '')).strip()[:100]}")
+            return
+        ver = tuple(int(x) for x in m.groups())
+        shown = ".".join(str(x) for x in ver)
+        if ver >= self.GH_PR_EDIT_MIN:
+            self.record("tooling-gh", "ok", f"gh {shown} (>= 2.82.1: `pr edit` can write title/body)")
+            return
+        self.record("tooling-gh", "degraded",
+                    f"gh {shown} < 2.82.1: `pr edit` fails on projectCards (NOT_FOUND) and "
+                    f"drops title/body — upgrade gh, or install a current release ahead of "
+                    f"it on PATH (e.g. ~/.local/bin/gh). Verify any edit with "
+                    f"`gh pr view --json title,body`.")
 
     # 2 ─ role lease -------------------------------------------------------
     def lease(self) -> None:
@@ -865,6 +909,7 @@ class Boot:
 
     def run(self) -> int:
         state = self.preflight()
+        self.tooling()
         print()
         if not state.get("nebula-mcp"):
             self.record("lease", "degraded", "skipped: nebula-mcp down")

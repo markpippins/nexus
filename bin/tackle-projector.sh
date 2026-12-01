@@ -41,7 +41,9 @@ Commands:
                         Render named projection or all enabled projections
   status                List all projection configs
   drift [--worktree <dir>] [--repo-root <dir>]
-                        Show drift report (on-disk vs stored sha)
+                        Report each target as drifted / unrendered / missing /
+                        clean. Never-rendered targets (no stored sha) are NOT
+                        drift: there is no baseline to have drifted from.
 
 Environment:
   TACKLE_SRV_URL   tackle-srv base URL (default: http://localhost:3410)
@@ -311,19 +313,33 @@ cmd_drift() {
         _curl "${TACKLE_SRV}/projections/drift" | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-total = data.get("total", 0)
-drifted = data.get("drifted", 0)
-clean = data.get("clean", 0)
-print(f"Total: {total}  Drifted: {drifted}  Clean: {clean}")
-for e in data.get("entries", []):
-    flag = ""
+entries = data.get("entries", [])
+
+def kind(e):
     if e.get("missing"):
-        flag = " [MISSING]"
-    elif e.get("drift"):
-        flag = " [DRIFTED]"
-    if flag:
-        tpath = e.get("target_path", "")
-        print(f"  {tpath}{flag}")
+        return "MISSING"
+    # `untracked` is the pre-classification field: an older tackle-srv build
+    # reports a never-rendered target as drifted and only flags it there.
+    if e.get("unrendered") or e.get("untracked"):
+        return "UNRENDERED"
+    if e.get("drift"):
+        return "DRIFTED"
+    return ""
+
+counts = {"DRIFTED": 0, "UNRENDERED": 0, "MISSING": 0, "": 0}
+for e in entries:
+    counts[kind(e)] += 1
+total = data.get("total", len(entries))
+drifted = data.get("drifted", counts["DRIFTED"])
+unrendered = data.get("unrendered", counts["UNRENDERED"])
+missing = data.get("missing", counts["MISSING"])
+clean = data.get("clean", counts[""])
+print(f"Total: {total}  Drifted: {drifted}  Unrendered: {unrendered}  Missing: {missing}  Clean: {clean}")
+for e in entries:
+    k = kind(e)
+    if k:
+        tp = e.get("target_path", "")
+        print(f"  {tp} [{k}]")
 '
     else
         TACKLE_SRV_ENV="$TACKLE_SRV" \
@@ -350,19 +366,22 @@ for p in projs:
         continue
     stored = p.get("last_sha256")
     if not os.path.exists(mapped):
-        entries.append((mapped, " [MISSING]"))
+        entries.append((mapped, "MISSING"))
+    elif not stored:
+        # Never rendered: no baseline, so this is not drift. The render path
+        # still refuses to clobber the file without --force.
+        entries.append((mapped, "UNRENDERED"))
     else:
         disk_sha = hashlib.sha256(open(mapped, "rb").read()).hexdigest()
-        if not stored or disk_sha != stored:
-            entries.append((mapped, " [DRIFTED]"))
-        else:
-            entries.append((mapped, ""))
+        entries.append((mapped, "DRIFTED" if disk_sha != stored else ""))
 
-drifted = sum(1 for _, f in entries if f)
-print(f"Total: {len(entries)}  Drifted: {drifted}  Clean: {len(entries) - drifted}")
-for path, flag in entries:
-    if flag:
-        print(f"  {path}{flag}")
+tally = {"DRIFTED": 0, "UNRENDERED": 0, "MISSING": 0, "": 0}
+for _, k in entries:
+    tally[k] += 1
+print(f"Total: {len(entries)}  Drifted: {tally['DRIFTED']}  Unrendered: {tally['UNRENDERED']}  Missing: {tally['MISSING']}  Clean: {tally['']}")
+for path, k in entries:
+    if k:
+        print(f"  {path} [{k}]")
 PY
     fi
 }

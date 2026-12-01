@@ -1003,6 +1003,28 @@ Nexus follows a database-first architecture: canonical state lives in PostgreSQL
       console.log("[tackle-migrations] v18: INTERACTIVE-hosted priority pin trigger installed");
     },
   },
+  {
+    // Numbered 22 because the live ledger already holds 19-21 (lead-engineer
+    // and Supervisor persona seeds, and the operating-model repoint, applied
+    // from branches not present in this checkout). A v19 here would be skipped
+    // by runMigrations and never run.
+    version: 22,
+    description: "Disable the five v14 workspace stub projections (agents-md, claude-md, gemini-md, codex-index, opencode-agents). Their templates are 200-450 byte placeholders with an empty source_query, so they were never rendered (last_sha256 IS NULL) and a render would replace hand-maintained workspace doctrine with a stub. While enabled they made GET /projections/drift report all 37 rows as drifted.",
+    up: async (exec) => {
+      // Guarded on last_sha256 IS NULL: a config that has actually been
+      // rendered is evidence someone adopted it, and is never disabled here.
+      const res = await exec(
+        `UPDATE ${TACKLE_SCHEMA}.projection_configs
+            SET enabled = 0, updated_at = NOW()
+          WHERE name = ANY($1::text[])
+            AND last_sha256 IS NULL`,
+        [["agents-md", "claude-md", "gemini-md", "codex-index", "opencode-agents"]],
+      );
+      console.log(
+        `[tackle-migrations] v22: disabled ${res?.rowCount ?? 0} unrendered stub projection(s)`,
+      );
+    },
+  },
 ];
 
 /**

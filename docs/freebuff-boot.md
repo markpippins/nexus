@@ -33,15 +33,23 @@ python3 nexus/bin/freebuff-boot.py --role DBA --model "$NEXUS_AGENT_MODEL"
 1. **Pre-flight** — probes nebula-mcp :3102, assembly-srv :3107, timeclock
    :3600, tackle-mcp :3400. Any HTTP answer counts as "up": the question is
    whether something is listening, not whether it is healthy.
-2. **Role lease** — renews the role's ACTIVE lease or issues a new one.
+2. **Local tooling** — checks the `gh` on PATH can actually edit pull
+   requests (>= 2.82.1). Older builds fetch `projectCards` in the pre-edit
+   GraphQL lookup; GitHub answers `NOT_FOUND` (Projects classic sunset), the
+   PR node comes back null, and the command exits 1 without writing title or
+   body — printing one line that reads like a deprecation notice. Piped into
+   `tail`/`grep`, the session sees the pipe's exit 0 and believes the edit
+   landed (#1101 lost a title and a body that way). Degraded, never failed:
+   the boot continues and the session knows not to trust `gh pr edit` here.
+3. **Role lease** — renews the role's ACTIVE lease or issues a new one.
    One lease per role is honored; a renewed lease is not duplicated.
-3. **Clock-in** (R13) — accepts both the live timeclock response shape
+4. **Clock-in** (R13) — accepts both the live timeclock response shape
    (`{"success": true, "record": {...}}`) and the documented one.
-4. **Inbox** (R17) — lists records tagged `to:<role>` created since the
+5. **Inbox** (R17) — lists records tagged `to:<role>` created since the
    stored pointer, via `nebula_get_inbox` on nebula-mcp.
-5. **Forum scan** — open issues (`issues-and-open-questions`), open todos
+6. **Forum scan** — open issues (`issues-and-open-questions`), open todos
    (`to-do`), and recent change-log entries, via assembly-srv REST.
-6. **Procedures** — loads the role's card index via tackle-mcp
+7. **Procedures** — loads the role's card index via tackle-mcp
    (`memory_get_procedures`).
 
 ## Degraded mode
