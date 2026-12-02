@@ -23,7 +23,14 @@ effort. Each entry maps the source tree to its contract under
 | Service | Source root | Framework | Tools |
 |---|---|---|---|
 | `tackle-mcp` | `python/tackle` | mcp | `planner-mcp` (FastMCP) — 10 candidate/evidence tools, port 3400 |
-| `rover` | `python/rover` | mcp | `rover-mcp` (FastMCP) — 5 transcript/extraction tools |
+
+> **Retired (2026-12-02):** `rover` was listed here as `rover-mcp` serving 5
+> transcript/extraction tools. That FastMCP server was deleted in `e64658f71`
+> and `python/rover/` now holds library modules only (`agenda_matcher.py`,
+> `embed_util.py`, `event_emitter.py`) — nothing in the tree defines the
+> `rover_*` tool names, so there is no MCP surface to contract. `rover` is no
+> longer in the reconciler manifest; the stale SSE callers in
+> `bin/batch_process.py` and `bin/nlp_process_job.py` are tracked separately.
 
 ## Shared model contracts (no HTTP surface)
 

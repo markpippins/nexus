@@ -9,7 +9,8 @@ contracts (parallel to `typescript-conventions.md`). These are the rules the
 For every Python service under `python/`, produce a TypeSpec contract that
 covers its full HTTP route surface (REST services) or MCP tool catalog
 (MCP servers). The reconciler mechanically diffs the two and exits 0 only
-when coverage is complete.
+when coverage is complete — either modeled, or recorded as an explicit
+unmodeled-by-design exception (see [Unmodeled by design](#unmodeled-by-design)).
 
 ## Directory layout
 
@@ -81,6 +82,25 @@ source (the FastMCP default — the tool name is the function name).
 `typespec/v1/<service>/python/` directory is reported as `UNMODELED` (not an
 error) until its contract exists.
 
+## Unmodeled by design
+
+Some services serve routes their contract deliberately does not model: a
+legacy alias that a later router shadows, or a surface behind a feature flag
+that is off in production. Writing operations for those would enshrine
+surface nobody publishes, and a reconciler that only passes once they are
+written is a gate people switch off.
+
+Those routes go in `UNMODELED_BY_DESIGN` in `scripts/reconcile-python.py`,
+keyed by service and then by canonical `METHOD /path` (path params collapsed
+to `{}`), with a **per-route reason**. Allowlisted routes are counted as
+covered and listed in the report's `ALLOW` column.
+
+The list is exact-match and self-policing: an entry that no longer matches a
+real gap is reported as `STALE-ALLOW` and fails the run. So an exemption
+cannot outlive the surface it describes, and a route cannot be exempted by a
+near-miss key. Adding a service to the allowlist to make the gate green
+without a reason is a coverage regression, not a fix.
+
 ## Shared models
 
 `nats-envelope` is a shared model-only contract (`models.tsp` only, no
@@ -100,7 +120,8 @@ python3 typespec/v1/scripts/reconcile-python.py
 ```
 
 Exit 0 with `COVERAGE COMPLETE` means every declared route/tool has a matching
-contract operation.
+contract operation, or a recorded unmodeled-by-design exception. Exit 1 means
+MISSING, EXTRA, `STALE-ALLOW` (an exemption matching nothing), or NO-SOURCE.
 
 ## Naming
 

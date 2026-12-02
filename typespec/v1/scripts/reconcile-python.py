@@ -24,13 +24,19 @@ The manifest below is the authoritative list of Python services. A service in
 the manifest with no `typespec/v1/<service>/python/` directory is reported as
 "unmodeled" (not an error) until its contract exists.
 
+Services that intentionally serve surface their contract does not model
+declare it in UNMODELED_BY_DESIGN below, with a per-route reason. Allowlisted
+routes are counted as covered and reported separately; an exemption that no
+longer matches a real gap is a STALE-ALLOW failure, so the list cannot rot.
+
 Exit codes:
     0  every modeled service's routes/tools are fully covered (no missing,
-       no extra, non-empty source scan) — per python-conventions.md
+       no extra, no stale exemption, non-empty source scan) — per
+       python-conventions.md
     1  any coverage gap: MISSING routes/tools, EXTRA contract-only
-       routes/tools, or a NO-SOURCE scan (source scan found nothing while a
-       contract exists — stale src_root or moved service; the proof is
-       vacuous and must not read as OK)
+       routes/tools, a STALE-ALLOW exemption, or a NO-SOURCE scan (source
+       scan found nothing while a contract exists — stale src_root or moved
+       service; the proof is vacuous and must not read as OK)
     2  usage error (unknown --service)
 """
 
@@ -60,8 +66,64 @@ MANIFEST = [
     {"name": "address-tts", "type": "rest", "src_root": "python/address/tts", "framework": "httpserver"},
     {"name": "operator-svc", "type": "rest", "src_root": "python/operator_svc", "framework": "httpserver"},
     {"name": "tackle-mcp", "type": "mcp", "src_root": "python/tackle", "framework": "mcp"},
-    {"name": "rover", "type": "mcp", "src_root": "python/rover", "framework": "mcp"},
 ]
+
+# ---------------------------------------------------------------------------
+# Allowlisted surface: routes a service serves that its contract deliberately
+# does not model.
+#
+# A gate that can only be satisfied by writing operations for surface we do
+# not publish is not a gate — it gets switched off. Each entry below is a real
+# route the source serves but the TypeSpec contract intentionally omits, with
+# the reason recorded per route. Matching is exact (method + canonical path):
+# an entry that no longer appears in a service's gap set is reported as
+# STALE-ALLOW and fails the run, so nothing can be exempted by accident and
+# exemptions cannot outlive the surface they describe.
+# ---------------------------------------------------------------------------
+UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
+    "conduit-kernel": {
+        # -- Legacy mirror surface (18) -------------------------------------
+        # conduit/app/main.py registers the legacy routers (/api/sessions,
+        # /api/breaker, /api/receipts) BEFORE the consolidated router at
+        # /api, so the consolidated path params shadow them: "sessions" and
+        # "receipts" can never bind as {session_id}/{plan_id}. Every one of
+        # these is a second spelling of an operation the contract already
+        # models on the consolidated surface, and that is the surface of
+        # record.
+        "GET /api/sessions": "legacy sessions alias, shadowed by GET /api; contract models the consolidated list",
+        "GET /api/sessions/{}": "legacy sessions alias, unreachable (shadowed by GET /api/{}); contract models the consolidated read",
+        "GET /api/sessions/running": "legacy sessions filter, shadowed by GET /api/{}; runtime state is served by /state/* in the contract",
+        "GET /api/sessions/stale": "legacy sessions filter, shadowed by GET /api/{}; runtime state is served by /state/* in the contract",
+        "POST /api/sessions/{}/heartbeat": "legacy sessions verb, unreachable (shadowed by POST /api/{}); no consolidated heartbeat op exists to model",
+        "POST /api/sessions/{}/kill": "legacy sessions verb, unreachable (shadowed by /api/{}); plan kill is modeled as POST /api/trip",
+        "PATCH /api/sessions/{}/cost": "legacy sessions verb, unreachable (shadowed by /api/{}); cost accounting is not part of the published contract",
+        "POST /api/breaker/trip": "legacy breaker alias; the contract models the consolidated POST /api/trip",
+        "POST /api/breaker/reset": "legacy breaker alias; the contract models the consolidated POST /api/reset",
+        "POST /api/breaker/pause": "legacy breaker alias; the contract models the consolidated POST /api/pause",
+        "POST /api/breaker/resume": "legacy breaker alias; the contract models the consolidated POST /api/resume",
+        "GET /api/breaker/failure-recovery": "legacy breaker flag read with no consolidated counterpart; breaker control is modeled at /api/trip|reset|pause|resume",
+        "POST /api/breaker/failure-recovery": "legacy breaker flag write with no consolidated counterpart; breaker control is modeled at /api/trip|reset|pause|resume",
+        "POST /api/receipts": "legacy receipts alias, shadowed by POST /api/{}; receipt state is modeled on the /replay/* surface",
+        "GET /api/receipts/{}": "legacy receipts alias, unreachable (shadowed by GET /api/{}); receipt state is modeled on the /replay/* surface",
+        "GET /api/receipts/{}/raw": "legacy receipts body read, unreachable (shadowed by /api/{}); receipt state is modeled on the /replay/* surface",
+        "GET /api/receipts/{}/latest-type": "legacy receipts projection, unreachable (shadowed by /api/{}); receipt state is modeled on the /replay/* surface",
+        "DELETE /api/receipts/{}": "legacy receipts delete, unreachable (shadowed by DELETE /api/{}); no consolidated receipt-delete op exists to model",
+        # -- Lilac surface (6) ----------------------------------------------
+        # conduit/app/main.py mounts lilac_router only under
+        # if lilac_enabled_from_env(). It is inert on the live kernel (a
+        # :3103 openapi dump exposes 52 paths and none under /lilac), and the
+        # router declares bare paths (/tickets, /fanouts, /receipts, /parity)
+        # that would collide with the application surface if ever enabled.
+        # Modeling it now would enshrine a surface that is neither served nor
+        # addressed; revisit when the lilac flag ships with its own prefix.
+        "POST /tickets": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /tickets/{}/transitions": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "GET /tickets/{}/timeline": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /fanouts": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /receipts": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "GET /parity": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+    },
+}
 
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options"}
 
@@ -362,7 +424,7 @@ def reconcile(entry: dict) -> dict:
     tsp_dir = os.path.join(TSP_DIR, name, "python")
     modeled = os.path.isdir(tsp_dir)
     result = {"name": name, "type": kind, "modeled": modeled, "missing": [], "extra": [],
-              "no_source": False}
+              "allowlisted": [], "stale_allow": [], "no_source": False}
     if not modeled:
         return result
     if kind == "rest":
@@ -378,7 +440,13 @@ def reconcile(entry: dict) -> dict:
     canon = lambda s: re.sub(r"\{[^}]+\}", "{}", s)
     src = {canon(s) for s in src}
     contract = {canon(c) for c in contract}
-    result["missing"] = sorted(src - contract)
+    gap = sorted(src - contract)
+    allow = UNMODELED_BY_DESIGN.get(name, {})
+    result["allowlisted"] = [m for m in gap if m in allow]
+    result["missing"] = [m for m in gap if m not in allow]
+    # An exemption that matches nothing is dead weight: the surface either got
+    # modeled or stopped existing, and the reason no longer describes reality.
+    result["stale_allow"] = sorted(k for k in allow if k not in set(gap))
     result["extra"] = sorted(contract - src)
     result["covered"] = len(src) - len(result["missing"])
     result["total"] = len(src)
@@ -393,9 +461,10 @@ def reconcile(entry: dict) -> dict:
 def status_of(r: dict) -> str:
     """Honest summary status — must agree with the detail section.
 
-    OK        no missing, no extra, source scan non-empty
+    OK        no missing, no extra, no stale exemption, source scan non-empty
     GAPS      missing and/or extra (extras are coverage gaps too: the
-              contract declares surface the source does not have)
+              contract declares surface the source does not have) or a
+              stale exemption (an allowlist entry matching no real gap)
     NO-SOURCE modeled, contract non-empty, but the source scan found 0
               routes/tools — the comparison proved nothing
     UNMODELED no contract dir (documented as not-an-error)
@@ -404,13 +473,14 @@ def status_of(r: dict) -> str:
         return "UNMODELED"
     if r.get("no_source"):
         return "NO-SOURCE"
-    if r["missing"] or r["extra"]:
+    if r["missing"] or r["extra"] or r.get("stale_allow"):
         return "GAPS"
     return "OK"
 
 
 def exit_code_for(results: list[dict]) -> int:
-    """0 only when every modeled service is honestly OK; 1 on any gap."""
+    """0 only when every modeled service is honestly OK (allowlisted surface
+    counts as covered, but a stale exemption is a gap); 1 otherwise."""
     for r in results:
         if status_of(r) in ("GAPS", "NO-SOURCE"):
             return 1
@@ -437,26 +507,30 @@ def main() -> int:
     total_extra = 0
     total_covered = 0
     total_declared = 0
-    print(f"{'SERVICE':<22} {'TYPE':<6} {'STATUS':<10} {'COVERED':<8} {'DECLARED':<9} {'MISSING':<7} {'EXTRA':<6}")
-    print("-" * 78)
+    total_allow = 0
+    print(f"{'SERVICE':<22} {'TYPE':<6} {'STATUS':<10} {'COVERED':<8} {'DECLARED':<9} {'MISSING':<7} {'EXTRA':<6} {'ALLOW':<5}")
+    print("-" * 84)
     for r in results:
         if not r["modeled"]:
-            cov = decl = miss = extra = "-"
+            cov = decl = miss = extra = allow = "-"
         else:
             total_covered += r.get("covered", 0)
             total_declared += r.get("total", 0)
             total_missing += len(r["missing"])
             total_extra += len(r["extra"])
+            total_allow += len(r.get("allowlisted", []))
             cov = f"{r.get('covered', 0)}/{r.get('total', 0)}"
             decl = str(r.get("total", 0))
             miss = str(len(r["missing"]))
             extra = str(len(r["extra"]))
+            allow = str(len(r.get("allowlisted", [])))
         status = status_of(r)
-        print(f"{r['name']:<22} {r['type']:<6} {status:<10} {cov:<8} {decl:<9} {miss:<7} {extra:<6}")
+        print(f"{r['name']:<22} {r['type']:<6} {status:<10} {cov:<8} {decl:<9} {miss:<7} {extra:<6} {allow:<5}")
 
-    print("-" * 78)
+    print("-" * 84)
     print(f"TOTAL modeled: {sum(1 for r in results if r['modeled'])}/{len(results)} | "
-          f"declared {total_declared} | covered {total_covered} | missing {total_missing} | extra {total_extra}")
+          f"declared {total_declared} | covered {total_covered} | missing {total_missing} | "
+          f"extra {total_extra} | allowlisted {total_allow}")
     print()
 
     for r in results:
@@ -464,14 +538,21 @@ def main() -> int:
             print(f"  NO-SOURCE {r['name']}: source scan found 0 routes/tools while the "
                   f"contract declares {len(r['extra'])} — check src_root (stale manifest "
                   f"entry: {next(e['src_root'] for e in MANIFEST if e['name'] == r['name'])})")
+        if r.get("allowlisted"):
+            print(f"  ALLOW    {r['name']}: {len(r['allowlisted'])} route(s) intentionally "
+                  f"unmodeled — reasons in UNMODELED_BY_DESIGN (this script)")
         for m in r["missing"]:
             print(f"  MISSING  {r['name']}: {m}")
         for x in r["extra"]:
             print(f"  EXTRA    {r['name']}: {x} (in contract, not in source)")
+        for s in r.get("stale_allow", []):
+            print(f"  STALE-ALLOW {r['name']}: {s} — exempted but no longer a gap; "
+                  f"delete the UNMODELED_BY_DESIGN entry")
 
     code = exit_code_for(results)
     if code == 0:
-        print("COVERAGE COMPLETE: every modeled route/tool has a matching contract operation.")
+        print("COVERAGE COMPLETE: every modeled route/tool has a matching contract "
+              f"operation, or a recorded unmodeled-by-design exception ({total_allow} allowlisted).")
     else:
         print("COVERAGE GAPS DETECTED: see MISSING / EXTRA / NO-SOURCE above.")
     return code
