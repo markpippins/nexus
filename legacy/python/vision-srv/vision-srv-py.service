@@ -1,5 +1,17 @@
+# RETIRED — do not install or enable.
+#
+# vision-srv-py (:8003) was absorbed into losm-host (:8006) by the vision-srv
+# consolidation (architect decision 5d8e10fd). The /api surface was carried over
+# byte-identically, so vision-ui, vision-mcp and slash reach it unchanged via
+# VISION_SRV_URL=http://localhost:8006 — verified live 2026-12-02 (:8003 has no
+# listener; :8006/health returns 200).
+#
+# This file is kept only as the historical definition of the retired service.
+# It cannot start: WorkingDirectory below (/home/codex/dev/nexus/python/vision-srv)
+# no longer exists — the tree lives under legacy/ and starts nothing in production.
+
 [Unit]
-Description=Vision Python API Server — FastAPI/uvicorn LOSM backend (port 8003)
+Description=Vision Python API Server — RETIRED, superseded by losm-host :8006 (port 8003)
 Documentation=https://github.com/nexus/python/vision-srv
 After=network.target postgresql.service
 Wants=postgresql.service
