@@ -73,10 +73,72 @@ jobs:
       - name: Reconciler unit tests
         run: python3 -m pytest typespec/v1/scripts/test_reconcile_python.py -q
 
-      # Exit 1 on MISSING, EXTRA, STALE-ALLOW, or NO-SOURCE. No continue-on-error:
-      # a gate that cannot fail guards nothing.
+      # Exit 1 on MISSING, EXTRA, STALE-ALLOW, CAP-DRIFT, ORPHAN-ALLOW, or
+      # NO-SOURCE. No continue-on-error: a gate that cannot fail guards nothing.
       - name: Coverage proof
         run: python3 typespec/v1/scripts/reconcile-python.py
+
+      # Negative control for the allowlist cap. The unit tests exercise
+      # CAP-DRIFT against synthetic trees; this proves the SHIPPED script goes
+      # red when the pin and the live exemption count disagree, and when an
+      # allowlist key names no manifest service. Both mutations are applied to
+      # the throwaway checkout and reverted, so the green run above still
+      # attests to the committed state.
+      - name: Allowlist cap and orphan check actually fail the run
+        run: |
+          set -euo pipefail
+          f=typespec/v1/scripts/reconcile-python.py
+          cp "$f" "$f.pristine"
+
+          expect_failure() {  # $1 label, $2 required detail line, $3 required summary word
+            set +e
+            python3 "$f" > /tmp/reconciler.log 2>&1
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then
+              echo "::error::negative control '$1': reconciler still exited 0"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            if ! grep -qF "$2" /tmp/reconciler.log; then
+              echo "::error::negative control '$1': failed without the expected '$2' line"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            if ! grep -qF "$3" /tmp/reconciler.log; then
+              echo "::error::negative control '$1': failure summary missing '$3'"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            echo "negative control '$1': exit $code with '$2'"
+            cp "$f.pristine" "$f"
+          }
+
+          sed -i 's/"conduit-kernel": 24/"conduit-kernel": 23/' "$f"
+          expect_failure "pin off by one" \
+            "CAP-DRIFT conduit-kernel: 24 live exemption(s), ALLOWLIST_CAP pins 23" \
+            "CAP-DRIFT"
+
+          python3 - "$f" <<'PY'
+          import sys
+
+          path = sys.argv[1]
+          src = open(path, encoding="utf-8").read()
+          src = src.replace(
+              'ALLOWLIST_CAP: dict[str, int] = {\n',
+              'ALLOWLIST_CAP: dict[str, int] = {\n    "ghost-svc": 1,\n',
+              1,
+          )
+          open(path, "w", encoding="utf-8").write(src)
+          PY
+          expect_failure "phantom allowlist key" \
+            "ORPHAN-ALLOW ghost-svc" \
+            "ORPHAN-ALLOW"
+
+          rm -f "$f.pristine"
+          # Restored, unmutated script must still pass — the controls above are
+          # only meaningful if the committed state is green.
+          python3 "$f" | tail -2
 
   typespec-compile:
     name: "python TypeSpec contracts compile"
