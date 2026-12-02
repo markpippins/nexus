@@ -146,34 +146,50 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | 8 | Database |
 | 12 | Python Service |
 
-**Registered:** 10 MCP servers, 19 runnable services, 11 dependency edges.
+**Registered** (read from the live API on 2026-12-02): **17 MCP servers,
+102 runnable services, 21 dependency edges** (`meta.total` on
+`/api/v1/mcp-servers`, `/api/v1/runnable-services`,
+`/api/v1/service-dependencies`).
 
-**Dependency Graph (from `terrain.service_dependencies`):**
+**Dependency Graph (from `terrain.service_dependencies`, complete):**
 
-| Source | Target | Notes |
-|--------|--------|-------|
-| terrain-mcp (MCP) | nebula-srv | MCP → REST API |
-| nebula-mcp (MCP) | nebula-srv | MCP → REST API |
-| conduit-mcp (MCP) | nebula-srv | MCP → REST API |
-| tackle-mcp (MCP) | nebula-srv | MCP → REST API |
-| tackle-mcp (MCP) | redis | MCP → cache |
-| terrain-mcp (MCP) | terrain | MCP → Spring Boot |
-| broker-gateway | nebula-srv | gateway → REST API |
-| conduit-srv | nebula-srv | vision → REST API (terrain id 66; supersedes the `vision-srv` row) |
-| role-memory-srv | redis | sync server → cache |
-| wrp-bridge-daemon | nebula-srv | bridge → REST API |
+| id | Source | Target | Criticality | Notes |
+|----|--------|--------|-------------|-------|
+| 2 | vision-mcp-py (MCP) | vision-srv-py | critical | **stale** — MCP stdio proxy → FastAPI `:8003`, both endpoints retired |
+| 33 | nebula-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 50 | terrain-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 51 | conduit-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 52 | tackle-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 53 | terrain-mcp (MCP) | terrain | medium | MCP → Spring Boot |
+| 54 | broker-gateway | nebula-srv | medium | gateway → REST API |
+| 56 | wrp-bridge-daemon | PostgreSQL | high | checkpoint store |
+| 58 | role-memory-srv | redis | medium | PG → Redis sync, cache |
+| 59 | wrp-bridge-daemon | nebula-srv | medium | bridge → REST API |
+| 60 | tackle-mcp (MCP) | redis | medium | MCP → cache |
+| 61 | vision-srv-py | nebula-srv | medium | **stale** — retired Python vision service |
+| 62 | timeclock-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 63 | tackle-mcp (MCP) | tackle-srv | medium | MCP → REST API |
+| 64 | wind-srv | nebula-srv | medium | REST → REST API |
+| 65 | conduit-ui-legacy | conduit-mcp (MCP) | medium | UI → MCP |
+| 66 | conduit-srv | nebula-srv | medium | vision → REST API (supersedes the `vision-srv` row) |
+| 67 | semantics-mcp (MCP) | semantics-srv | critical | all operations delegate to `semantics-srv` REST |
+| 68 | semantics-ui | semantics-srv | critical | LIVE mode reverse-proxies `/api/*` to `:3160` |
+| 69 | vd-ci-sonarqube | vd-ci-sonar-db | required | PG15 backend, compose healthcheck-gated |
+| 70 | vd-ci-jenkins | vd-ci-sonarqube | optional | sonar-plugin publishes to the vd-sonar install |
 
-> **Retired vision edges.** Verified against the live registry
-> (`GET http://localhost:8084/api/v1/service-dependencies`) on 2026-12-02:
-> two stale rows still name services that no longer exist on disk —
-> id 2 `vision-mcp-py → vision-srv-py` (criticality `critical`), and
-> id 61 `vision-srv-py → nebula-srv`. Both resolve to MCP id 6
-> (`vision-mcp-py`) and runnable id 20 (`vision-srv-py`, port 8003,
-> `ACTIVE_FLAG=true` — nothing listening). Successors are `conduit-srv`
-> (:3104) and `losm-host` (:8006); `losm-host` registers no `nebula-srv`
-> dependency and imports no nebula client, so id 61 has no modern
-> equivalent to carry forward. Clearing those two rows is a terrain write,
-> not a documentation edit.
+> **Retired vision edges (ids 2 and 61).** Both name services that no longer
+> exist on disk. They resolve to MCP id 6 (`vision-mcp-py`) and runnable id 20
+> (`vision-srv-py`, port `8003`, `ACTIVE_FLAG=true` — `curl :8003` returns
+> `000`). Successors are `conduit-srv` (:3104) and `losm-host` (:8006);
+> `losm-host` registers no `nebula-srv` dependency and imports no nebula
+> client, so edge 61 has no modern equivalent to carry forward — id 66 is the
+> `vision-srv` line's only real successor. Clearing them is a terrain write,
+> not a documentation edit: `DELETE /api/v1/service-dependencies/{id}` (the
+> controller exposes POST/PUT/DELETE and terrain ships no Spring Security), and
+> they are **not** recreated by `bin/mesh-register.py`, whose `DEPENDENCIES`
+> tuple has carried no vision edge since 2026-06-23. The orphaned registry
+> entries behind them (runnable 20, MCP 6) still need `ACTIVE_FLAG=false`
+> before a delete, per the `qa-retired-*` precedent.
 
 ### Databases & Caches
 
