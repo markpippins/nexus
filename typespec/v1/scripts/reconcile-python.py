@@ -28,14 +28,19 @@ Services that intentionally serve surface their contract does not model
 declare it in UNMODELED_BY_DESIGN below, with a per-route reason. Allowlisted
 routes are counted as covered and reported separately; an exemption that no
 longer matches a real gap is a STALE-ALLOW failure, so the list cannot rot.
+The number of live exemptions per service is pinned in ALLOWLIST_CAP: a
+change in that number — a newly exempted gap, or an exemption that stopped
+matching — is a CAP-DRIFT failure until the pin is updated in the same commit.
 
 Exit codes:
     0  every modeled service's routes/tools are fully covered (no missing,
        no extra, no stale exemption, non-empty source scan) — per
        python-conventions.md
     1  any coverage gap: MISSING routes/tools, EXTRA contract-only
-       routes/tools, a STALE-ALLOW exemption, or a NO-SOURCE scan (source
-       scan found nothing while a contract exists — stale src_root or moved
+       routes/tools, a STALE-ALLOW exemption, a CAP-DRIFT (the live exempted
+       count no longer equals its ALLOWLIST_CAP pin), an ORPHAN allowlist
+       entry naming no manifest service, or a NO-SOURCE scan (source scan
+       found nothing while a contract exists — stale src_root or moved
        service; the proof is vacuous and must not read as OK)
     2  usage error (unknown --service)
 """
@@ -140,6 +145,25 @@ UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
         "POST /receipts": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
         "GET /parity": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
     },
+}
+
+# ---------------------------------------------------------------------------
+# Expected size of each service's exemption set, pinned.
+#
+# STALE-ALLOW proves each entry describes a real gap; it cannot see the SET
+# change. A route that starts failing could therefore be added to the
+# allowlist above with a plausible-sounding reason and the gate would stay
+# green — the exact silent expansion the allowlist is supposed to make
+# visible. Pinning the count means any change in the number of live
+# exemptions fails the run until this table is edited too, so growing the
+# allowlist is always a deliberate, reviewable diff in two places.
+#
+# Bump the number in the same commit as the UNMODELED_BY_DESIGN edit. A
+# missing entry means "expects 0 exemptions", so a brand-new service cannot
+# be allowlisted without registering here as well.
+# ---------------------------------------------------------------------------
+ALLOWLIST_CAP: dict[str, int] = {
+    "conduit-kernel": 24,  # 18 legacy rollback + 6 lilac
 }
 
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options"}
@@ -440,9 +464,16 @@ def reconcile(entry: dict) -> dict:
     name, kind = entry["name"], entry["type"]
     tsp_dir = os.path.join(TSP_DIR, name, "python")
     modeled = os.path.isdir(tsp_dir)
+    cap = ALLOWLIST_CAP.get(name, 0)
     result = {"name": name, "type": kind, "modeled": modeled, "missing": [], "extra": [],
-              "allowlisted": [], "stale_allow": [], "no_source": False}
+              "allowlisted": [], "stale_allow": [], "no_source": False,
+              "allow_cap": cap, "allow_drift": False}
     if not modeled:
+        # Exemptions recorded for a service whose contract directory is gone
+        # would stop being checked entirely (gap, stale, and cap all need a
+        # contract to compare against), so that is drift, not a quiet
+        # UNMODELED.
+        result["allow_drift"] = bool(UNMODELED_BY_DESIGN.get(name) or cap)
         return result
     if kind == "rest":
         src = py_routes(entry)
@@ -464,6 +495,9 @@ def reconcile(entry: dict) -> dict:
     # An exemption that matches nothing is dead weight: the surface either got
     # modeled or stopped existing, and the reason no longer describes reality.
     result["stale_allow"] = sorted(k for k in allow if k not in set(gap))
+    # The set changed even when no single entry is stale (one gap exempted as
+    # another was modeled). The pin makes that change visible.
+    result["allow_drift"] = len(result["allowlisted"]) != cap
     result["extra"] = sorted(contract - src)
     result["covered"] = len(src) - len(result["missing"])
     result["total"] = len(src)
@@ -478,30 +512,53 @@ def reconcile(entry: dict) -> dict:
 def status_of(r: dict) -> str:
     """Honest summary status — must agree with the detail section.
 
-    OK        no missing, no extra, no stale exemption, source scan non-empty
+    OK        no missing, no extra, no stale exemption, source scan non-empty,
+              and the live exemption count equals its ALLOWLIST_CAP pin
+    CAP-DRIFT the number of live exemptions no longer equals the pin (an
+              exemption was added or its route stopped being a gap), or
+              exemptions are recorded for a service with no contract dir
     GAPS      missing and/or extra (extras are coverage gaps too: the
               contract declares surface the source does not have) or a
               stale exemption (an allowlist entry matching no real gap)
     NO-SOURCE modeled, contract non-empty, but the source scan found 0
               routes/tools — the comparison proved nothing
-    UNMODELED no contract dir (documented as not-an-error)
+    UNMODELED no contract dir and no exemptions recorded (documented as
+              not-an-error)
     """
-    if not r.get("modeled"):
-        return "UNMODELED"
+    if r.get("allow_drift"):
+        return "CAP-DRIFT"
     if r.get("no_source"):
         return "NO-SOURCE"
+    if not r.get("modeled"):
+        return "UNMODELED"
     if r["missing"] or r["extra"] or r.get("stale_allow"):
         return "GAPS"
     return "OK"
 
 
+def allowlist_orphans() -> list[str]:
+    """Allowlist / cap keys that name no service in the manifest.
+
+    Those entries are never compared against anything, so they can neither
+    exempt nor fail: a typo'd service name would sit there forever looking
+    like a recorded decision.
+    """
+    names = {e["name"] for e in MANIFEST}
+    return sorted((set(UNMODELED_BY_DESIGN) | set(ALLOWLIST_CAP)) - names)
+
+
 def exit_code_for(results: list[dict]) -> int:
     """0 only when every modeled service is honestly OK (allowlisted surface
-    counts as covered, but a stale exemption is a gap); 1 otherwise."""
+    counts as covered, but a stale exemption, a cap drift, or an orphan
+    allowlist entry is a gap); 1 otherwise.
+
+    The orphan check is global rather than per-service, so it is answered the
+    same way in --json mode, where only the result list is emitted.
+    """
     for r in results:
-        if status_of(r) in ("GAPS", "NO-SOURCE"):
+        if status_of(r) in ("GAPS", "NO-SOURCE", "CAP-DRIFT"):
             return 1
-    return 0
+    return 1 if allowlist_orphans() else 0
 
 
 def main() -> int:
@@ -551,6 +608,11 @@ def main() -> int:
     print()
 
     for r in results:
+        if r.get("allow_drift"):
+            print(f"  CAP-DRIFT {r['name']}: {len(r.get('allowlisted', []))} live "
+                  f"exemption(s), ALLOWLIST_CAP pins {r.get('allow_cap', 0)} — the "
+                  f"exempted set changed; update ALLOWLIST_CAP in the same commit as "
+                  f"the UNMODELED_BY_DESIGN edit")
         if r.get("no_source"):
             print(f"  NO-SOURCE {r['name']}: source scan found 0 routes/tools while the "
                   f"contract declares {len(r['extra'])} — check src_root (stale manifest "
@@ -566,12 +628,18 @@ def main() -> int:
             print(f"  STALE-ALLOW {r['name']}: {s} — exempted but no longer a gap; "
                   f"delete the UNMODELED_BY_DESIGN entry")
 
+    for name in allowlist_orphans():
+        print(f"  ORPHAN-ALLOW {name}: allowlist/cap entry names no service in "
+              f"MANIFEST, so it is never compared against anything — fix the name "
+              f"or delete the entry")
+
     code = exit_code_for(results)
     if code == 0:
         print("COVERAGE COMPLETE: every modeled route/tool has a matching contract "
               f"operation, or a recorded unmodeled-by-design exception ({total_allow} allowlisted).")
     else:
-        print("COVERAGE GAPS DETECTED: see MISSING / EXTRA / NO-SOURCE above.")
+        print("COVERAGE GAPS DETECTED: see CAP-DRIFT / STALE-ALLOW / MISSING / "
+              "EXTRA / NO-SOURCE / ORPHAN-ALLOW above.")
     return code
 
 

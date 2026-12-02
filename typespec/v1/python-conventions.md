@@ -100,6 +100,16 @@ cannot outlive the surface it describes, and a route cannot be exempted by a
 near-miss key. Adding a service to the allowlist to make the gate green
 without a reason is a coverage regression, not a fix.
 
+The size of each service's exemption set is also pinned, in `ALLOWLIST_CAP`
+in the same script. `STALE-ALLOW` proves every entry describes a real gap; it
+cannot notice the set getting larger, so a newly failing route could be
+exempted with a plausible reason while the gate stayed green. Any change in
+the number of live exemptions — one added, or one whose route stopped being a
+gap — is a `CAP-DRIFT` failure until the pin is bumped in the same commit.
+Growing the allowlist therefore always shows up as a deliberate diff in two
+places. An allowlist key naming no manifest service is an `ORPHAN-ALLOW`
+failure, so a typo cannot sit there pretending to be a decision.
+
 ## Shared models
 
 `nats-envelope` is a shared model-only contract (`models.tsp` only, no

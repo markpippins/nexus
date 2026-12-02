@@ -13,6 +13,11 @@ scans: vision-srv, rover). These tests pin the fixed behavior:
   * CLI agreement: the exit code the script actually returns always equals
     exit_code_for() over the JSON report (holds whatever the repo's live
     coverage state is, so it survives coverage fixes without editing tests).
+  * ALLOWLIST_CAP: the live exemption count must equal a pinned number, so
+    the allowlist cannot grow (or shrink) without a deliberate edit in two
+    places. A drift is CAP-DRIFT and fails; a cap entry with no exemptions
+    fails the same way, and an allowlist key naming no manifest service
+    fails as an orphan.
 
 Run:
     python3 -m pytest typespec/v1/scripts/test_reconcile_python.py -q
@@ -46,6 +51,10 @@ def fake_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "REPO", str(tmp_path))
     monkeypatch.setattr(mod, "PY_DIR", str(py))
     monkeypatch.setattr(mod, "TSP_DIR", str(tsp))
+    # The real allowlist describes the real repo; synthetic trees must not be
+    # judged against it (and its cap would make every UNMODELED fixture drift).
+    monkeypatch.setattr(mod, "UNMODELED_BY_DESIGN", {})
+    monkeypatch.setattr(mod, "ALLOWLIST_CAP", {})
     return tmp_path
 
 
@@ -241,6 +250,96 @@ def test_mcp_tool_reconciliation_ok(fake_repo):
 
 
 # ---------------------------------------------------------------------------
+# ALLOWLIST_CAP — the exemption set cannot grow or shrink silently
+# ---------------------------------------------------------------------------
+
+def pin_allowlist(monkeypatch, name: str, routes: list[str], cap: int) -> None:
+    """Declare exemptions for `name` and pin their expected live count."""
+    monkeypatch.setattr(
+        mod, "UNMODELED_BY_DESIGN", {name: {r: "synthetic reason" for r in routes}}
+    )
+    monkeypatch.setattr(mod, "ALLOWLIST_CAP", {name: cap})
+
+
+def test_allowlist_cap_ok_when_pinned_count_matches(fake_repo, monkeypatch):
+    write_fastapi_service(fake_repo, "svc", [("GET", "/a"), ("GET", "/b")])
+    write_contract(fake_repo, "svc", [])
+    pin_allowlist(monkeypatch, "svc", ["GET /a", "GET /b"], 2)
+    monkeypatch.setattr(mod, "MANIFEST", [rest_entry("svc")])
+    r = mod.reconcile(rest_entry("svc"))
+    assert r["allowlisted"] == ["GET /a", "GET /b"]
+    assert r["allow_cap"] == 2
+    assert r["allow_drift"] is False
+    assert mod.status_of(r) == "OK"
+    assert mod.exit_code_for([r]) == 0
+
+
+def test_new_exemption_without_a_cap_bump_fails(fake_repo, monkeypatch, capsys):
+    """The hole this closes: a newly failing route gets exempted with a
+    plausible reason, every entry still matches a real gap (so no STALE-ALLOW),
+    and the gate stays green. The pin makes that a red run."""
+    write_fastapi_service(fake_repo, "svc", [("GET", "/a"), ("GET", "/b"), ("GET", "/c")])
+    write_contract(fake_repo, "svc", [])
+    pin_allowlist(monkeypatch, "svc", ["GET /a", "GET /b", "GET /c"], 2)  # cap not raised
+    r = mod.reconcile(rest_entry("svc"))
+    assert r["stale_allow"] == []  # every entry is a real gap — the old checks pass
+    assert r["allow_drift"] is True
+    assert mod.status_of(r) == "CAP-DRIFT"
+
+    monkeypatch.setattr(mod, "MANIFEST", [rest_entry("svc")])
+    monkeypatch.setattr(sys, "argv", ["reconcile-python.py"])
+    assert mod.main() == 1
+    out = capsys.readouterr().out
+    assert "CAP-DRIFT svc" in out
+    assert "ALLOWLIST_CAP pins 2" in out
+
+
+def test_shrunk_exemption_set_without_a_cap_bump_fails(fake_repo, monkeypatch):
+    """The other direction: an exemption stops matching a gap (route modeled or
+    gone) and the pin is not lowered."""
+    write_fastapi_service(fake_repo, "svc", [("GET", "/a")])
+    write_contract(fake_repo, "svc", [])
+    pin_allowlist(monkeypatch, "svc", ["GET /a"], 3)
+    r = mod.reconcile(rest_entry("svc"))
+    assert r["allowlisted"] == ["GET /a"]
+    assert r["allow_drift"] is True
+    assert mod.status_of(r) == "CAP-DRIFT"
+
+
+def test_cap_with_no_exemptions_fails_instead_of_reading_as_clean(fake_repo, monkeypatch):
+    """Deleting the UNMODELED_BY_DESIGN entry (and its routes) while leaving
+    the pin behind must not read as a clean run."""
+    write_fastapi_service(fake_repo, "svc", [("GET", "/a")])
+    write_contract(fake_repo, "svc", [("GET", "/a")])
+    monkeypatch.setattr(mod, "UNMODELED_BY_DESIGN", {})
+    monkeypatch.setattr(mod, "ALLOWLIST_CAP", {"svc": 24})
+    r = mod.reconcile(rest_entry("svc"))
+    assert r["allowlisted"] == []
+    assert r["allow_drift"] is True
+    assert mod.status_of(r) == "CAP-DRIFT"
+
+
+def test_exemptions_without_a_contract_dir_fail(fake_repo, monkeypatch):
+    """No contract dir means no gap set, so stale and cap checks have nothing
+    to compare against — exemptions would rot unchecked. That is drift."""
+    write_fastapi_service(fake_repo, "svc", [("GET", "/a")])
+    pin_allowlist(monkeypatch, "svc", ["GET /a"], 1)  # contract dir never written
+    r = mod.reconcile(rest_entry("svc"))
+    assert r["modeled"] is False
+    assert r["allow_drift"] is True
+    assert mod.status_of(r) == "CAP-DRIFT"
+    assert mod.exit_code_for([r]) == 1
+
+
+def test_allowlist_entry_for_a_non_manifest_service_is_an_orphan(fake_repo, monkeypatch):
+    monkeypatch.setattr(mod, "MANIFEST", [])
+    monkeypatch.setattr(mod, "UNMODELED_BY_DESIGN", {"ghost-svc": {"GET /a": "r"}})
+    monkeypatch.setattr(mod, "ALLOWLIST_CAP", {"ghost-svc": 1})
+    assert mod.allowlist_orphans() == ["ghost-svc"]
+    assert mod.exit_code_for([]) == 1
+
+
+# ---------------------------------------------------------------------------
 # Live-repo consistency (drift-proof): whatever the real coverage state is,
 # the CLI's exit code must equal the honest computation over its own JSON,
 # and no extra-bearing / empty-scan service may carry status OK.
@@ -263,6 +362,24 @@ def test_live_cli_exit_matches_honest_computation():
             assert r["total"] == 0
         elif r["missing"] or r["extra"]:
             assert mod.status_of(r) == "GAPS"
+
+
+def test_live_allowlist_count_is_pinned_and_unrotten():
+    """The pin is the declared exemption count, and every declared exemption
+    currently matches a real gap (so the live count equals the pin)."""
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--json"],
+        capture_output=True, text=True, timeout=120,
+    )
+    report = json.loads(proc.stdout)
+    for r in report:
+        assert r["allow_cap"] == len(mod.UNMODELED_BY_DESIGN.get(r["name"], {})), (
+            f"{r['name']}: ALLOWLIST_CAP and UNMODELED_BY_DESIGN disagree"
+        )
+        assert r["allow_drift"] is False, (
+            f"{r['name']}: {len(r['allowlisted'])} live exemption(s) vs pinned {r['allow_cap']}"
+        )
+    assert mod.allowlist_orphans() == []
 
 
 def test_live_cli_table_has_no_ok_zero_zero_with_extras():

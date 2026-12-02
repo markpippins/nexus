@@ -14,7 +14,9 @@ name: Python contract coverage (TypeSpec <-> source)
 # reason): 24 conduit-kernel routes — 18 on legacy routers still mounted for
 # rollback (live duplicate surface, not dead paths) and 6 lilac routes inert
 # behind lilac_enabled_from_env(). A stale exemption fails the run, so the
-# allowlist cannot outlive its surface.
+# allowlist cannot outlive its surface; its size is pinned in ALLOWLIST_CAP,
+# so it cannot grow silently either — a new exemption fails the run until the
+# pin is bumped in the same commit.
 #
 # The second job closes the other half of the same hole: several python
 # contracts are only ever read as TEXT by the reconciler, so a TypeSpec error
@@ -66,7 +68,8 @@ jobs:
         run: python3 -m pip install --quiet pytest
 
       # Guards the allowlist mechanism itself (stale-exemption detection,
-      # canonical path matching) — the part that makes the gate trustworthy.
+      # count pinning, canonical path matching) — the part that makes the gate
+      # trustworthy.
       - name: Reconciler unit tests
         run: python3 -m pytest typespec/v1/scripts/test_reconcile_python.py -q
 
