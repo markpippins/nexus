@@ -11,7 +11,7 @@ name: Python contract coverage (TypeSpec <-> source)
 #
 # The reconciler only became able to gate once its real gaps were closed and
 # the legitimate ones were recorded (UNMODELED_BY_DESIGN, with a per-route
-# reason): 24 conduit-kernel routes — 18 on legacy routers still mounted for
+# reason): 23 conduit-kernel routes — 17 on legacy routers still mounted for
 # rollback (live duplicate surface, not dead paths) and 6 lilac routes inert
 # behind lilac_enabled_from_env(). A stale exemption fails the run, so the
 # allowlist cannot outlive its surface; its size is pinned in ALLOWLIST_CAP,
@@ -114,9 +114,16 @@ jobs:
             cp "$f.pristine" "$f"
           }
 
-          sed -i 's/"conduit-kernel": 24/"conduit-kernel": 23/' "$f"
+          # Derive the mutation from the committed pin. A hardcoded pair here
+          # goes stale the first time the pin moves, and a sed that no longer
+          # matches would leave the script green — failing this step for the
+          # wrong reason (and looking like a cap regression).
+          pin=$(sed -n 's/.*"conduit-kernel": \([0-9][0-9]*\).*/\1/p' "$f" | head -1)
+          test -n "$pin" || { echo "::error::negative control: could not read the committed ALLOWLIST_CAP pin"; exit 1; }
+          off=$((pin - 1))
+          sed -i "s/\"conduit-kernel\": $pin/\"conduit-kernel\": $off/" "$f"
           expect_failure "pin off by one" \
-            "CAP-DRIFT conduit-kernel: 24 live exemption(s), ALLOWLIST_CAP pins 23" \
+            "CAP-DRIFT conduit-kernel: $pin live exemption(s), ALLOWLIST_CAP pins $off" \
             "CAP-DRIFT"
 
           python3 - "$f" <<'PY'
