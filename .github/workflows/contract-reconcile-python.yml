@@ -23,12 +23,21 @@ name: Python contract coverage (TypeSpec <-> source)
 # weakening the proof.
 
 # Deliberately UNFILTERED. Both jobs are required status checks on main, and a
-# required check whose workflow is path-filtered blocks every PR that does not
-# touch those paths: the check is never reported, so the PR waits forever. This
-# repo already has one such trap ("projection drift", required on main but
-# absent from PRs that do not match its filter, which is why a fully green PR
-# reads BLOCKED). The reconciler is a regex scan and the compile is a 20s
-# install + 8s of tsp, so running them on every PR costs less than the trap.
+# required check that is never reported blocks its PR indefinitely: the merge
+# waits on a status that will never arrive.
+#
+# That trap came true in this repo, and not through a filter: "projection drift
+# (governed docs match their rendered baseline)" was required on main while
+# .github/workflows/projection-drift.yml existed only on the unmerged
+# projection-drift-gate branch (c702957a6 was never an ancestor of main), so no
+# PR could ever satisfy it and every merge read BLOCKED regardless of results.
+# The context was removed from main's required checks on 2026-12-02.
+#
+# A `paths:` filter here would recreate the same trap from the other side: PRs
+# that do not touch python/ or typespec/v1/ would never run this workflow and
+# would wait forever on a check that is never reported. The reconciler is a
+# regex scan and the compile is a ~20s install plus ~8s of tsp, so running both
+# on every PR costs less than the trap.
 on:
   push:
     branches: [main]
