@@ -86,7 +86,3 @@ WHERE NOT EXISTS (SELECT 1 FROM nebula.systems WHERE name = 'service-registry');
 INSERT INTO nebula.systems (name, description)
 SELECT 'terrain', 'Infrastructure topology server - central service registry, Spring Boot (port 8084, Java/Spring)'
 WHERE NOT EXISTS (SELECT 1 FROM nebula.systems WHERE name = 'terrain');
-
-INSERT INTO nebula.systems (name, description)
-SELECT 'vision-srv-py', 'Vision LOSM REST API server - FastAPI over losm-store (port 8003, Python)'
-WHERE NOT EXISTS (SELECT 1 FROM nebula.systems WHERE name = 'vision-srv-py');

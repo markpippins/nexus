@@ -93,7 +93,7 @@
 |--------------------|--------------------------------|
 | Redis | service-registry, role-memory-srv, tackle-mcp, cascade-event-bridge, cascade-pg-bridge |
 | MongoDB | broker-gateway |
-| PostgreSQL | service-registry, broker-gateway, peb-kernel, nebula-srv, conduit-mcp, cpf-api, execution-srv, cascade-srv, vision-srv-py |
+| PostgreSQL | service-registry, broker-gateway, peb-kernel, nebula-srv, conduit-mcp, cpf-api, execution-srv, cascade-srv |
 | NATS | cascade-kernel-subscriber, cascade-obs-subscriber, address-tts |
 | Service-Registry | broker-gateway |
 | Terrain | terrain-mcp, heartbeat-terrain |
@@ -175,9 +175,16 @@
 
 ### Current state
 
-- `terrain.runnable_services` (102 entries, re-measured 2026-12-02) overlaps with
-  `registry.services` (102 entries at the same moment) — the two catalogs have
-  converged entirely, which makes step 4 below more pressing, not less
+- `terrain.runnable_services` (102 rows, re-measured 2026-12-02) and
+  `registry.services` (102 rows at the same moment) hold equal totals but are
+  **not** the same catalog: only 65 `name` values occur in both. 37 names are
+  terrain-only (the PostgreSQL/Redis/MongoDB/NATS fixtures plus thallium-,
+  helium-, cand-, vd-ci- and promotion-* nodes) and 37 are registry-only (nine
+  `*-mcp` servers plus registry-side app rows such as `knowledge-srv`,
+  `cascade-srv`, `terrain-srv`, `timeclock` and `ui-tools`). Normalizing case
+  and underscores does not change the 65. Equal counts are a coincidence, not
+  convergence: step 4 below cannot be executed by arithmetic on the totals
+  alone
 - `terrain.service_dependencies` has 19 edges (re-measured 2026-12-02; the 14
   recorded at authorship predates the semantics and vd-ci rows) that should
   reference registry entities
@@ -190,7 +197,7 @@
 | Step | What | Status |
 |------|------|--------|
 | 1 | Populate `terrain.service_types` with expected constants | ✅ Done |
-| 2 | Audit `terrain.*` for application vs infrastructure entries | ✅ Done (16 duplicates, 18 terrain-only app services, 5 true infrastructure) |
+| 2 | Audit `terrain.*` for application vs infrastructure entries | ✅ Done (16 duplicates, 18 terrain-only app services, 5 true infrastructure — application-entry scope only; the whole-catalog name overlap re-measured 2026-12-02 is 65 shared / 37 terrain-only / 37 registry-only) |
 | 3 | Define three-way boundary (this document) | ✅ Done |
 | 4 | Migrate 34 application entries from terrain to registry (16 deletes of duplicates already in registry + 18 inserts of terrain-only app services) | Pending |
 | 5 | Update `mesh-register.py` to write to `registry.*` | Pending |
