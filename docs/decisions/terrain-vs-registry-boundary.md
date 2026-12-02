@@ -176,7 +176,9 @@
 ### Current state
 
 - `terrain.runnable_services` (~27 entries) overlaps with `registry.services` (~37 entries)
-- `terrain.service_dependencies` has 14 edges that should reference registry entities
+- `terrain.service_dependencies` has 19 edges (re-measured 2026-12-02; the 14
+  recorded at authorship predates the semantics and vd-ci rows) that should
+  reference registry entities
 - `terrain.mcp_servers` has 12 entries that are application services, not infrastructure
 - `mesh-register.py` writes to `terrain.runnable_services` but should target `registry.services`
 

@@ -147,15 +147,15 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | 12 | Python Service |
 
 **Registered** (read from the live API on 2026-12-02): **17 MCP servers,
-102 runnable services, 21 dependency edges** (`meta.total` on
+102 runnable services, 19 dependency edges** (`meta.total` on
 `/api/v1/mcp-servers`, `/api/v1/runnable-services`,
-`/api/v1/service-dependencies`).
+`/api/v1/service-dependencies`). The edge count was 21 until the two retired
+vision edges were cleared the same day.
 
 **Dependency Graph (from `terrain.service_dependencies`, complete):**
 
 | id | Source | Target | Criticality | Notes |
 |----|--------|--------|-------------|-------|
-| 2 | vision-mcp-py (MCP) | vision-srv-py | critical | **stale** — MCP stdio proxy → FastAPI `:8003`, both endpoints retired |
 | 33 | nebula-mcp (MCP) | nebula-srv | medium | MCP → REST API |
 | 50 | terrain-mcp (MCP) | nebula-srv | medium | MCP → REST API |
 | 51 | conduit-mcp (MCP) | nebula-srv | medium | MCP → REST API |
@@ -166,7 +166,6 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | 58 | role-memory-srv | redis | medium | PG → Redis sync, cache |
 | 59 | wrp-bridge-daemon | nebula-srv | medium | bridge → REST API |
 | 60 | tackle-mcp (MCP) | redis | medium | MCP → cache |
-| 61 | vision-srv-py | nebula-srv | medium | **stale** — retired Python vision service |
 | 62 | timeclock-mcp (MCP) | nebula-srv | medium | MCP → REST API |
 | 63 | tackle-mcp (MCP) | tackle-srv | medium | MCP → REST API |
 | 64 | wind-srv | nebula-srv | medium | REST → REST API |
@@ -177,19 +176,24 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | 69 | vd-ci-sonarqube | vd-ci-sonar-db | required | PG15 backend, compose healthcheck-gated |
 | 70 | vd-ci-jenkins | vd-ci-sonarqube | optional | sonar-plugin publishes to the vd-sonar install |
 
-> **Retired vision edges (ids 2 and 61).** Both name services that no longer
-> exist on disk. They resolve to MCP id 6 (`vision-mcp-py`) and runnable id 20
-> (`vision-srv-py`, port `8003`, `ACTIVE_FLAG=true` — `curl :8003` returns
-> `000`). Successors are `conduit-srv` (:3104) and `losm-host` (:8006);
-> `losm-host` registers no `nebula-srv` dependency and imports no nebula
-> client, so edge 61 has no modern equivalent to carry forward — id 66 is the
-> `vision-srv` line's only real successor. Clearing them is a terrain write,
-> not a documentation edit: `DELETE /api/v1/service-dependencies/{id}` (the
-> controller exposes POST/PUT/DELETE and terrain ships no Spring Security), and
-> they are **not** recreated by `bin/mesh-register.py`, whose `DEPENDENCIES`
-> tuple has carried no vision edge since 2026-06-23. The orphaned registry
-> entries behind them (runnable 20, MCP 6) still need `ACTIVE_FLAG=false`
-> before a delete, per the `qa-retired-*` precedent.
+> **Retired vision edges — cleared 2026-12-02.** Edge 2
+> (`vision-mcp-py → vision-srv-py`, criticality `critical`) and edge 61
+> (`vision-srv-py → nebula-srv`) were deleted from
+> `terrain.service_dependencies` via `DELETE /api/v1/service-dependencies/{id}`,
+> after their endpoints were retired with `activeFlag=false`
+> (`PUT /api/v1/runnable-services/20`, `PUT /api/v1/mcp-servers/6`). Names and
+> ports were left on the retired records for traceability; both workspace paths
+> were already dead. The registry now returns **19 edges**.
+>
+> Nothing recreates them: terrain's `TopologyDataInitializer` seeds no
+> dependencies at all ("Skipped service dependency seeding (IDs are
+> environment-specific)"), and `bin/mesh-register.py`'s `DEPENDENCIES` tuple has
+> carried no vision edge since 2026-06-23. Successors are `conduit-srv` (:3104)
+> and `losm-host` (:8006); `losm-host` registers no `nebula-srv` edge and
+> imports no nebula client, so edge 61 had no modern equivalent — id 66 is the
+> `vision-srv` line's only real successor. Rollback is one
+> `POST /api/v1/service-dependencies` per row; the field values are preserved in
+> the agent record for this change.
 
 ### Databases & Caches
 
