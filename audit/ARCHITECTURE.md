@@ -159,10 +159,21 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | tackle-mcp (MCP) | redis | MCP → cache |
 | terrain-mcp (MCP) | terrain | MCP → Spring Boot |
 | broker-gateway | nebula-srv | gateway → REST API |
-| vision-srv | nebula-srv | vision → REST API |
-| vision-srv-py | nebula-srv | vision Python → REST API |
+| conduit-srv | nebula-srv | vision → REST API (terrain id 66; supersedes the `vision-srv` row) |
 | role-memory-srv | redis | sync server → cache |
 | wrp-bridge-daemon | nebula-srv | bridge → REST API |
+
+> **Retired vision edges.** Verified against the live registry
+> (`GET http://localhost:8084/api/v1/service-dependencies`) on 2026-12-02:
+> two stale rows still name services that no longer exist on disk —
+> id 2 `vision-mcp-py → vision-srv-py` (criticality `critical`), and
+> id 61 `vision-srv-py → nebula-srv`. Both resolve to MCP id 6
+> (`vision-mcp-py`) and runnable id 20 (`vision-srv-py`, port 8003,
+> `ACTIVE_FLAG=true` — nothing listening). Successors are `conduit-srv`
+> (:3104) and `losm-host` (:8006); `losm-host` registers no `nebula-srv`
+> dependency and imports no nebula client, so id 61 has no modern
+> equivalent to carry forward. Clearing those two rows is a terrain write,
+> not a documentation edit.
 
 ### Databases & Caches
 
