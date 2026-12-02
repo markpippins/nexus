@@ -123,6 +123,20 @@ Exit 0 with `COVERAGE COMPLETE` means every declared route/tool has a matching
 contract operation, or a recorded unmodeled-by-design exception. Exit 1 means
 MISSING, EXTRA, `STALE-ALLOW` (an exemption matching nothing), or NO-SOURCE.
 
+Both run in CI as `contract-reconcile-python.yml`: the reconciler (plus its own
+unit tests) on every change to `python/**` or `typespec/v1/**`, and a
+`tsp compile --no-emit` of the python contracts beside it. The compile half
+exists because the reconciler reads contracts as TEXT — a contract that does
+not parse is still "covered", which is how `peb-kernel/python/models.tsp`
+carried an invalid `Record<string, string>` unnoticed.
+
+Contracts a service does not generate an SDK from need their own entrypoint to
+be type-checked. `peb-kernel/python/mirror.tsp` is that entrypoint: it imports
+the mirror's `models.tsp` + `operations.tsp` only. Do NOT make
+`python/main.tsp` import them — `main.tsp` generates the shared SDK from
+`../spring/main.tsp`, and importing the mirror makes the emitter produce a
+second client (`org/nexus/pebkernel/`) and perturb the shared one.
+
 ## Naming
 
 Each contract uses namespace `org.nexus.<service>` (dashes removed), e.g.

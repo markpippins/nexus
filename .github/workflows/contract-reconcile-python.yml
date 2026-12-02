@@ -1,0 +1,108 @@
+name: Python contract coverage (TypeSpec <-> source)
+
+# Why this workflow exists
+#
+# typespec/v1/scripts/reconcile-python.py proves that every HTTP route and MCP
+# tool served under python/ has a matching TypeSpec operation. It has held that
+# proof for a while, but nothing in the build ever ran it: it was a manual
+# check, so "COVERAGE COMPLETE" attested only to what the last person
+# remembered to run, and the drift it did report (28 missing, 5 extra, one
+# NO-SOURCE) sat unresolved. A checker that cannot go red in CI is not a gate.
+#
+# The reconciler only became able to gate once its real gaps were closed and
+# the legitimate ones were recorded (UNMODELED_BY_DESIGN, with a per-route
+# reason): 24 conduit-kernel routes that are either legacy aliases shadowed by
+# the consolidated /api router or lilac routes behind lilac_enabled_from_env().
+# A stale exemption fails the run, so the allowlist cannot outlive its surface.
+#
+# The second job closes the other half of the same hole: several python
+# contracts are only ever read as TEXT by the reconciler, so a TypeSpec error
+# in them is invisible. `peb-kernel/python/models.tsp` carried an invalid
+# `Record<string, string>` for months for exactly that reason. Both contracts
+# are compiled here, so an unparseable contract fails the PR instead of quietly
+# weakening the proof.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'python/**'
+      - 'typespec/v1/**'
+      - '.github/workflows/contract-reconcile-python.yml'
+  pull_request:
+    paths:
+      - 'python/**'
+      - 'typespec/v1/**'
+      - '.github/workflows/contract-reconcile-python.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    name: "python contracts reconcile (routes/tools <-> TypeSpec)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Regex scan over source + contract text: no services, no DB, no installs
+      # beyond the test runner.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install test deps
+        run: python3 -m pip install --quiet pytest
+
+      # Guards the allowlist mechanism itself (stale-exemption detection,
+      # canonical path matching) — the part that makes the gate trustworthy.
+      - name: Reconciler unit tests
+        run: python3 -m pytest typespec/v1/scripts/test_reconcile_python.py -q
+
+      # Exit 1 on MISSING, EXTRA, STALE-ALLOW, or NO-SOURCE. No continue-on-error:
+      # a gate that cannot fail guards nothing.
+      - name: Coverage proof
+        run: python3 typespec/v1/scripts/reconcile-python.py
+
+  typespec-compile:
+    name: "python TypeSpec contracts compile"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The repo's own pinned-toolchain installer — the same one
+      # sdk-drift-guard uses, so there is exactly one install path to keep
+      # current. Not `npm ci`: the lockfile is deliberately gitignored under
+      # typespec/v1 (see sdk-drift-guard.yml), so there is nothing to ci from
+      # and actions/setup-node's `cache: npm` would hard-fail on the missing
+      # lock.
+      - name: Install pinned TypeSpec toolchain
+        run: make sdk-drift-install
+
+      # --no-emit: these are type-checks, not generation. substance/python is
+      # its own project (main.tsp imports models + operations); the peb-kernel
+      # mirror has a dedicated entrypoint because importing it from main.tsp
+      # would fork the shared SDK. SDK byte-identity is sdk-drift-guard's job.
+      - name: Compile substance + peb-kernel python contracts
+        working-directory: typespec/v1
+        run: |
+          npx tsp compile substance/python/main.tsp --no-emit
+          npx tsp compile peb-kernel/python/mirror.tsp --no-emit
+
+      # A contract that compiles but whose operations vanish from the proof is
+      # still unvalidated: fail if the mirror entrypoint stops carrying them.
+      - name: Mirror entrypoint still covers the contract
+        working-directory: typespec/v1
+        run: |
+          n=$(grep -c '@route(' peb-kernel/python/operations.tsp)
+          m=$(grep -c '^import "\./operations\.tsp";' peb-kernel/python/mirror.tsp)
+          echo "operations.tsp declares $n route(s); mirror.tsp imports it $m time(s)"
+          test "$n" -gt 0 || { echo "::error::peb-kernel python operations.tsp declares no routes"; exit 1; }
+          test "$m" -gt 0 || { echo "::error::peb-kernel python mirror.tsp no longer imports operations.tsp"; exit 1; }
