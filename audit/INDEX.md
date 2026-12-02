@@ -46,7 +46,7 @@
 | **REST APIs** | nebula-srv, vision-srv, role-memory-srv, tools-aggregator, file-system-server, image-server, broker-service-proxy, fs/media-metadata | 3101, 3104, 3200, 3334, 3500, 4040, 8004, 9081 | HTTP |
 | **Frontend UIs** | nebula-ui, plurality-ui, duality-ui, nexus-console, conduit-ui | 3000-3002, 4200-4201 | HTTP (Angular/React/Vite) |
 | **JVM Services** | peb-kernel, broker-gateway, terrain, service-registry | 8080-8081, 8084-8085 | HTTP (Spring Boot) |
-| **Python Services** | vision-srv-py, agent-chat, wrp-bridge-daemon, nbk, ir, cascade, meep, rover, steward, voyager | 8003, 3017 | HTTP / process / NATS |
+| **Python Services** | losm-host, agent-chat, wrp-bridge-daemon, nbk, ir, cascade, meep, rover, steward, voyager | 8006, 3017 | HTTP / process / NATS |
 
 ---
 
