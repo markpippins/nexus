@@ -22,18 +22,17 @@ name: Python contract coverage (TypeSpec <-> source)
 # are compiled here, so an unparseable contract fails the PR instead of quietly
 # weakening the proof.
 
+# Deliberately UNFILTERED. Both jobs are required status checks on main, and a
+# required check whose workflow is path-filtered blocks every PR that does not
+# touch those paths: the check is never reported, so the PR waits forever. This
+# repo already has one such trap ("projection drift", required on main but
+# absent from PRs that do not match its filter, which is why a fully green PR
+# reads BLOCKED). The reconciler is a regex scan and the compile is a 20s
+# install + 8s of tsp, so running them on every PR costs less than the trap.
 on:
   push:
     branches: [main]
-    paths:
-      - 'python/**'
-      - 'typespec/v1/**'
-      - '.github/workflows/contract-reconcile-python.yml'
   pull_request:
-    paths:
-      - 'python/**'
-      - 'typespec/v1/**'
-      - '.github/workflows/contract-reconcile-python.yml'
   workflow_dispatch:
 
 permissions:

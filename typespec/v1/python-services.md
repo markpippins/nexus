@@ -29,8 +29,11 @@ effort. Each entry maps the source tree to its contract under
 > and `python/rover/` now holds library modules only (`agenda_matcher.py`,
 > `embed_util.py`, `event_emitter.py`) — nothing in the tree defines the
 > `rover_*` tool names, so there is no MCP surface to contract. `rover` is no
-> longer in the reconciler manifest; the stale SSE callers in
-> `bin/batch_process.py` and `bin/nlp_process_job.py` are tracked separately.
+> longer in the reconciler manifest. The two SSE clients that still called the
+> `rover_*` tools (`bin/batch_process.py`, `bin/nlp_process_job.py`) were
+> removed in the same change: each existed only to drive that server, and the
+> latter pointed at `http://localhost:3102/sse` — nebula-mcp's port — so it
+> could not have reached a rover server even before the deletion.
 
 ## Shared model contracts (no HTTP surface)
 
