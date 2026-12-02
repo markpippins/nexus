@@ -40,10 +40,10 @@
 | Layer | Services | Ports | Transport |
 |-------|----------|-------|-----------|
 | **AI Agents** | Codebuff, Claude, OpenCode | — | MCP stdio |
-| **MCP Servers** | conduit-mcp, nebula-mcp, nebula-mcp-sse, terrain-mcp, knowledge-mcp, tackle-mcp, peb-mcp, vision-mcp, vision-mcp-py | 3100-3400 (+ stdio) | stdio / SSE (:3100, :3102) |
+| **MCP Servers** | conduit-mcp, nebula-mcp, nebula-mcp-sse, terrain-mcp, knowledge-mcp, tackle-mcp, peb-mcp, vision-mcp | 3100-3400 (+ stdio) | stdio / SSE (:3100, :3102) |
 
 > **Note:** `wrp-kernel` is an in-process Python library at `python/conduit/wrp_kernel/`, **not** an MCP server on port 3103. Canonical: `mcp_server_standalone_discrepancies` in `nexus/graph/nexus-knowledge-graph.json`.
-| **REST APIs** | nebula-srv, vision-srv, role-memory-srv, tools-aggregator, file-system-server, image-server, broker-service-proxy, fs/media-metadata | 3101, 3104, 3200, 3334, 3500, 4040, 8004, 9081 | HTTP |
+| **REST APIs** | nebula-srv, conduit-srv, role-memory-srv, tools-aggregator, file-system-server, image-server, broker-service-proxy, fs/media-metadata | 3101, 3104, 3200, 3334, 3500, 4040, 8004, 9081 | HTTP |
 | **Frontend UIs** | nebula-ui, plurality-ui, duality-ui, nexus-console, conduit-ui | 3000-3002, 4200-4201 | HTTP (Angular/React/Vite) |
 | **JVM Services** | peb-kernel, broker-gateway, terrain, service-registry | 8080-8081, 8084-8085 | HTTP (Spring Boot) |
 | **Python Services** | losm-host, agent-chat, wrp-bridge-daemon, nbk, ir, cascade, meep, rover, steward, voyager | 8006, 3017 | HTTP / process / NATS |
