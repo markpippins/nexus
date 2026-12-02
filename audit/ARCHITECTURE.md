@@ -152,6 +152,12 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 `/api/v1/service-dependencies`). The edge count was 21 until the two retired
 vision edges were cleared the same day.
 
+These are collection totals — every row, active or not. `GET
+/api/v1/platform/health` reports the **active subset** instead (14 MCP servers,
+95 runnable services at the same moment), which is the basis the older
+10 MCP / 19 runnable figures appear to have used. Quote the collection total or
+the health total, not a mix.
+
 **Dependency Graph (from `terrain.service_dependencies`, complete):**
 
 | id | Source | Target | Criticality | Notes |
