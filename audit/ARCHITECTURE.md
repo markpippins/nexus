@@ -84,8 +84,7 @@ Both run `docker system prune -f` before starting to prevent disk accumulation.
 |---------|------|------|------------|
 | nebula-srv | 3101 | `nebula-srv.service` | postgresql |
 | role-memory-srv | 3500 | `role-memory-srv.service` | postgresql, redis |
-| vision-srv | 3103 | `vision-srv.service` | postgresql |
-| vision-srv-3104 | 3104 | `vision-srv-3104.service` | postgresql |
+| conduit-srv | 3104 | `conduit-srv.service` | postgresql |
 | image-server | 9081 | `image-server.service` | — |
 
 **MCP Servers (Express/SSE, tsx runner):**
@@ -103,7 +102,8 @@ Both run `docker system prune -f` before starting to prevent disk accumulation.
 |---------|------|------|------------|
 | address-tts | 8600 | `address-tts.service` | postgresql, nats |
 | wrp-bridge-daemon | — | `wrp-bridge-daemon.service` | postgresql |
-| vision-srv-py | 8003 | `vision-srv-py.service` | postgresql |
+| conduit-kernel | 3103 | `conduit-kernel.service` | postgresql |
+| losm-host | 8006 | `losm-host.service` | postgresql |
 
 All units use `Restart=on-failure`, `ProtectSystem=strict`, `ProtectHome=read-only` with `ReadWritePaths` scoped to their project directory. Spring Boot units include `/home/codex/.m2` for Maven dependency caching. Service files live alongside their projects (e.g., `nexus/jvm/spring/terrain/terrain.service`) and are symlinked into `~/.config/systemd/user/`.
 
@@ -216,12 +216,16 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 - PG→Redis sync server for the Role Memory Procedure Registry
 - Syncs `tackle.memory` + `tackle.role_memory` from PostgreSQL to Redis on startup and `POST /refresh`
 
-**vision-srv** (`typescript/vision-srv`, ports 3103/3104, `vision-srv.service` + `vision-srv-3104.service`)
-- Express REST API for Vision LOSM — work requests, artifacts, branches
-- Two instances on separate ports for client routing flexibility
+**conduit-srv** (`typescript/conduit-srv`, port 3104, `conduit-srv.service`)
+- Express REST API over the `conduit`, `vision`, `peb` and `tackle` schemas — work requests, plans, artifacts, branches
+- Owns the former `vision-srv` surface; `:3103`/`:3104` no longer serve two vision instances
 
-**vision-srv-py** (`python/vision/vision-srv`, port 8003, `vision-srv-py.service`)
-- Python FastAPI/uvicorn LOSM backend — `vision_srv.main:app`
+**conduit-kernel** (`python/conduit`, port 3103, `conduit-kernel.service`)
+- WRP kernel FastAPI/uvicorn runtime — `app.main:app`, deployed from the `deploy/lilac-shadow` checkout
+
+**losm-host** (`python/vision/losm-host`, port 8006, `losm-host.service`)
+- Python FastAPI/uvicorn LOSM host — `losm.app.main:app`; work requests, artifacts, branches, receipts
+- Successor to the retired `vision-srv-py` (`:8003`) service
 
 **wrp-bridge-daemon** (`python/conduit/bridge/daemon.py`, `wrp-bridge-daemon.service`)
 - Polls `vision.receipts` every 30s, enriches with plan data, builds `KernelDelta`
@@ -251,8 +255,7 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | knowledge-mcp | stdio | — | ONLINE | Knowledge graph queries, semantic search |
 | peb-mcp | stdio | — | ONLINE | PEB kernel facade |
 | terrain-mcp | stdio | — | OFFLINE | Terrain topology read/write |
-| vision-mcp | stdio | — | ONLINE | Vision LOSM work requests |
-| vision-mcp-py | stdio | — | ONLINE | Vision LOSM (Python) |
+| vision-mcp | stdio | — | ONLINE | Vision LOSM work requests — proxies `losm-host` on :8006 |
 
 Systemd-managed MCPs (ports 3100, 3102, 3400, 3105) auto-start on boot and restart on failure. Stdio MCPs are client-launched — not daemon-manageable.
 
@@ -432,8 +435,8 @@ See detailed flow diagrams in:
 | 3100 | conduit-mcp | MCP (Express) | systemd |
 | 3101 | nebula-srv | REST API | systemd |
 | 3102 | nebula-mcp-sse | MCP (SSE) | systemd |
-| 3103 | vision-srv | REST API | systemd |
-| 3104 | vision-srv-3104 | REST API | systemd |
+| 3103 | conduit-kernel | Python FastAPI | systemd |
+| 3104 | conduit-srv | REST API | systemd |
 | 3105 | address-tts-mcp | MCP (Express) | systemd |
 | 3400 | tackle-mcp | MCP (Express) | systemd |
 | 3500 | role-memory-srv | PG→Redis sync | systemd |
@@ -443,7 +446,7 @@ See detailed flow diagrams in:
 | 5432 | PostgreSQL | Database | system (postgresql) |
 | 6379 | redis | Cache (Docker) | systemd (oneshot) |
 | 7223 | NATS | Message bus | system (nats) |
-| 8003 | vision-srv-py | Python FastAPI | systemd |
+| 8006 | losm-host | Python FastAPI | systemd |
 | 8080 | peb-kernel | Spring Boot | systemd |
 | 8081 | broker-gateway | Spring Boot | systemd |
 | 8084 | terrain | Spring Boot | systemd |
