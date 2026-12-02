@@ -82,32 +82,49 @@ MANIFEST = [
 # ---------------------------------------------------------------------------
 UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
     "conduit-kernel": {
-        # -- Legacy mirror surface (18) -------------------------------------
-        # conduit/app/main.py registers the legacy routers (/api/sessions,
-        # /api/breaker, /api/receipts) BEFORE the consolidated router at
-        # /api, so the consolidated path params shadow them: "sessions" and
-        # "receipts" can never bind as {session_id}/{plan_id}. Every one of
-        # these is a second spelling of an operation the contract already
-        # models on the consolidated surface, and that is the surface of
-        # record.
-        "GET /api/sessions": "legacy sessions alias, shadowed by GET /api; contract models the consolidated list",
-        "GET /api/sessions/{}": "legacy sessions alias, unreachable (shadowed by GET /api/{}); contract models the consolidated read",
-        "GET /api/sessions/running": "legacy sessions filter, shadowed by GET /api/{}; runtime state is served by /state/* in the contract",
-        "GET /api/sessions/stale": "legacy sessions filter, shadowed by GET /api/{}; runtime state is served by /state/* in the contract",
-        "POST /api/sessions/{}/heartbeat": "legacy sessions verb, unreachable (shadowed by POST /api/{}); no consolidated heartbeat op exists to model",
-        "POST /api/sessions/{}/kill": "legacy sessions verb, unreachable (shadowed by /api/{}); plan kill is modeled as POST /api/trip",
-        "PATCH /api/sessions/{}/cost": "legacy sessions verb, unreachable (shadowed by /api/{}); cost accounting is not part of the published contract",
-        "POST /api/breaker/trip": "legacy breaker alias; the contract models the consolidated POST /api/trip",
-        "POST /api/breaker/reset": "legacy breaker alias; the contract models the consolidated POST /api/reset",
-        "POST /api/breaker/pause": "legacy breaker alias; the contract models the consolidated POST /api/pause",
-        "POST /api/breaker/resume": "legacy breaker alias; the contract models the consolidated POST /api/resume",
-        "GET /api/breaker/failure-recovery": "legacy breaker flag read with no consolidated counterpart; breaker control is modeled at /api/trip|reset|pause|resume",
-        "POST /api/breaker/failure-recovery": "legacy breaker flag write with no consolidated counterpart; breaker control is modeled at /api/trip|reset|pause|resume",
-        "POST /api/receipts": "legacy receipts alias, shadowed by POST /api/{}; receipt state is modeled on the /replay/* surface",
-        "GET /api/receipts/{}": "legacy receipts alias, unreachable (shadowed by GET /api/{}); receipt state is modeled on the /replay/* surface",
-        "GET /api/receipts/{}/raw": "legacy receipts body read, unreachable (shadowed by /api/{}); receipt state is modeled on the /replay/* surface",
-        "GET /api/receipts/{}/latest-type": "legacy receipts projection, unreachable (shadowed by /api/{}); receipt state is modeled on the /replay/* surface",
-        "DELETE /api/receipts/{}": "legacy receipts delete, unreachable (shadowed by DELETE /api/{}); no consolidated receipt-delete op exists to model",
+        # -- Legacy rollback surface (18) -----------------------------------
+        # conduit/app/main.py mounts the legacy routers (/api/sessions,
+        # /api/breaker, /api/receipts) before the consolidated router, and its
+        # own comment gives the reason: "Legacy routers above stay mounted so
+        # rollback is checkout + restart." They are therefore LIVE second
+        # spellings of operations the contract models on the consolidated /api
+        # surface — deferrals, not dead code behind a shadow.
+        #
+        # Measured 2026-12-02 by replaying these exact decorators and prefixes
+        # in include order. Only bare one-segment paths lose: GET /api/sessions
+        # is answered by the consolidated GET /api/{plan_id}, while the legacy
+        # list still answers at /api/sessions/. Every deeper legacy path wins,
+        # because the consolidated params sit one segment up:
+        #   GET /api/sessions/{id}                     -> legacy wins
+        #   GET /api/sessions/running|stale            -> legacy wins
+        #   POST /api/sessions/{id}/heartbeat|kill     -> legacy wins
+        #   PATCH /api/sessions/{id}/cost              -> legacy wins
+        #   GET /api/receipts/{id}[/raw|/latest-type]  -> legacy wins
+        #   DELETE /api/receipts/{id}                  -> legacy wins
+        #   POST /api/receipts                         -> 405; legacy is at .../
+        #   POST /api/breaker/trip|reset|pause|resume  -> legacy wins
+        #   GET|POST /api/breaker/failure-recovery     -> legacy wins
+        # Each entry is a deferral with a retirement condition. Delete it when
+        # its legacy router goes; the stale check fails the run if an entry
+        # outlives its route.
+        "GET /api/sessions": "legacy list; bare path answered by consolidated GET /api/{plan_id}, but the legacy handler still serves /api/sessions/ — deferred until the legacy sessions router is retired",
+        "GET /api/sessions/{}": "live legacy read; wins over consolidated GET /api/{plan_id} (2 segments vs 1) — deferred until the legacy sessions router is retired",
+        "GET /api/sessions/running": "live legacy filter; wins over consolidated GET /api/running (one segment deeper) — deferred until the legacy sessions router is retired",
+        "GET /api/sessions/stale": "live legacy filter; wins over consolidated GET /api/stale (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/sessions/{}/heartbeat": "live legacy verb; wins over consolidated POST /api/{session_id}/heartbeat (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/sessions/{}/kill": "live legacy verb; wins over consolidated POST /api/{session_id}/kill (one segment deeper) — deferred until the legacy sessions router is retired",
+        "PATCH /api/sessions/{}/cost": "live legacy verb; wins over consolidated PATCH /api/{session_id}/cost (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/breaker/trip": "live legacy alias of consolidated POST /api/trip; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/reset": "live legacy alias of consolidated POST /api/reset; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/pause": "live legacy alias of consolidated POST /api/pause; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/resume": "live legacy alias of consolidated POST /api/resume; separate path, both served — deferred until the legacy breaker router is retired",
+        "GET /api/breaker/failure-recovery": "live legacy flag read; the consolidated GET /api/failure-recovery exists and is modeled, and both paths serve — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/failure-recovery": "live legacy flag write; the consolidated POST /api/failure-recovery exists and is modeled, and both paths serve — deferred until the legacy breaker router is retired",
+        "POST /api/receipts": "legacy insert answers only at /api/receipts/ (the bare path returns 405); consolidated POST /api is the modeled insert — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}": "live legacy read; wins over consolidated GET /api/{plan_id} (one segment deeper) — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}/raw": "live legacy body read; wins over consolidated GET /api/{plan_id}/raw (one segment deeper) — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}/latest-type": "live legacy projection; wins over consolidated GET /api/{plan_id}/latest-type (one segment deeper) — deferred until the legacy receipts router is retired",
+        "DELETE /api/receipts/{}": "live legacy delete; wins over consolidated DELETE /api/{plan_id} (one segment deeper) — deferred until the legacy receipts router is retired",
         # -- Lilac surface (6) ----------------------------------------------
         # conduit/app/main.py mounts lilac_router only under
         # if lilac_enabled_from_env(). It is inert on the live kernel (a

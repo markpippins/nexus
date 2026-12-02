@@ -11,9 +11,10 @@ name: Python contract coverage (TypeSpec <-> source)
 #
 # The reconciler only became able to gate once its real gaps were closed and
 # the legitimate ones were recorded (UNMODELED_BY_DESIGN, with a per-route
-# reason): 24 conduit-kernel routes that are either legacy aliases shadowed by
-# the consolidated /api router or lilac routes behind lilac_enabled_from_env().
-# A stale exemption fails the run, so the allowlist cannot outlive its surface.
+# reason): 24 conduit-kernel routes — 18 on legacy routers still mounted for
+# rollback (live duplicate surface, not dead paths) and 6 lilac routes inert
+# behind lilac_enabled_from_env(). A stale exemption fails the run, so the
+# allowlist cannot outlive its surface.
 #
 # The second job closes the other half of the same hole: several python
 # contracts are only ever read as TEXT by the reconciler, so a TypeSpec error
@@ -114,3 +115,25 @@ jobs:
           echo "operations.tsp declares $n route(s); mirror.tsp imports it $m time(s)"
           test "$n" -gt 0 || { echo "::error::peb-kernel python operations.tsp declares no routes"; exit 1; }
           test "$m" -gt 0 || { echo "::error::peb-kernel python mirror.tsp no longer imports operations.tsp"; exit 1; }
+
+      # mirror.tsp hand-lists the files it type-checks, but the reconciler reads
+      # every *.tsp in the directory. A file the mirror does not import is
+      # therefore counted as contract coverage while never being compiled —
+      # the exact hole the mirror exists to close, reopened by the next file
+      # someone adds. Require every contract file here to be reachable from the
+      # entrypoint.
+      - name: Every contract file is reachable from the mirror
+        working-directory: typespec/v1/peb-kernel/python
+        run: |
+          missing=0
+          for f in *.tsp; do
+            case "$f" in
+              mirror.tsp) continue ;;
+              main.tsp)   continue ;;  # SDK emitter entrypoint, not the mirror
+            esac
+            if ! grep -qF "import \"./$f\";" mirror.tsp; then
+              echo "::error file=typespec/v1/peb-kernel/python/mirror.tsp::$f is not imported by mirror.tsp, so it is never type-checked"
+              missing=1
+            fi
+          done
+          test "$missing" -eq 0
