@@ -27,7 +27,7 @@ SELECT 'terrain-mcp', 'Terrain stdio MCP server - infrastructure topology discov
 WHERE NOT EXISTS (SELECT 1 FROM nebula.systems WHERE name = 'terrain-mcp');
 
 INSERT INTO nebula.systems (name, description)
-SELECT 'vision-mcp', 'Vision LOSM MCP server - proxy to vision-srv (TypeScript)'
+SELECT 'vision-mcp', 'Vision LOSM MCP server - proxy to losm-host :8006 (TypeScript)'
 WHERE NOT EXISTS (SELECT 1 FROM nebula.systems WHERE name = 'vision-mcp');
 
 INSERT INTO nebula.systems (name, description)

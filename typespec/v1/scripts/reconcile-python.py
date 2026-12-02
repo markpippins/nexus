@@ -54,7 +54,6 @@ MANIFEST = [
     {"name": "fs-crawler", "type": "rest", "src_root": "python/fs/fs-crawler", "framework": "fastapi"},
     {"name": "fs-crawler-adapter", "type": "rest", "src_root": "python/fs/fs-crawler-adapter", "framework": "fastapi"},
     {"name": "losm-host", "type": "rest", "src_root": "python/vision/losm-host", "framework": "fastapi"},
-    {"name": "vision-srv", "type": "rest", "src_root": "python/vision-srv", "framework": "fastapi"},
     {"name": "timeclock", "type": "rest", "src_root": "python/timeclock", "framework": "fastapi"},
     {"name": "substance", "type": "rest", "src_root": "python/substance", "framework": "fastapi"},
     {"name": "peb-kernel", "type": "rest", "src_root": "python/peb-kernel", "framework": "fastapi"},

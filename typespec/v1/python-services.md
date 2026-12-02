@@ -11,8 +11,7 @@ effort. Each entry maps the source tree to its contract under
 | `conduit-kernel` | `python/conduit/app` | fastapi | WRP kernel REST API (sessions/breaker/receipts/admin/delta/replay/state), port 3103 |
 | `fs-crawler` | `python/fs/fs-crawler` | fastapi | File-system crawler API (libraries, scan, files, rules, duplicates) |
 | `fs-crawler-adapter` | `python/fs/fs-crawler-adapter` | fastapi | Broker execute adapter (`POST /api/broker/execute`) |
-| `losm-host` | `python/vision/losm-host` | fastapi | LOSM host API (work-requests, branches, artifacts, receipts, kernel), port 8006 |
-| `vision-srv` | `python/vision-srv` | fastapi | Vision REST API (work-requests, branches, artifacts, DAG), port 8003 |
+| `losm-host` | `python/vision/losm-host` | fastapi | LOSM host API (work-requests, branches, artifacts, receipts, kernel; absorbed the retired `vision-srv` `/api` surface), port 8006 |
 | `timeclock` | `python/timeclock` | fastapi | Timeclock API (clock-in/out, heartbeat, active, log, stats), port 3600 |
 | `substance` | `python/substance` | fastapi | Segment Sets + domain links API, port 3115 |
 | `peb-kernel` | `python/peb-kernel` | fastapi | PEB admission API (`POST /api/v1/peb/transaction`), port 8080 |
@@ -58,8 +57,13 @@ effort. Each entry maps the source tree to its contract under
 
 ## Contract status
 
-- Full contracts (models + operations): the 10 REST services + 2 MCP servers
+- Full contracts (models + operations): the 9 REST services + 2 MCP servers
   above.
+- **Retired:** `vision-srv` (`python/vision-srv`, port 8003) was folded into
+  `losm-host` (`python/vision/losm-host`, port 8006, reconciles 30/30). Its
+  source tree no longer exists, so it is out of the reconciler manifest;
+  `typespec/v1/vision-srv/` is kept as the historical contract for that wire
+  surface, and the live contract is `typespec/v1/losm-host/`.
 - Model-only contract: `nats-envelope`.
 - Libraries/batch jobs: accounted for in this inventory; no HTTP/MCP surface to
   contract. Their data models are captured opportunistically in the shared
