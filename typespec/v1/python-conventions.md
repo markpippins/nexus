@@ -23,8 +23,7 @@ typespec/v1/<service>/python/
 
 `<service>` is a directory-derived name under `python/`, e.g. `conduit-kernel`
 (`python/conduit/app`), `fs-crawler` (`python/fs/fs-crawler`), `losm-host`
-(`python/vision/losm-host`), `tackle-mcp` (`python/tackle`), `rover`
-(`python/rover`). Nested source trees collapse to a single hyphenated service
+(`python/vision/losm-host`), `tackle-mcp` (`python/tackle`). Nested source trees collapse to a single hyphenated service
 name; see `python-services.md` for the authoritative mapping.
 
 ## REST services

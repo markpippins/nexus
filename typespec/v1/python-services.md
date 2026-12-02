@@ -29,11 +29,19 @@ effort. Each entry maps the source tree to its contract under
 > and `python/rover/` now holds library modules only (`agenda_matcher.py`,
 > `embed_util.py`, `event_emitter.py`) — nothing in the tree defines the
 > `rover_*` tool names, so there is no MCP surface to contract. `rover` is no
-> longer in the reconciler manifest. The two SSE clients that still called the
-> `rover_*` tools (`bin/batch_process.py`, `bin/nlp_process_job.py`) were
-> removed in the same change: each existed only to drive that server, and the
-> latter pointed at `http://localhost:3102/sse` — nebula-mcp's port — so it
-> could not have reached a rover server even before the deletion.
+> longer in the reconciler manifest, and its orphaned contract directory
+> (`typespec/v1/rover/`) was deleted with the client cleanup below.
+>
+> All 13 SSE clients that called the `rover_*` tools are gone:
+> `bin/batch_process.py`, `bin/nlp_process_job.py`, the six
+> `bin/batch_process_*.py` variants (`ccnf`, `irl_ir`, `losm`, `nlp_output`,
+> `semantic_ir`, `system_evolution`), and the five readers `bin/scan_losm.py`,
+> `bin/scan_chunks.py`, `bin/scan_all_chunks.py`, `bin/peek_chunks.py`,
+> `bin/peek_all_chunks.py`. Each existed only to drive that server, and every
+> one dialed `http://localhost:3102/sse` — nebula-mcp's port — so none could
+> have reached a rover server even before the deletion. Nothing referenced
+> them: no Makefile target, workflow, systemd unit, documented command, or
+> dynamic dispatch.
 
 ## Shared model contracts (no HTTP surface)
 
