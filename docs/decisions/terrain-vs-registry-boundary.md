@@ -175,11 +175,14 @@
 
 ### Current state
 
-- `terrain.runnable_services` (~27 entries) overlaps with `registry.services` (~37 entries)
+- `terrain.runnable_services` (102 entries, re-measured 2026-12-02) overlaps with
+  `registry.services` (102 entries at the same moment) — the two catalogs have
+  converged entirely, which makes step 4 below more pressing, not less
 - `terrain.service_dependencies` has 19 edges (re-measured 2026-12-02; the 14
   recorded at authorship predates the semantics and vd-ci rows) that should
   reference registry entities
-- `terrain.mcp_servers` has 12 entries that are application services, not infrastructure
+- `terrain.mcp_servers` has 17 entries (re-measured 2026-12-02) that are
+  application services, not infrastructure
 - `mesh-register.py` writes to `terrain.runnable_services` but should target `registry.services`
 
 ### Resolution plan
