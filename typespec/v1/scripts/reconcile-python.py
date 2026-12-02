@@ -87,7 +87,7 @@ MANIFEST = [
 # ---------------------------------------------------------------------------
 UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
     "conduit-kernel": {
-        # -- Legacy rollback surface (18) -----------------------------------
+        # -- Legacy rollback surface (17) -----------------------------------
         # conduit/app/main.py mounts the legacy routers (/api/sessions,
         # /api/breaker, /api/receipts) before the consolidated router, and its
         # own comment gives the reason: "Legacy routers above stay mounted so
@@ -96,10 +96,10 @@ UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
         # surface — deferrals, not dead code behind a shadow.
         #
         # Measured 2026-12-02 by replaying these exact decorators and prefixes
-        # in include order. Only bare one-segment paths lose: GET /api/sessions
-        # is answered by the consolidated GET /api/{plan_id}, while the legacy
-        # list still answers at /api/sessions/. Every deeper legacy path wins,
-        # because the consolidated params sit one segment up:
+        # in include order. Every remaining entry is a deeper legacy path that
+        # wins because the consolidated params sit one segment up (the bare
+        # GET /api/sessions was the one exception; it is now served by a
+        # consolidated static route and modeled by the contract, issue #1112):
         #   GET /api/sessions/{id}                     -> legacy wins
         #   GET /api/sessions/running|stale            -> legacy wins
         #   POST /api/sessions/{id}/heartbeat|kill     -> legacy wins
@@ -112,7 +112,6 @@ UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
         # Each entry is a deferral with a retirement condition. Delete it when
         # its legacy router goes; the stale check fails the run if an entry
         # outlives its route.
-        "GET /api/sessions": "legacy list; bare path answered by consolidated GET /api/{plan_id}, but the legacy handler still serves /api/sessions/ — deferred until the legacy sessions router is retired",
         "GET /api/sessions/{}": "live legacy read; wins over consolidated GET /api/{plan_id} (2 segments vs 1) — deferred until the legacy sessions router is retired",
         "GET /api/sessions/running": "live legacy filter; wins over consolidated GET /api/running (one segment deeper) — deferred until the legacy sessions router is retired",
         "GET /api/sessions/stale": "live legacy filter; wins over consolidated GET /api/stale (one segment deeper) — deferred until the legacy sessions router is retired",
@@ -163,7 +162,7 @@ UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
 # be allowlisted without registering here as well.
 # ---------------------------------------------------------------------------
 ALLOWLIST_CAP: dict[str, int] = {
-    "conduit-kernel": 24,  # 18 legacy rollback + 6 lilac
+    "conduit-kernel": 23,  # 17 legacy rollback + 6 lilac
 }
 
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options"}
