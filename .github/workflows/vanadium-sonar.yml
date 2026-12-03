@@ -99,6 +99,29 @@ jobs:
             exit 1
           fi
 
+      - name: Generate Tackle scheduler coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The scheduler runner is 147 new-code lines and its hermetic suite was
+        # never fed to Sonar, so new_coverage measured 0 for it. Same
+        # fail-closed contract as the Python step above: no report, red step.
+        run: |
+          mkdir -p coverage
+          # The scheduler runner is a DB module and imports psycopg2 at import
+          # time; the vanadium runner's system python does not ship it (the
+          # first scan failed exactly there, before collecting a test). The
+          # tests themselves are hermetic — no connection is opened.
+          python3 -c "import psycopg2" 2>/dev/null || python3 -m pip install --break-system-packages "psycopg2-binary>=2.9,<3.0"
+          PYTHONPATH=python python3 -m pytest \
+            python/tackle/tests/test_scheduler_runner.py \
+            python/tackle/tests/test_scheduler_probe.py \
+            --cov=tackle.agent_scheduler_runner \
+            --cov-report=xml:coverage/python-tackle.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-tackle.xml ]; then
+            echo "::error::coverage/python-tackle.xml missing or empty — Sonar would record no Tackle coverage"
+            exit 1
+          fi
+
       - name: Setup Node (vanadium runner)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # vanadium ships nvm v25.8.1 in ~/.nvm but the runner's non-interactive PATH
@@ -107,7 +130,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: typescript/conduit-mcp/package-lock.json
+          cache-dependency-path: |
+            typescript/conduit-mcp/package-lock.json
+            typescript/harness-srv/package-lock.json
+            typescript/nebula-srv/package-lock.json
 
       - name: Generate TypeScript coverage (vitest → lcov)
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -148,12 +174,98 @@ jobs:
           # sonar.projectBaseDir (the workspace root). Unprefixed, every path
           # is unresolvable and the report covers nothing even when present.
           sed 's|^SF:src/|SF:typescript/conduit-mcp/src/|' \
-            coverage/ts-raw/lcov.info > coverage/ts.lcov
+            coverage/ts-raw/lcov.info > coverage/conduit.lcov
           rm -rf coverage/ts-raw
-          if ! grep -q '^SF:' coverage/ts.lcov; then
-            echo "::error::coverage/ts.lcov contains no SF: entries — no source path would resolve"
+          if ! grep -q '^SF:' coverage/conduit.lcov; then
+            echo "::error::coverage/conduit.lcov contains no SF: entries — no source path would resolve"
             exit 1
           fi
+          echo "coverage/conduit.lcov: $(grep -c '^SF:' coverage/conduit.lcov) files"
+
+      - name: Generate harness-srv coverage (c8 over the tsx test scripts)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # harness-srv's supervisor, codex and agy tests are dependency-free tsx
+        # scripts (tests/*.test.ts), not vitest suites: `npm test` runs them
+        # with tsx directly. c8 measures them through NODE_V8_COVERAGE, so the
+        # existing tests count on Sonar without a second copy in vitest. A
+        # script that exits non-zero fails the step (and the report) rather
+        # than reporting partial coverage as the whole story.
+        run: |
+          mkdir -p coverage
+          cd typescript/harness-srv
+          # Unconditional npm ci: the self-hosted runner reuses its workspace, so
+          # a node_modules left by an older branch would not contain the c8 this
+          # step just gained as a devDependency (npx would then fetch it
+          # ad hoc or fail offline).
+          npm ci --no-audit --no-fund
+          npx c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
+            --include=src/child-process.ts \
+            --include=src/codex-cli.ts \
+            --include=src/agy-cli.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts'
+          cd ../..
+          if [ ! -s coverage/harness-raw/lcov.info ]; then
+            echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/harness-srv/src/|' \
+            coverage/harness-raw/lcov.info > coverage/harness.lcov
+          rm -rf coverage/harness-raw
+          if ! grep -q '^SF:' coverage/harness.lcov; then
+            echo "::error::coverage/harness.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/harness.lcov: $(grep -c '^SF:' coverage/harness.lcov) files"
+
+      - name: Generate nebula-srv coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The write-time attestation idempotency module is a pure, import-safe
+        # contract with no DB imports; its suite is the only nebula src test
+        # this step needs, so it stays fast and hermetic. @vitest/coverage-v8 is
+        # a committed devDependency (it used to be an ad-hoc install here, and
+        # a failed install silently produced no report).
+        run: |
+          mkdir -p coverage
+          cd typescript/nebula-srv
+          # Unconditional for the same reason as harness-srv: a stale
+          # node_modules from another branch would not carry the committed
+          # @vitest/coverage-v8.
+          npm ci --no-audit --no-fund
+          npx vitest run src/attestation-idempotency.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/nebula-raw \
+            --coverage.include=src/attestation-idempotency.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/nebula-raw/lcov.info ]; then
+            echo "::error::coverage/nebula-raw/lcov.info missing or empty — Sonar would record no nebula coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/nebula-srv/src/|' \
+            coverage/nebula-raw/lcov.info > coverage/nebula.lcov
+          rm -rf coverage/nebula-raw
+          if ! grep -q '^SF:' coverage/nebula.lcov; then
+            echo "::error::coverage/nebula.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/nebula.lcov: $(grep -c '^SF:' coverage/nebula.lcov) files"
+
+      - name: Assemble TypeScript lcov report
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # One report path for sonar.javascript.lcov.reportPaths; each service's
+        # SF paths were already translated to workspace-relative above. Every
+        # input is required — a missing service would silently lower
+        # new_coverage for that service, which is the failure this wiring
+        # exists to end.
+        run: |
+          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov; do
+            if [ ! -s "$part" ]; then
+              echo "::error::$part missing or empty — refusing to scan with partial TypeScript coverage"
+              exit 1
+            fi
+          done
+          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov \
+            > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 
       - name: Install sonar-scanner
