@@ -219,11 +219,14 @@ jobs:
 
       - name: Generate nebula-srv coverage (vitest → lcov)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The write-time attestation idempotency module is a pure, import-safe
-        # contract with no DB imports; its suite is the only nebula src test
-        # this step needs, so it stays fast and hermetic. @vitest/coverage-v8 is
-        # a committed devDependency (it used to be an ad-hoc install here, and
-        # a failed install silently produced no report).
+        # Four pure, import-safe modules with no live DB dependency: the
+        # write-time attestation idempotency contract, the P4a requirement
+        # delete guard, the metadata namespace ruling and the rate limiters.
+        # Their suites stay fast and hermetic; --coverage.include pins the
+        # report to those files so importing limiter.ts does not pull the
+        # 10k-line routes.ts surface into the payload. @vitest/coverage-v8 is a
+        # committed devDependency (it used to be an ad-hoc install here, and a
+        # failed install silently produced no report).
         run: |
           mkdir -p coverage
           cd typescript/nebula-srv
@@ -232,9 +235,15 @@ jobs:
           # @vitest/coverage-v8.
           npm ci --no-audit --no-fund
           npx vitest run src/attestation-idempotency.test.ts \
+            src/requirement-delete.test.ts \
+            src/metadata-namespace.test.ts \
+            src/limiter-modules.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
+            --coverage.include=src/requirement-delete.ts \
+            --coverage.include=src/metadata-namespace.ts \
+            --coverage.include=src/limiter.ts \
             --coverage.reporter=lcovonly
           cd ../..
           if [ ! -s coverage/nebula-raw/lcov.info ]; then
