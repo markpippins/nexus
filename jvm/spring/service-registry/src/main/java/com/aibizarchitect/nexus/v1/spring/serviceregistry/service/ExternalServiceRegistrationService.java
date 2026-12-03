@@ -565,6 +565,7 @@ public class ExternalServiceRegistrationService {
             com.aibizarchitect.nexus.v1.spring.serviceregistry.entity.Service service = serviceOpt.get();
             log.debug("Service found with ID: {} for deregistration", service.getId());
             service.setStatus("ARCHIVED");
+            service.setActiveFlag(false);
             serviceRepository.save(service);
 
             log.info("Successfully deregistered service: {} with ID: {}", serviceName, service.getId());
