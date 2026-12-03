@@ -202,7 +202,8 @@ jobs:
             --include=src/child-process.ts \
             --include=src/codex-cli.ts \
             --include=src/agy-cli.ts \
-            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts'
+            --include=src/terminal.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts'
           cd ../..
           if [ ! -s coverage/harness-raw/lcov.info ]; then
             echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
