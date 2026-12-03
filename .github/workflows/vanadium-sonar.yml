@@ -114,7 +114,6 @@ jobs:
           PYTHONPATH=python python3 -m pytest \
             python/tackle/tests/test_scheduler_runner.py \
             python/tackle/tests/test_scheduler_probe.py \
-
             --cov=tackle.agent_scheduler_runner \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
