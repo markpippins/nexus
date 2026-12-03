@@ -24,3 +24,16 @@ psycopg2-binary>=2.9,<3.0
 # (inventory.yml + fleet-state.yml sidecar); the mesh suite imports the
 # module, so the dependency is load-bearing for CI, not optional.
 PyYAML>=6.0,<7.0
+
+# SQLAlchemy — the losm-store hermetic suite imports losm_store.repository
+# and canonical_bridge (models are declarative). The module-level engine is
+# pointed at in-memory SQLite by the test, so no PostgreSQL driver is needed.
+sqlalchemy>=2.0,<3.0
+
+# fs-crawler import deps — app/database.py imports motor, redis and structlog
+# at module scope; the safe_redis_op suite cannot even collect without them.
+# Pinned to the service's requirements.txt versions so CI matches runtime.
+motor==3.7.1
+pymongo==4.18.3
+redis==5.0.1
+structlog==23.2.0
