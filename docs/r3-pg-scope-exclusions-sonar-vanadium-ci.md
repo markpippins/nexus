@@ -48,7 +48,7 @@ Consequences:
 
 **R3-EX2 — the repo pin.** `docker/vanadium-ci/docker-compose.yml:6` (`image: postgres:15-alpine`). The workflow-lint family (`bin/wf_lint.py`, PR #490) deliberately scans `.github/workflows` only — compose files are documented out of its scope. This doc **is** the register entry that pins stand on: the R3-EX1 exception legitimizes this pin until the §5 exit path executes. Any compose change that alters the pin without updating this doc is a violation of the registry.
 
-**R3-EX3 — dormant twin (flagged, not ruled).** `docker/sonar/docker-compose.yml` on titanium (staged "rehome from vanadium, 2026-08-26", not currently running — verified via `docker ps`): `postgres:16-alpine` + `sonarqube:9.9-community`. Two problems at activation time:
+**R3-EX3 — dormant twin (flagged, not ruled).** `docker/sonar/docker-compose.yml` on titanium (staged "rehome from vanadium, 2026-08-26", not currently running — verified via `docker ps`): `postgres:16-alpine` + `sonarqube:9.9.8-community@sha256:f709975a…` (the mutable `9.9-community` was tag+digest pinned on 2026-12-03 to lock the dormant file against drift; the digest is the same 9.9.8 index the live vanadium stack runs, so the pin changed nothing about what the file resolves to). The pin is a drift lock, **not** an activation endorsement — it does not fix either problem below. Two problems at activation time:
 
 1. **16-alpine would be a NEW out-of-standard pin** (below fleet standard 17) with no exception behind it.
 2. **16 is also outside SonarQube 9.9's supported matrix (11–15)** — the staged config is internally inconsistent today.
@@ -62,9 +62,9 @@ Standing directive: if the rehome ever runs, it must land on the §5 target arch
 **Checkpoint (calendar, not aspiration): 2027-05-01.** Six months before EOL, whichever of these is true defines the state:
 
 - **Preferred — upgrade path executed or scheduled:**
-  1. Upgrade SonarQube 9.9 LTS → a release supporting PG 16/17 (2025.1+ line per current guidance; at execution time, take SonarQube's then-current LTS and its supported-PG matrix as authoritative — do not act on this doc's 2026 snapshot).
+  1. Upgrade SonarQube 9.9 LTS → a release supporting PG 16/17 (the `2025.1` *line* per current guidance; at execution time, take SonarQube's then-current LTS and its supported-PG matrix as authoritative — do not act on this doc's 2026 snapshot). Docker Hub community tags are **calendar-style, `<YY.M.P.BBBBB>-community`** — there is no `2025.1-community` / `2025.2-community` tag to pull. As of 2026-12-03 the line runs `25.1.0.102122-community` … `26.11.0.134175-community` (latest published 2026-12-02), and the floating `community` tag tracks the newest of them. Pick the then-current LTA by its calendar tag, not by the year-labelled name in the vendor's prose.
   2. Migrate the DB to PG 17 via **fresh volume + restore from the existing backup tier** (`sonar-db__*.dump` from `vanadium-ci-backup.sh`), not in-place major upgrade — small database, clean lineage, and the restore doubles as a live test of the backup tier's integrity.
-  3. Bump the compose pin to `postgres:17` (or the sonar-recommended variant), update this doc, close R3-EX1/EX2.
+  3. Bump the compose pin to `postgres:17` (or the sonar-recommended variant), re-pin the `sonarqube` image to the chosen target's tag + index digest (the 2026-12-03 pin holds the server on 9.9.8 by design — it will not move on its own), update this doc, close R3-EX1/EX2.
   4. Sequence note: the same window is the natural place to settle R3-EX3 (dormant twin) — one sonar migration effort, both stacks resolved.
 - **Fallback — documented retention:** if SonarQube's upgrade economics have changed by 2027-05, the operator/DBA re-rules explicitly: retention-past-EOL (accepting unpatched-PG risk on an isolated, backing-up-covered, zero-nexus-coupling store) or an earlier decommission of the self-hosted sonar tier. Silence is not a disposition — the checkpoint **must** produce one of the two.
 
