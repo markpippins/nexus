@@ -16,7 +16,7 @@ The audit named the exception twice (once by observed runtime version, once by r
 | Container | `vd-ci-sonar-db` (compose project `vanadium-ci`, service `sonar-db`) |
 | Repo pin | `postgres:15-alpine` — `docker/vanadium-ci/docker-compose.yml:6` |
 | Live server version | **15.19** (Debian-less alpine build; probed in-container) |
-| Application it serves | `vd-ci-sonarqube` — `sonarqube:lts-community` = **SonarQube 9.9.8.100196** |
+| Application it serves | `vd-ci-sonarqube` — `sonarqube:9.9.8-community@sha256:f709975a…` = **SonarQube 9.9.8.100196** (tag+digest pinned 2026-12-03; was the mutable `lts-community`) |
 | Data | named volume `vanadium-ci_sonar-db-data` |
 | Schema owner | SonarQube (application-managed migrations) — **no nexus schema, no nexus code touches this database** |
 
