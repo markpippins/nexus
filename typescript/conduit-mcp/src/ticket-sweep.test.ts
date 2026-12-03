@@ -169,6 +169,22 @@ describe("TicketExpirySweeper", () => {
 
     sweeper.stop();
   });
+
+  it("refuses an interval that is not a positive integer", () => {
+    const detectors = {
+      detectStaleTickets: vi.fn().mockResolvedValue(0),
+      detectExpiredTickets: vi.fn().mockResolvedValue(0),
+    };
+    expect(() => new TicketExpirySweeper(detectors, {}, 0)).toThrow(
+      /positive integer/,
+    );
+    expect(() => new TicketExpirySweeper(detectors, {}, -1)).toThrow(
+      /positive integer/,
+    );
+    expect(() => new TicketExpirySweeper(detectors, {}, 1.5)).toThrow(
+      /positive integer/,
+    );
+  });
 });
 
 describe("W-B3 sweep-log derivation (plan 8261675)", () => {
@@ -241,6 +257,22 @@ describe("W-B3 sweep-log derivation (plan 8261675)", () => {
     expect(() => buildSweepLogRow(base({ status: "expired" }), SWEPT, 1)).toThrow(
       /Unwaived event-absent expiry/,
     );
+  });
+
+  it("rejects a non-positional generation in the log row", () => {
+    expect(() => buildSweepLogRow(base({ generation: 0 }), SWEPT, 1)).toThrow(
+      /positive integer generation/,
+    );
+  });
+
+  it("rejects an unparseable timestamp rather than serializing Invalid Date", () => {
+    expect(() =>
+      buildSweepLogRow(
+        base({ status: "expired", has_expiry_event: true, expires_at: "not-a-date" }),
+        SWEPT,
+        1,
+      ),
+    ).toThrow(/unparseable timestamp/);
   });
 
   it("treats NULL expiry as never due and distinguishes it from not-yet-due", () => {
