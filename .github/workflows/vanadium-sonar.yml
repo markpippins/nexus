@@ -194,7 +194,11 @@ jobs:
         run: |
           mkdir -p coverage
           cd typescript/harness-srv
-          if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
+          # Unconditional npm ci: the self-hosted runner reuses its workspace, so
+          # a node_modules left by an older branch would not contain the c8 this
+          # step just gained as a devDependency (npx would then fetch it
+          # ad hoc or fail offline).
+          npm ci --no-audit --no-fund
           npx c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
             --include=src/child-process.ts \
             --include=src/codex-cli.ts \
@@ -224,7 +228,10 @@ jobs:
         run: |
           mkdir -p coverage
           cd typescript/nebula-srv
-          if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
+          # Unconditional for the same reason as harness-srv: a stale
+          # node_modules from another branch would not carry the committed
+          # @vitest/coverage-v8.
+          npm ci --no-audit --no-fund
           npx vitest run src/attestation-idempotency.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
