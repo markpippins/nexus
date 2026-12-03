@@ -106,9 +106,15 @@ jobs:
         # fail-closed contract as the Python step above: no report, red step.
         run: |
           mkdir -p coverage
+          # The scheduler runner is a DB module and imports psycopg2 at import
+          # time; the vanadium runner's system python does not ship it (the
+          # first scan failed exactly there, before collecting a test). The
+          # tests themselves are hermetic — no connection is opened.
+          python3 -c "import psycopg2" 2>/dev/null || python3 -m pip install --break-system-packages "psycopg2-binary>=2.9,<3.0"
           PYTHONPATH=python python3 -m pytest \
             python/tackle/tests/test_scheduler_runner.py \
             python/tackle/tests/test_scheduler_probe.py \
+
             --cov=tackle.agent_scheduler_runner \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
