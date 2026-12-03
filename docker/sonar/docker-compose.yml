@@ -8,7 +8,19 @@
 name: nexus-sonar
 services:
   sonar-db:
-    image: postgres:16-alpine
+    # Pinned to explicit version tag + index digest, matching the sonarqube
+    # image below. `16-alpine` is a mutable line tag; on 2026-12-03 it resolved
+    # to 16.16-alpine3.24, which is what this pin freezes.
+    # Verified 2026-12-03 (docker buildx imagetools inspect + `postgres
+    # --version` in a throwaway container):
+    #   index (multi-arch list)  sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d  = 16.16-alpine3.24
+    #   linux/amd64              sha256:9d9e487c1bd6413c52ccb3c02f46c8e37fa1e1d1a32a84519eb4e68d0ad1da30
+    #   linux/arm64/v8           sha256:ddc1c45d23db7f0702f5a2727e28f24cbb75746f625c8c5083a190e50cf01740
+    # The index digest is pinned (not a per-arch child) so the file stays valid
+    # on either host arch.
+    # NOTE: this freezes the drift, it does not legitimise the pair — PG 16 is
+    # still outside SonarQube 9.9's supported matrix (11–15). See R3-EX3.
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     container_name: vd-rehome-sonar-db
     restart: unless-stopped
     environment:

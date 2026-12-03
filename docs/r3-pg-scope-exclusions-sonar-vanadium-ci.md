@@ -1,4 +1,4 @@
-# R3 — PostgreSQL Scope Exclusions: Sonar stack (sonar 15.19 / vanadium-ci `postgres:15-alpine`)
+# R3 — PostgreSQL Scope Exclusions: Sonar stack (sonar 15.19 / vanadium-ci `postgres:15.19-alpine@sha256:eab009ce…`)
 
 > **Provenance:** Architect ruling `619049d6` (2026-09-23, interim ownership per precedent `627da746`), item **R3**, on fleet-audit thread `ecb91216`:
 > *"R3 — sonar 15.19: DOCUMENT as out-of-fleet-scope (no nexus coupling; schedule before PG 15 EOL Nov 2027 or document retention). Same for vanadium-ci postgres:15-alpine."*
@@ -14,8 +14,8 @@ The audit named the exception twice (once by observed runtime version, once by r
 | Surface | Value |
 |---|---|
 | Container | `vd-ci-sonar-db` (compose project `vanadium-ci`, service `sonar-db`) |
-| Repo pin | `postgres:15-alpine` — `docker/vanadium-ci/docker-compose.yml:6` |
-| Live server version | **15.19** (Debian-less alpine build; probed in-container) |
+| Repo pin | `postgres:15.19-alpine@sha256:eab009ce…` — `docker/vanadium-ci/docker-compose.yml:6` (tag+digest pinned 2026-12-03; was the mutable `postgres:15-alpine`) |
+| Live server version | **15.19** (Debian-less alpine build; probed in-container 2026-09-23, re-verified 2026-12-03) |
 | Application it serves | `vd-ci-sonarqube` — `sonarqube:9.9.8-community@sha256:f709975a…` = **SonarQube 9.9.8.100196** (tag+digest pinned 2026-12-03; was the mutable `lts-community`) |
 | Data | named volume `vanadium-ci_sonar-db-data` |
 | Schema owner | SonarQube (application-managed migrations) — **no nexus schema, no nexus code touches this database** |
@@ -46,11 +46,16 @@ Consequences:
 
 ## 4. R3-EX2 / R3-EX3 — Pin manifestations and the dormant twin
 
-**R3-EX2 — the repo pin.** `docker/vanadium-ci/docker-compose.yml:6` (`image: postgres:15-alpine`). The workflow-lint family (`bin/wf_lint.py`, PR #490) deliberately scans `.github/workflows` only — compose files are documented out of its scope. This doc **is** the register entry that pins stand on: the R3-EX1 exception legitimizes this pin until the §5 exit path executes. Any compose change that alters the pin without updating this doc is a violation of the registry.
+**R3-EX2 — the repo pin.** `docker/vanadium-ci/docker-compose.yml:6` — `image: postgres:15.19-alpine@sha256:eab009ce…` (tag+digest pinned 2026-12-03; was the mutable `postgres:15-alpine`). The workflow-lint family (`bin/wf_lint.py`, PR #490) deliberately scans `.github/workflows` only — compose files are documented out of its scope. This doc **is** the register entry that pins stand on: the R3-EX1 exception legitimizes this pin until the §5 exit path executes. Any compose change that alters the pin without updating this doc is a violation of the registry.
 
-**R3-EX3 — dormant twin (flagged, not ruled).** `docker/sonar/docker-compose.yml` on titanium (staged "rehome from vanadium, 2026-08-26", not currently running — verified via `docker ps`): `postgres:16-alpine` + `sonarqube:9.9.8-community@sha256:f709975a…` (the mutable `9.9-community` was tag+digest pinned on 2026-12-03 to lock the dormant file against drift; the digest is the same 9.9.8 index the live vanadium stack runs, so the pin changed nothing about what the file resolves to). The pin is a drift lock, **not** an activation endorsement — it does not fix either problem below. Two problems at activation time:
+The digest pin does two things the line tag could not:
 
-1. **16-alpine would be a NEW out-of-standard pin** (below fleet standard 17) with no exception behind it.
+1. **It closes a live hole, not a hypothetical one.** On 2026-12-03 `15-alpine` resolved to `15.20-alpine3.24`, while the running server (`postgres --version` in `vd-ci-sonar-db`, read-only) reports **15.19** — the tag had already floated one minor past the deployed database, so a routine `docker compose pull` was free to move it. The pin holds 15.19.
+2. **It makes minor upgrades deliberate.** PostgreSQL minors are the security-update channel, so a reference that silently tracks them is the wrong default for a database held by exception; under the digest pin, taking 15.20/15.21 is an explicit edit of the compose line *and* of this row.
+
+**R3-EX3 — dormant twin (flagged, not ruled).** `docker/sonar/docker-compose.yml` on titanium (staged "rehome from vanadium, 2026-08-26", not currently running — verified via `docker ps`): `postgres:16.16-alpine@sha256:f2f98726…` + `sonarqube:9.9.8-community@sha256:f709975a…` (both were mutable line tags — `16-alpine` and `9.9-community` — and both were tag+digest pinned on 2026-12-03 to lock the dormant file against drift; `16-alpine` resolved to 16.16 and `9.9-community` to the same 9.9.8 index the live vanadium stack runs, so neither pin changed what the file resolves to that day). The pin is a drift lock, **not** an activation endorsement — it does not fix either problem below. Two problems at activation time:
+
+1. **16.16-alpine would be a NEW out-of-standard pin** (below fleet standard 17) with no exception behind it.
 2. **16 is also outside SonarQube 9.9's supported matrix (11–15)** — the staged config is internally inconsistent today.
 
 Standing directive: if the rehome ever runs, it must land on the §5 target architecture (SonarQube release supporting PG 16/17 + PG 17), or it re-enters this register as a live exception requiring its own ruling.
@@ -64,7 +69,7 @@ Standing directive: if the rehome ever runs, it must land on the §5 target arch
 - **Preferred — upgrade path executed or scheduled:**
   1. Upgrade SonarQube 9.9 LTS → a release supporting PG 16/17 (the `2025.1` *line* per current guidance; at execution time, take SonarQube's then-current LTS and its supported-PG matrix as authoritative — do not act on this doc's 2026 snapshot). Docker Hub community tags are **calendar-style, `<YY.M.P.BBBBB>-community`** — there is no `2025.1-community` / `2025.2-community` tag to pull. As of 2026-12-03 the line runs `25.1.0.102122-community` … `26.11.0.134175-community` (latest published 2026-12-02), and the floating `community` tag tracks the newest of them. Pick the then-current LTA by its calendar tag, not by the year-labelled name in the vendor's prose.
   2. Migrate the DB to PG 17 via **fresh volume + restore from the existing backup tier** (`sonar-db__*.dump` from `vanadium-ci-backup.sh`), not in-place major upgrade — small database, clean lineage, and the restore doubles as a live test of the backup tier's integrity.
-  3. Bump the compose pin to `postgres:17` (or the sonar-recommended variant), re-pin the `sonarqube` image to the chosen target's tag + index digest (the 2026-12-03 pin holds the server on 9.9.8 by design — it will not move on its own), update this doc, close R3-EX1/EX2.
+  3. Bump the compose pin to `postgres:17` (or the sonar-recommended variant) **as tag + index digest**, and re-pin the `sonarqube` image to the chosen target's tag + index digest — both 2026-12-03 pins hold the stack exactly where it is by design, so neither will move on its own. Update this doc in the same change, then close R3-EX1/EX2.
   4. Sequence note: the same window is the natural place to settle R3-EX3 (dormant twin) — one sonar migration effort, both stacks resolved.
 - **Fallback — documented retention:** if SonarQube's upgrade economics have changed by 2027-05, the operator/DBA re-rules explicitly: retention-past-EOL (accepting unpatched-PG risk on an isolated, backing-up-covered, zero-nexus-coupling store) or an earlier decommission of the self-hosted sonar tier. Silence is not a disposition — the checkpoint **must** produce one of the two.
 
@@ -82,4 +87,4 @@ Any of the three lapsing re-opens the exception as a compliance finding (Inspect
 
 - **Owner:** DBA (interim: architect per `627da746`); execution work routes to engineer on ruling.
 - **Change control:** material edits to this register (new exclusions, changed dispositions) are a new R3 revision — record + PR, never silent edits.
-- **Sources of record:** ruling `619049d6` (thread `ecb91216`), fleet-audit records (DBA/architect, 2026-09-22/23), live probes of 2026-09-23 (vanadium SSH, read-only), SonarQube upgrade-guidance snapshot (re-verify before execution).
+- **Sources of record:** ruling `619049d6` (thread `ecb91216`), fleet-audit records (DBA/architect, 2026-09-22/23), live probes of 2026-09-23 (vanadium SSH, read-only), SonarQube upgrade-guidance snapshot (re-verify before execution), digest-pin verification of 2026-12-03 (read-only: `postgres --version` in `vd-ci-sonar-db` on vanadium; `docker buildx imagetools inspect` for `postgres` and `sonarqube`).
