@@ -48,14 +48,14 @@ class TestDotenvValues:
         env.write_text(
             "# comment line\n"
             "\n"
-            "SONAR_HOST_URL=http://vanadium:9000\n"
+            "SONAR_HOST_URL=https://vanadium:9000\n"
             "SONAR_TOKEN='se cret'\n"
             'SONAR_LOGIN="user"\n'
             "TRAILING=  spaced value  \n",
             encoding="utf-8",
         )
         assert _dotenv_values(env) == {
-            "SONAR_HOST_URL": "http://vanadium:9000",
+            "SONAR_HOST_URL": "https://vanadium:9000",
             "SONAR_TOKEN": "se cret",
             "SONAR_LOGIN": "user",
             "TRAILING": "spaced value",
@@ -93,28 +93,28 @@ class TestSonarSettings:
 
     def test_environment_wins_over_the_file(self, monkeypatch, tmp_path):
         env = tmp_path / "sonar.env"
-        env.write_text("SONAR_HOST_URL=http://from-file\nSONAR_TOKEN=file-token\n", encoding="utf-8")
+        env.write_text("SONAR_HOST_URL=https://from-file\nSONAR_TOKEN=file-token\n", encoding="utf-8")
         monkeypatch.setenv("NEXUS_SONAR_ENV_FILE", str(env))
-        monkeypatch.setenv("SONAR_HOST_URL", "http://from-env/")
+        monkeypatch.setenv("SONAR_HOST_URL", "https://from-env/")
         monkeypatch.setenv("SONAR_TOKEN", "env-token")
-        assert sonar_settings() == ("http://from-env", "env-token")
+        assert sonar_settings() == ("https://from-env", "env-token")
 
     def test_file_fills_only_what_the_environment_leaves_empty(self, monkeypatch, tmp_path):
         env = tmp_path / "sonar.env"
-        env.write_text("SONAR_HOST_URL=http://from-file/\nSONAR_TOKEN=file-token\n", encoding="utf-8")
+        env.write_text("SONAR_HOST_URL=https://from-file/\nSONAR_TOKEN=file-token\n", encoding="utf-8")
         monkeypatch.setenv("NEXUS_SONAR_ENV_FILE", str(env))
-        monkeypatch.setenv("SONAR_HOST_URL", "http://from-env")
+        monkeypatch.setenv("SONAR_HOST_URL", "https://from-env")
         monkeypatch.delenv("SONAR_TOKEN", raising=False)
         monkeypatch.delenv("SONAR_LOGIN", raising=False)
-        assert sonar_settings() == ("http://from-env", "file-token")
+        assert sonar_settings() == ("https://from-env", "file-token")
 
     def test_login_alias_is_accepted(self, monkeypatch):
         monkeypatch.delenv("SONAR_HOST_URL", raising=False)
         monkeypatch.delenv("SONAR_BASE_URL", raising=False)
         monkeypatch.delenv("SONAR_TOKEN", raising=False)
-        monkeypatch.setenv("SONAR_BASE_URL", "http://base")
+        monkeypatch.setenv("SONAR_BASE_URL", "https://base")
         monkeypatch.setenv("SONAR_LOGIN", "login-token")
-        assert sonar_settings() == ("http://base", "login-token")
+        assert sonar_settings() == ("https://base", "login-token")
 
     def test_no_configured_host_yields_empty_url_and_no_token(self, monkeypatch):
         for name in (
@@ -173,7 +173,7 @@ class TestProbeSonarFindings:
 
     def test_non_200_status_endpoint_is_not_ready(self, monkeypatch):
         _patch_urlopen(monkeypatch, lambda url, timeout: _FakeResponse(status=503))
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe == SonarProbe(False, None, "status endpoint HTTP 503")
 
     def test_status_http_error_is_reported_with_its_code(self, monkeypatch):
@@ -181,7 +181,7 @@ class TestProbeSonarFindings:
             raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe.ready is False
         assert probe.reason == "status endpoint answered HTTP 403"
 
@@ -190,13 +190,13 @@ class TestProbeSonarFindings:
             raise urllib.error.URLError("connection refused")
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe.ready is False
-        assert probe.reason.startswith("SonarQube unreachable at http://sonar:")
+        assert probe.reason.startswith("SonarQube unreachable at https://sonar:")
 
     def test_missing_token_is_not_ready_after_liveness_passes(self, monkeypatch):
         calls = _patch_urlopen(monkeypatch, lambda url, timeout: _FakeResponse())
-        probe = probe_sonar_findings(base_url="http://sonar", token=None, timeout=1)
+        probe = probe_sonar_findings(base_url="https://sonar", token=None, timeout=1)
         assert probe == SonarProbe(False, None, "no Sonar token configured (SONAR_TOKEN/SONAR_LOGIN)")
         assert len(calls) == 1  # only the status endpoint was called
 
@@ -207,7 +207,7 @@ class TestProbeSonarFindings:
             raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe == SonarProbe(False, None, "issue search answered HTTP 401")
 
     def test_malformed_issue_payload_is_not_ready(self, monkeypatch):
@@ -217,7 +217,7 @@ class TestProbeSonarFindings:
             return _FakeResponse(body=b"<html>proxy error</html>")
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe.ready is False
         assert probe.reason.startswith("issue search failed:")
 
@@ -228,7 +228,7 @@ class TestProbeSonarFindings:
             return _FakeResponse(body=b'{"total": "3"}')
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar", token="t")
+        probe = probe_sonar_findings(base_url="https://sonar", token="t")
         assert probe == SonarProbe(False, None, "issue search returned no total")
 
     def test_ready_probe_reports_the_open_finding_count(self, monkeypatch):
@@ -241,7 +241,7 @@ class TestProbeSonarFindings:
             return _FakeResponse(body=json.dumps({"total": 7}).encode())
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://sonar/", token="t", project_key="nexus")
+        probe = probe_sonar_findings(base_url="https://sonar/", token="t", project_key="nexus")
         assert probe == SonarProbe(True, 7, "7 open finding(s) for project nexus")
         # The probe must ask only for UNRESOLVED findings of this project.
         issues_url = seen[1]
@@ -254,7 +254,7 @@ class TestProbeSonarFindings:
     ):
         # Guards the argument-passing contract: explicit base_url/token must not
         # be overwritten by whatever sonar_settings() would return.
-        monkeypatch.setattr(asr, "sonar_settings", lambda: ("http://wrong", "wrong"))
+        monkeypatch.setattr(asr, "sonar_settings", lambda: ("https://wrong", "wrong"))
         seen = []
 
         def handler(url, timeout):
@@ -262,9 +262,9 @@ class TestProbeSonarFindings:
             return _FakeResponse(body=b'{"total": 0}')
 
         _patch_urlopen(monkeypatch, handler)
-        probe = probe_sonar_findings(base_url="http://right", token="t")
+        probe = probe_sonar_findings(base_url="https://right", token="t")
         assert probe.ready is True
-        assert all(url.startswith("http://right") for url in seen)
+        assert all(url.startswith("https://right") for url in seen)
 
 
 # ── bound-task refusal paths + launch construction ─────────────────────
@@ -307,7 +307,7 @@ class TestBindingRefusals:
     def test_launch_agent_reports_a_launched_pid(self, monkeypatch):
         runner = Runner()
         monkeypatch.setattr(
-            runner, "_launch_command", lambda entry, task=None: (["/bin/true"], "/tmp")
+            runner, "_launch_command", lambda entry, task=None: (["/bin/true"], "/work/agent")
         )
 
         class _Proc:
