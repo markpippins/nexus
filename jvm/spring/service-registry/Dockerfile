@@ -26,15 +26,15 @@ COPY spring/service-broker/pom.xml spring/service-broker/pom.xml
 # by host ~/.m2): install them first so the container build is self-contained.
 COPY shared/broker-service-api/pom.xml shared/broker-service-api/
 COPY shared/broker-service-api/src shared/broker-service-api/src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f shared/broker-service-api/pom.xml install
+RUN mvn -B -q -f shared/broker-service-api/pom.xml install
 COPY shared/service-registry-api/pom.xml shared/service-registry-api/
 COPY shared/service-registry-api/src shared/service-registry-api/src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f shared/service-registry-api/pom.xml install
+RUN mvn -B -q -f shared/service-registry-api/pom.xml install
 COPY pom.xml .
 COPY spring/service-registry/pom.xml spring/service-registry/
 COPY spring/service-registry/src spring/service-registry/src
 WORKDIR /build/spring/service-registry
-RUN --mount=type=cache,target=/root/.m2 mvn -B clean package -DskipTests -q \
+RUN mvn -B clean package -DskipTests -q \
  && JAR=$(ls target/*.jar | grep -v original | head -1) \
  && ln -s "$(basename "$JAR")" target/app.jar
 
