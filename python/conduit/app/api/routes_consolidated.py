@@ -13,7 +13,7 @@ Implements the consolidated paths declared in
               POST   /api/trip | /api/reset | /api/pause | /api/resume
               GET    /api/failure-recovery
               POST   /api/failure-recovery
-    sessions  GET    /api
+    sessions  GET    /api | /api/sessions
               GET    /api/running | /api/stale | /api/{session_id}
               PATCH  /api/{session_id}/cost
               POST   /api/{session_id}/heartbeat | /api/{session_id}/kill
@@ -33,20 +33,24 @@ Collisions resolved here, deliberately
 --------------------------------------
 1. ``GET /api/{x}`` is claimed by BOTH ``getPlanReceipts(plan_id)`` and
    ``getSession(session_id)`` — the contract declares two operations on the
-   same path shape. Both declared paths are registered so the implementation
-   matches TypeSpec path-for-path, and each resolves to ONE shared dispatcher
-   keyed on identifier shape: ``sessions.id`` is a UUID, a plan is addressed by
-   its numeric ``plan_number`` string. A UUID segment is a session lookup,
-   anything else is a plan receipt lookup. Registering them as independent
-   handlers is not possible — FastAPI serves whichever was registered first and
-   silently shadows the other — so the dispatcher is the single source of that
-   decision.
+   same path shape. FastAPI cannot hold two identical patterns: it serves
+   whichever was registered first and silently shadows the other. So exactly
+   ONE ``GET /api/{plan_id}`` route is registered and it dispatches to both
+   handlers on identifier shape: ``sessions.id`` is a UUID, a plan is
+   addressed by its numeric ``plan_number`` string. A UUID segment is a
+   session lookup, anything else is a plan receipt lookup. (Until issue #1112
+   a second ``GET /api/{session_id}`` decorator was registered as well; it was
+   unreachable dead surface that looked like it served the session read.)
 2. Static segments must win over the parameterized routes, or ``/api/running``,
-   ``/api/stale``, ``/api/breaker`` and ``/api/failure-recovery`` would be
-   parsed as plan ids. Static routes are declared first in this module.
-3. ``/api/sessions``, ``/api/breaker`` and ``/api/receipts`` (no trailing
-   slash) are legacy names whose canonical form keeps the prefix. They are
-   refused with 404 rather than being answered as a plan receipt read.
+   ``/api/stale``, ``/api/sessions``, ``/api/breaker`` and
+   ``/api/failure-recovery`` would be parsed as plan ids. Static routes are
+   declared first in this module.
+3. ``GET /api/sessions`` is served by a static route here, so the bare path
+   lists sessions instead of falling through to ``GET /api/{plan_id}`` (the
+   legacy router only answers ``/api/sessions/``) — issue #1112. ``/api/breaker``
+   likewise has its static route. ``/api/receipts`` and the legacy names on
+   other verbs have no consolidated form, so the dispatcher refuses them with
+   404 rather than answering them as a plan receipt read.
 """
 
 import logging
@@ -95,7 +99,9 @@ _UUID_RE = re.compile(
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 
-# Legacy prefixed names; the consolidated surface has no bare form for these.
+# Legacy prefixed names with no consolidated form on the verbs the dispatcher
+# serves. The GETs for ``sessions`` and ``breaker`` are static routes in this
+# module, so they never reach the dispatcher; the rest are refused here.
 RESERVED_LEGACY_SEGMENTS = frozenset({"sessions", "breaker", "receipts"})
 
 
@@ -147,6 +153,19 @@ def consolidated_stale_sessions(
 ):
     """GET /api/stale — sessions with no heartbeat inside the threshold."""
     return get_stale_sessions(threshold_seconds=threshold_seconds)
+
+
+@router.get("/sessions", name="consolidated_list_sessions_prefixed")
+def consolidated_list_sessions_prefixed(
+    running_only: bool = Query(False, description="Only return running sessions"),
+):
+    """GET /api/sessions — list all sessions (issue #1112).
+
+    Static so the bare path lists sessions instead of falling through to
+    ``GET /api/{plan_id}``; the legacy router answers ``/api/sessions/`` only.
+    Delegates to the same handler as ``GET /api``.
+    """
+    return list_all_sessions(running_only=running_only)
 
 
 # ── Circuit breaker ─────────────────────────────────────────────────
@@ -234,16 +253,6 @@ def consolidated_get_plan_receipts(plan_id: str):
     A UUID segment addresses a session instead; see ``get_api_resource``.
     """
     return get_api_resource(plan_id)
-
-
-@router.get("/{session_id}", name="consolidated_get_session")
-def consolidated_get_session(session_id: str):
-    """GET /api/{session_id} — a session by id.
-
-    A non-UUID segment addresses a plan's receipts instead; see
-    ``get_api_resource``.
-    """
-    return get_api_resource(session_id)
 
 
 # ── Session mutations ───────────────────────────────────────────────
