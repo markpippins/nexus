@@ -1,0 +1,211 @@
+name: Python contract coverage (TypeSpec <-> source)
+
+# Why this workflow exists
+#
+# typespec/v1/scripts/reconcile-python.py proves that every HTTP route and MCP
+# tool served under python/ has a matching TypeSpec operation. It has held that
+# proof for a while, but nothing in the build ever ran it: it was a manual
+# check, so "COVERAGE COMPLETE" attested only to what the last person
+# remembered to run, and the drift it did report (28 missing, 5 extra, one
+# NO-SOURCE) sat unresolved. A checker that cannot go red in CI is not a gate.
+#
+# The reconciler only became able to gate once its real gaps were closed and
+# the legitimate ones were recorded (UNMODELED_BY_DESIGN, with a per-route
+# reason): 23 conduit-kernel routes — 17 on legacy routers still mounted for
+# rollback (live duplicate surface, not dead paths) and 6 lilac routes inert
+# behind lilac_enabled_from_env(). A stale exemption fails the run, so the
+# allowlist cannot outlive its surface; its size is pinned in ALLOWLIST_CAP,
+# so it cannot grow silently either — a new exemption fails the run until the
+# pin is bumped in the same commit.
+#
+# The second job closes the other half of the same hole: several python
+# contracts are only ever read as TEXT by the reconciler, so a TypeSpec error
+# in them is invisible. `peb-kernel/python/models.tsp` carried an invalid
+# `Record<string, string>` for months for exactly that reason. Both contracts
+# are compiled here, so an unparseable contract fails the PR instead of quietly
+# weakening the proof.
+
+# Deliberately UNFILTERED. Both jobs are required status checks on main, and a
+# required check that is never reported blocks its PR indefinitely: the merge
+# waits on a status that will never arrive.
+#
+# That trap came true in this repo, and not through a filter: "projection drift
+# (governed docs match their rendered baseline)" was required on main while
+# .github/workflows/projection-drift.yml existed only on the unmerged
+# projection-drift-gate branch (c702957a6 was never an ancestor of main), so no
+# PR could ever satisfy it and every merge read BLOCKED regardless of results.
+# The context was removed from main's required checks on 2026-12-02.
+#
+# A `paths:` filter here would recreate the same trap from the other side: PRs
+# that do not touch python/ or typespec/v1/ would never run this workflow and
+# would wait forever on a check that is never reported. The reconciler is a
+# regex scan and the compile is a ~20s install plus ~8s of tsp, so running both
+# on every PR costs less than the trap.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    name: "python contracts reconcile (routes/tools <-> TypeSpec)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Regex scan over source + contract text: no services, no DB, no installs
+      # beyond the test runner.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install test deps
+        run: python3 -m pip install --quiet pytest
+
+      # Guards the allowlist mechanism itself (stale-exemption detection,
+      # count pinning, canonical path matching) — the part that makes the gate
+      # trustworthy.
+      - name: Reconciler unit tests
+        run: python3 -m pytest typespec/v1/scripts/test_reconcile_python.py -q
+
+      # Exit 1 on MISSING, EXTRA, STALE-ALLOW, CAP-DRIFT, ORPHAN-ALLOW, or
+      # NO-SOURCE. No continue-on-error: a gate that cannot fail guards nothing.
+      - name: Coverage proof
+        run: python3 typespec/v1/scripts/reconcile-python.py
+
+      # Negative control for the allowlist cap. The unit tests exercise
+      # CAP-DRIFT against synthetic trees; this proves the SHIPPED script goes
+      # red when the pin and the live exemption count disagree, and when an
+      # allowlist key names no manifest service. Both mutations are applied to
+      # the throwaway checkout and reverted, so the green run above still
+      # attests to the committed state.
+      - name: Allowlist cap and orphan check actually fail the run
+        run: |
+          set -euo pipefail
+          f=typespec/v1/scripts/reconcile-python.py
+          cp "$f" "$f.pristine"
+
+          expect_failure() {  # $1 label, $2 required detail line, $3 required summary word
+            set +e
+            python3 "$f" > /tmp/reconciler.log 2>&1
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then
+              echo "::error::negative control '$1': reconciler still exited 0"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            if ! grep -qF "$2" /tmp/reconciler.log; then
+              echo "::error::negative control '$1': failed without the expected '$2' line"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            if ! grep -qF "$3" /tmp/reconciler.log; then
+              echo "::error::negative control '$1': failure summary missing '$3'"
+              cat /tmp/reconciler.log
+              exit 1
+            fi
+            echo "negative control '$1': exit $code with '$2'"
+            cp "$f.pristine" "$f"
+          }
+
+          # Derive the mutation from the committed pin. A hardcoded pair here
+          # goes stale the first time the pin moves, and a sed that no longer
+          # matches would leave the script green — failing this step for the
+          # wrong reason (and looking like a cap regression).
+          pin=$(sed -n 's/.*"conduit-kernel": \([0-9][0-9]*\).*/\1/p' "$f" | head -1)
+          test -n "$pin" || { echo "::error::negative control: could not read the committed ALLOWLIST_CAP pin"; exit 1; }
+          off=$((pin - 1))
+          sed -i "s/\"conduit-kernel\": $pin/\"conduit-kernel\": $off/" "$f"
+          expect_failure "pin off by one" \
+            "CAP-DRIFT conduit-kernel: $pin live exemption(s), ALLOWLIST_CAP pins $off" \
+            "CAP-DRIFT"
+
+          python3 - "$f" <<'PY'
+          import sys
+
+          path = sys.argv[1]
+          src = open(path, encoding="utf-8").read()
+          src = src.replace(
+              'ALLOWLIST_CAP: dict[str, int] = {\n',
+              'ALLOWLIST_CAP: dict[str, int] = {\n    "ghost-svc": 1,\n',
+              1,
+          )
+          open(path, "w", encoding="utf-8").write(src)
+          PY
+          expect_failure "phantom allowlist key" \
+            "ORPHAN-ALLOW ghost-svc" \
+            "ORPHAN-ALLOW"
+
+          rm -f "$f.pristine"
+          # Restored, unmutated script must still pass — the controls above are
+          # only meaningful if the committed state is green.
+          python3 "$f" | tail -2
+
+  typespec-compile:
+    name: "python TypeSpec contracts compile"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The repo's own pinned-toolchain installer — the same one
+      # sdk-drift-guard uses, so there is exactly one install path to keep
+      # current. Not `npm ci`: the lockfile is deliberately gitignored under
+      # typespec/v1 (see sdk-drift-guard.yml), so there is nothing to ci from
+      # and actions/setup-node's `cache: npm` would hard-fail on the missing
+      # lock.
+      - name: Install pinned TypeSpec toolchain
+        run: make sdk-drift-install
+
+      # --no-emit: these are type-checks, not generation. substance/python is
+      # its own project (main.tsp imports models + operations); the peb-kernel
+      # mirror has a dedicated entrypoint because importing it from main.tsp
+      # would fork the shared SDK. SDK byte-identity is sdk-drift-guard's job.
+      - name: Compile substance + peb-kernel python contracts
+        working-directory: typespec/v1
+        run: |
+          npx tsp compile substance/python/main.tsp --no-emit
+          npx tsp compile peb-kernel/python/mirror.tsp --no-emit
+
+      # A contract that compiles but whose operations vanish from the proof is
+      # still unvalidated: fail if the mirror entrypoint stops carrying them.
+      - name: Mirror entrypoint still covers the contract
+        working-directory: typespec/v1
+        run: |
+          n=$(grep -c '@route(' peb-kernel/python/operations.tsp)
+          m=$(grep -c '^import "\./operations\.tsp";' peb-kernel/python/mirror.tsp)
+          echo "operations.tsp declares $n route(s); mirror.tsp imports it $m time(s)"
+          test "$n" -gt 0 || { echo "::error::peb-kernel python operations.tsp declares no routes"; exit 1; }
+          test "$m" -gt 0 || { echo "::error::peb-kernel python mirror.tsp no longer imports operations.tsp"; exit 1; }
+
+      # mirror.tsp hand-lists the files it type-checks, but the reconciler reads
+      # every *.tsp in the directory. A file the mirror does not import is
+      # therefore counted as contract coverage while never being compiled —
+      # the exact hole the mirror exists to close, reopened by the next file
+      # someone adds. Require every contract file here to be reachable from the
+      # entrypoint.
+      - name: Every contract file is reachable from the mirror
+        working-directory: typespec/v1/peb-kernel/python
+        run: |
+          missing=0
+          for f in *.tsp; do
+            case "$f" in
+              mirror.tsp) continue ;;
+              main.tsp)   continue ;;  # SDK emitter entrypoint, not the mirror
+            esac
+            if ! grep -qF "import \"./$f\";" mirror.tsp; then
+              echo "::error file=typespec/v1/peb-kernel/python/mirror.tsp::$f is not imported by mirror.tsp, so it is never type-checked"
+              missing=1
+            fi
+          done
+          test "$missing" -eq 0

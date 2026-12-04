@@ -5,10 +5,10 @@ name: API Docs Drift
 # would change the committed specs (summaries, versions, API.md tables).
 #
 # Backed by `make apidocs-*` targets — same commands locally and in CI.
-# vision-srv's openapi.yaml is captured live from its FastAPI /openapi.json,
-# so it is excluded from the byte-identical regeneration check (the surface
-# drift check still covers it; if vision's source routes change, CI fails
-# and the spec must be refreshed where vision-srv is running).
+# The regeneration check covers the whole tree byte-for-byte: the one
+# different-kind spec (captured live from a running FastAPI /openapi.json
+# rather than from source) was vision-srv at :8003, which is retired, so
+# its pathspec exclusion is gone.
 
 on:
   push:
@@ -42,9 +42,9 @@ jobs:
       - name: Regeneration byte-identical
         run: |
           make apidocs-gen SKIP_FASTAPI=1
-          git diff --exit-code -- . ':!python/vision-srv/openapi.yaml'
+          git diff --exit-code -- .
         shell: bash
       - name: Show what would change (on failure)
         if: failure()
-        run: git diff --stat -- . ':!python/vision-srv/openapi.yaml' || true
+        run: git diff --stat -- . || true
         shell: bash
