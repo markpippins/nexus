@@ -1,7 +1,10 @@
 # Dependencies
 node_modules/
+# Bare pattern too: git does not match the trailing-slash form against a
+# symlink-to-directory, so a worktree-local `node_modules -> /home/...` link
+# gets staged by `git add -A` and then breaks every other checkout.
+node_modules
 # worktree-local symlink to the main checkout's TypeSpec toolchain
-# (git does not match `node_modules/` against a symlink-to-directory)
 typespec/v1/node_modules
 .venv/
 venv/

@@ -19,7 +19,7 @@ Reads prompt templates and active tasks from PostgreSQL and populates the Redis 
 
 ```bash
 cd nexus && python3 tools/api-docs/extract_routes.py --out /tmp/api_inventory.json
-python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json   # (vision-srv also refreshes from the live FastAPI spec)
+python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json
 ```
 
 <!-- API-SPEC-BEGIN -->

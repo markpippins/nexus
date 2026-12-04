@@ -4,6 +4,8 @@ import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
 import { loadEnv } from "./env";
+import { createProvidersRouter } from "./routes/providers";
+import { createResolveRouter } from "./routes/resolve";
 import {
   getAIConfigSnapshot,
   getAIProviders,
@@ -519,23 +521,10 @@ app.post("/sessions/:sessionId/kill", async (req, res) => {
 });
 
 // ── Providers ─────────────────────────────────────────────────────
+// The read-only pair lives in routes/providers.ts so the masking
+// (MASKED_API_KEY) is covered route-level by the unit tests.
 
-app.get("/config/ai/providers", async (_req, res) => {
-  res.json(await getAIProviders());
-});
-
-app.get("/config/ai/provider/:id", async (req, res) => {
-  try {
-    const provider = await getAIProvider(req.params.id);
-    if (!provider) {
-      res.status(404).json({ error: "Provider not found" });
-      return;
-    }
-    res.json(provider);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
-  }
-});
+app.use(createProvidersRouter());
 
 app.post("/config/ai/provider", async (req, res) => {
   try {
@@ -828,19 +817,11 @@ app.delete("/config/role/:id", async (req, res) => {
 });
 
 // ── Resolved Config (for agent_chat / Python tackle) ──────────────
+// The payload carries a real provider api_key, so the route lives in
+// routes/resolve.ts behind the same TACKLE_RESOLVE_TOKEN gate tackle-srv
+// enforces on its copy.
 
-app.get("/config/ai/resolve/:role", async (req, res) => {
-  try {
-    const config = await getResolvedRoleConfig(req.params.role);
-    if (!config) {
-      res.status(404).json({ error: `No config found for role '${req.params.role}'` });
-      return;
-    }
-    res.json(config);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message });
-  }
-});
+app.use(createResolveRouter());
 
 // ── Agent Scheduler ─────────────────────────────────────────────────
 

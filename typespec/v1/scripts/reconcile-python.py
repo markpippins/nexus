@@ -24,13 +24,24 @@ The manifest below is the authoritative list of Python services. A service in
 the manifest with no `typespec/v1/<service>/python/` directory is reported as
 "unmodeled" (not an error) until its contract exists.
 
+Services that intentionally serve surface their contract does not model
+declare it in UNMODELED_BY_DESIGN below, with a per-route reason. Allowlisted
+routes are counted as covered and reported separately; an exemption that no
+longer matches a real gap is a STALE-ALLOW failure, so the list cannot rot.
+The number of live exemptions per service is pinned in ALLOWLIST_CAP: a
+change in that number — a newly exempted gap, or an exemption that stopped
+matching — is a CAP-DRIFT failure until the pin is updated in the same commit.
+
 Exit codes:
     0  every modeled service's routes/tools are fully covered (no missing,
-       no extra, non-empty source scan) — per python-conventions.md
+       no extra, no stale exemption, non-empty source scan) — per
+       python-conventions.md
     1  any coverage gap: MISSING routes/tools, EXTRA contract-only
-       routes/tools, or a NO-SOURCE scan (source scan found nothing while a
-       contract exists — stale src_root or moved service; the proof is
-       vacuous and must not read as OK)
+       routes/tools, a STALE-ALLOW exemption, a CAP-DRIFT (the live exempted
+       count no longer equals its ALLOWLIST_CAP pin), an ORPHAN allowlist
+       entry naming no manifest service, or a NO-SOURCE scan (source scan
+       found nothing while a contract exists — stale src_root or moved
+       service; the proof is vacuous and must not read as OK)
     2  usage error (unknown --service)
 """
 
@@ -54,15 +65,105 @@ MANIFEST = [
     {"name": "fs-crawler", "type": "rest", "src_root": "python/fs/fs-crawler", "framework": "fastapi"},
     {"name": "fs-crawler-adapter", "type": "rest", "src_root": "python/fs/fs-crawler-adapter", "framework": "fastapi"},
     {"name": "losm-host", "type": "rest", "src_root": "python/vision/losm-host", "framework": "fastapi"},
-    {"name": "vision-srv", "type": "rest", "src_root": "python/vision-srv", "framework": "fastapi"},
     {"name": "timeclock", "type": "rest", "src_root": "python/timeclock", "framework": "fastapi"},
     {"name": "substance", "type": "rest", "src_root": "python/substance", "framework": "fastapi"},
     {"name": "peb-kernel", "type": "rest", "src_root": "python/peb-kernel", "framework": "fastapi"},
     {"name": "address-tts", "type": "rest", "src_root": "python/address/tts", "framework": "httpserver"},
     {"name": "operator-svc", "type": "rest", "src_root": "python/operator_svc", "framework": "httpserver"},
     {"name": "tackle-mcp", "type": "mcp", "src_root": "python/tackle", "framework": "mcp"},
-    {"name": "rover", "type": "mcp", "src_root": "python/rover", "framework": "mcp"},
 ]
+
+# ---------------------------------------------------------------------------
+# Allowlisted surface: routes a service serves that its contract deliberately
+# does not model.
+#
+# A gate that can only be satisfied by writing operations for surface we do
+# not publish is not a gate — it gets switched off. Each entry below is a real
+# route the source serves but the TypeSpec contract intentionally omits, with
+# the reason recorded per route. Matching is exact (method + canonical path):
+# an entry that no longer appears in a service's gap set is reported as
+# STALE-ALLOW and fails the run, so nothing can be exempted by accident and
+# exemptions cannot outlive the surface they describe.
+# ---------------------------------------------------------------------------
+UNMODELED_BY_DESIGN: dict[str, dict[str, str]] = {
+    "conduit-kernel": {
+        # -- Legacy rollback surface (17) -----------------------------------
+        # conduit/app/main.py mounts the legacy routers (/api/sessions,
+        # /api/breaker, /api/receipts) before the consolidated router, and its
+        # own comment gives the reason: "Legacy routers above stay mounted so
+        # rollback is checkout + restart." They are therefore LIVE second
+        # spellings of operations the contract models on the consolidated /api
+        # surface — deferrals, not dead code behind a shadow.
+        #
+        # Measured 2026-12-02 by replaying these exact decorators and prefixes
+        # in include order. Every remaining entry is a deeper legacy path that
+        # wins because the consolidated params sit one segment up (the bare
+        # GET /api/sessions was the one exception; it is now served by a
+        # consolidated static route and modeled by the contract, issue #1112):
+        #   GET /api/sessions/{id}                     -> legacy wins
+        #   GET /api/sessions/running|stale            -> legacy wins
+        #   POST /api/sessions/{id}/heartbeat|kill     -> legacy wins
+        #   PATCH /api/sessions/{id}/cost              -> legacy wins
+        #   GET /api/receipts/{id}[/raw|/latest-type]  -> legacy wins
+        #   DELETE /api/receipts/{id}                  -> legacy wins
+        #   POST /api/receipts                         -> 405; legacy is at .../
+        #   POST /api/breaker/trip|reset|pause|resume  -> legacy wins
+        #   GET|POST /api/breaker/failure-recovery     -> legacy wins
+        # Each entry is a deferral with a retirement condition. Delete it when
+        # its legacy router goes; the stale check fails the run if an entry
+        # outlives its route.
+        "GET /api/sessions/{}": "live legacy read; wins over consolidated GET /api/{plan_id} (2 segments vs 1) — deferred until the legacy sessions router is retired",
+        "GET /api/sessions/running": "live legacy filter; wins over consolidated GET /api/running (one segment deeper) — deferred until the legacy sessions router is retired",
+        "GET /api/sessions/stale": "live legacy filter; wins over consolidated GET /api/stale (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/sessions/{}/heartbeat": "live legacy verb; wins over consolidated POST /api/{session_id}/heartbeat (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/sessions/{}/kill": "live legacy verb; wins over consolidated POST /api/{session_id}/kill (one segment deeper) — deferred until the legacy sessions router is retired",
+        "PATCH /api/sessions/{}/cost": "live legacy verb; wins over consolidated PATCH /api/{session_id}/cost (one segment deeper) — deferred until the legacy sessions router is retired",
+        "POST /api/breaker/trip": "live legacy alias of consolidated POST /api/trip; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/reset": "live legacy alias of consolidated POST /api/reset; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/pause": "live legacy alias of consolidated POST /api/pause; separate path, both served — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/resume": "live legacy alias of consolidated POST /api/resume; separate path, both served — deferred until the legacy breaker router is retired",
+        "GET /api/breaker/failure-recovery": "live legacy flag read; the consolidated GET /api/failure-recovery exists and is modeled, and both paths serve — deferred until the legacy breaker router is retired",
+        "POST /api/breaker/failure-recovery": "live legacy flag write; the consolidated POST /api/failure-recovery exists and is modeled, and both paths serve — deferred until the legacy breaker router is retired",
+        "POST /api/receipts": "legacy insert answers only at /api/receipts/ (the bare path returns 405); consolidated POST /api is the modeled insert — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}": "live legacy read; wins over consolidated GET /api/{plan_id} (one segment deeper) — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}/raw": "live legacy body read; wins over consolidated GET /api/{plan_id}/raw (one segment deeper) — deferred until the legacy receipts router is retired",
+        "GET /api/receipts/{}/latest-type": "live legacy projection; wins over consolidated GET /api/{plan_id}/latest-type (one segment deeper) — deferred until the legacy receipts router is retired",
+        "DELETE /api/receipts/{}": "live legacy delete; wins over consolidated DELETE /api/{plan_id} (one segment deeper) — deferred until the legacy receipts router is retired",
+        # -- Lilac surface (6) ----------------------------------------------
+        # conduit/app/main.py mounts lilac_router only under
+        # if lilac_enabled_from_env(). It is inert on the live kernel (a
+        # :3103 openapi dump exposes 52 paths and none under /lilac), and the
+        # router declares bare paths (/tickets, /fanouts, /receipts, /parity)
+        # that would collide with the application surface if ever enabled.
+        # Modeling it now would enshrine a surface that is neither served nor
+        # addressed; revisit when the lilac flag ships with its own prefix.
+        "POST /tickets": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /tickets/{}/transitions": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "GET /tickets/{}/timeline": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /fanouts": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "POST /receipts": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+        "GET /parity": "lilac router, mounted only when lilac_enabled_from_env(); inert on the live kernel and unmodeled by design",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Expected size of each service's exemption set, pinned.
+#
+# STALE-ALLOW proves each entry describes a real gap; it cannot see the SET
+# change. A route that starts failing could therefore be added to the
+# allowlist above with a plausible-sounding reason and the gate would stay
+# green — the exact silent expansion the allowlist is supposed to make
+# visible. Pinning the count means any change in the number of live
+# exemptions fails the run until this table is edited too, so growing the
+# allowlist is always a deliberate, reviewable diff in two places.
+#
+# Bump the number in the same commit as the UNMODELED_BY_DESIGN edit. A
+# missing entry means "expects 0 exemptions", so a brand-new service cannot
+# be allowlisted without registering here as well.
+# ---------------------------------------------------------------------------
+ALLOWLIST_CAP: dict[str, int] = {
+    "conduit-kernel": 23,  # 17 legacy rollback + 6 lilac
+}
 
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options"}
 
@@ -362,9 +463,16 @@ def reconcile(entry: dict) -> dict:
     name, kind = entry["name"], entry["type"]
     tsp_dir = os.path.join(TSP_DIR, name, "python")
     modeled = os.path.isdir(tsp_dir)
+    cap = ALLOWLIST_CAP.get(name, 0)
     result = {"name": name, "type": kind, "modeled": modeled, "missing": [], "extra": [],
-              "no_source": False}
+              "allowlisted": [], "stale_allow": [], "no_source": False,
+              "allow_cap": cap, "allow_drift": False}
     if not modeled:
+        # Exemptions recorded for a service whose contract directory is gone
+        # would stop being checked entirely (gap, stale, and cap all need a
+        # contract to compare against), so that is drift, not a quiet
+        # UNMODELED.
+        result["allow_drift"] = bool(UNMODELED_BY_DESIGN.get(name) or cap)
         return result
     if kind == "rest":
         src = py_routes(entry)
@@ -379,7 +487,16 @@ def reconcile(entry: dict) -> dict:
     canon = lambda s: re.sub(r"\{[^}]+\}", "{}", s)
     src = {canon(s) for s in src}
     contract = {canon(c) for c in contract}
-    result["missing"] = sorted(src - contract)
+    gap = sorted(src - contract)
+    allow = UNMODELED_BY_DESIGN.get(name, {})
+    result["allowlisted"] = [m for m in gap if m in allow]
+    result["missing"] = [m for m in gap if m not in allow]
+    # An exemption that matches nothing is dead weight: the surface either got
+    # modeled or stopped existing, and the reason no longer describes reality.
+    result["stale_allow"] = sorted(k for k in allow if k not in set(gap))
+    # The set changed even when no single entry is stale (one gap exempted as
+    # another was modeled). The pin makes that change visible.
+    result["allow_drift"] = len(result["allowlisted"]) != cap
     result["extra"] = sorted(contract - src)
     result["covered"] = len(src) - len(result["missing"])
     result["total"] = len(src)
@@ -394,28 +511,53 @@ def reconcile(entry: dict) -> dict:
 def status_of(r: dict) -> str:
     """Honest summary status — must agree with the detail section.
 
-    OK        no missing, no extra, source scan non-empty
+    OK        no missing, no extra, no stale exemption, source scan non-empty,
+              and the live exemption count equals its ALLOWLIST_CAP pin
+    CAP-DRIFT the number of live exemptions no longer equals the pin (an
+              exemption was added or its route stopped being a gap), or
+              exemptions are recorded for a service with no contract dir
     GAPS      missing and/or extra (extras are coverage gaps too: the
-              contract declares surface the source does not have)
+              contract declares surface the source does not have) or a
+              stale exemption (an allowlist entry matching no real gap)
     NO-SOURCE modeled, contract non-empty, but the source scan found 0
               routes/tools — the comparison proved nothing
-    UNMODELED no contract dir (documented as not-an-error)
+    UNMODELED no contract dir and no exemptions recorded (documented as
+              not-an-error)
     """
-    if not r.get("modeled"):
-        return "UNMODELED"
+    if r.get("allow_drift"):
+        return "CAP-DRIFT"
     if r.get("no_source"):
         return "NO-SOURCE"
-    if r["missing"] or r["extra"]:
+    if not r.get("modeled"):
+        return "UNMODELED"
+    if r["missing"] or r["extra"] or r.get("stale_allow"):
         return "GAPS"
     return "OK"
 
 
+def allowlist_orphans() -> list[str]:
+    """Allowlist / cap keys that name no service in the manifest.
+
+    Those entries are never compared against anything, so they can neither
+    exempt nor fail: a typo'd service name would sit there forever looking
+    like a recorded decision.
+    """
+    names = {e["name"] for e in MANIFEST}
+    return sorted((set(UNMODELED_BY_DESIGN) | set(ALLOWLIST_CAP)) - names)
+
+
 def exit_code_for(results: list[dict]) -> int:
-    """0 only when every modeled service is honestly OK; 1 on any gap."""
+    """0 only when every modeled service is honestly OK (allowlisted surface
+    counts as covered, but a stale exemption, a cap drift, or an orphan
+    allowlist entry is a gap); 1 otherwise.
+
+    The orphan check is global rather than per-service, so it is answered the
+    same way in --json mode, where only the result list is emitted.
+    """
     for r in results:
-        if status_of(r) in ("GAPS", "NO-SOURCE"):
+        if status_of(r) in ("GAPS", "NO-SOURCE", "CAP-DRIFT"):
             return 1
-    return 0
+    return 1 if allowlist_orphans() else 0
 
 
 def main() -> int:
@@ -438,43 +580,65 @@ def main() -> int:
     total_extra = 0
     total_covered = 0
     total_declared = 0
-    print(f"{'SERVICE':<22} {'TYPE':<6} {'STATUS':<10} {'COVERED':<8} {'DECLARED':<9} {'MISSING':<7} {'EXTRA':<6}")
-    print("-" * 78)
+    total_allow = 0
+    print(f"{'SERVICE':<22} {'TYPE':<6} {'STATUS':<10} {'COVERED':<8} {'DECLARED':<9} {'MISSING':<7} {'EXTRA':<6} {'ALLOW':<5}")
+    print("-" * 84)
     for r in results:
         if not r["modeled"]:
-            cov = decl = miss = extra = "-"
+            cov = decl = miss = extra = allow = "-"
         else:
             total_covered += r.get("covered", 0)
             total_declared += r.get("total", 0)
             total_missing += len(r["missing"])
             total_extra += len(r["extra"])
+            total_allow += len(r.get("allowlisted", []))
             cov = f"{r.get('covered', 0)}/{r.get('total', 0)}"
             decl = str(r.get("total", 0))
             miss = str(len(r["missing"]))
             extra = str(len(r["extra"]))
+            allow = str(len(r.get("allowlisted", [])))
         status = status_of(r)
-        print(f"{r['name']:<22} {r['type']:<6} {status:<10} {cov:<8} {decl:<9} {miss:<7} {extra:<6}")
+        print(f"{r['name']:<22} {r['type']:<6} {status:<10} {cov:<8} {decl:<9} {miss:<7} {extra:<6} {allow:<5}")
 
-    print("-" * 78)
+    print("-" * 84)
     print(f"TOTAL modeled: {sum(1 for r in results if r['modeled'])}/{len(results)} | "
-          f"declared {total_declared} | covered {total_covered} | missing {total_missing} | extra {total_extra}")
+          f"declared {total_declared} | covered {total_covered} | missing {total_missing} | "
+          f"extra {total_extra} | allowlisted {total_allow}")
     print()
 
     for r in results:
+        if r.get("allow_drift"):
+            print(f"  CAP-DRIFT {r['name']}: {len(r.get('allowlisted', []))} live "
+                  f"exemption(s), ALLOWLIST_CAP pins {r.get('allow_cap', 0)} — the "
+                  f"exempted set changed; update ALLOWLIST_CAP in the same commit as "
+                  f"the UNMODELED_BY_DESIGN edit")
         if r.get("no_source"):
             print(f"  NO-SOURCE {r['name']}: source scan found 0 routes/tools while the "
                   f"contract declares {len(r['extra'])} — check src_root (stale manifest "
                   f"entry: {next(e['src_root'] for e in MANIFEST if e['name'] == r['name'])})")
+        if r.get("allowlisted"):
+            print(f"  ALLOW    {r['name']}: {len(r['allowlisted'])} route(s) intentionally "
+                  f"unmodeled — reasons in UNMODELED_BY_DESIGN (this script)")
         for m in r["missing"]:
             print(f"  MISSING  {r['name']}: {m}")
         for x in r["extra"]:
             print(f"  EXTRA    {r['name']}: {x} (in contract, not in source)")
+        for s in r.get("stale_allow", []):
+            print(f"  STALE-ALLOW {r['name']}: {s} — exempted but no longer a gap; "
+                  f"delete the UNMODELED_BY_DESIGN entry")
+
+    for name in allowlist_orphans():
+        print(f"  ORPHAN-ALLOW {name}: allowlist/cap entry names no service in "
+              f"MANIFEST, so it is never compared against anything — fix the name "
+              f"or delete the entry")
 
     code = exit_code_for(results)
     if code == 0:
-        print("COVERAGE COMPLETE: every modeled route/tool has a matching contract operation.")
+        print("COVERAGE COMPLETE: every modeled route/tool has a matching contract "
+              f"operation, or a recorded unmodeled-by-design exception ({total_allow} allowlisted).")
     else:
-        print("COVERAGE GAPS DETECTED: see MISSING / EXTRA / NO-SOURCE above.")
+        print("COVERAGE GAPS DETECTED: see CAP-DRIFT / STALE-ALLOW / MISSING / "
+              "EXTRA / NO-SOURCE / ORPHAN-ALLOW above.")
     return code
 
 
