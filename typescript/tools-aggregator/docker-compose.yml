@@ -1,5 +1,17 @@
 version: "3.8"
 
+# This stack is an alternative to the native host tier, not a side-by-side
+# run. Every port it publishes (3100, 3102, 3210, 3400, 3500) is also bound by
+# a native nexus service while that tier is up — verified 2026-12-01: conduit-mcp
+# pid 1800666 on :3100, nebula-mcp on :3102, tools-aggregator on :3210,
+# tackle-mcp on :3400, role-memory-srv on :3500. Stop the native tier before
+# `docker compose up`, or the publish fails with "address already in use".
+#
+# Only HTTP MCPs are defined here. knowledge-mcp, vision-mcp, terrain-mcp and
+# peb-mcp are stdio servers with no Dockerfile; the aggregator reaches them
+# through the stdio→SSE mcp-bridge (ports 3131/3132/3134/3133), which runs as a
+# systemd unit outside this file.
+
 services:
   # MCP Services
   conduit-mcp:
@@ -23,7 +35,7 @@ services:
       context: ./nexus/typescript/tackle-mcp
       dockerfile: Dockerfile
     ports:
-      - "3101:3101"
+      - "3400:3400"
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
@@ -40,62 +52,6 @@ services:
       dockerfile: Dockerfile
     ports:
       - "3102:3102"
-    environment:
-      - NODE_ENV=production
-      - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
-    depends_on:
-      - postgres
-    networks:
-      - nexus
-
-  knowledge-mcp:
-    build:
-      context: ./nexus/typescript/knowledge-mcp
-      dockerfile: Dockerfile
-    ports:
-      - "3103:3103"
-    environment:
-      - NODE_ENV=production
-      - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
-    depends_on:
-      - postgres
-    networks:
-      - nexus
-
-  terrain-mcp:
-    build:
-      context: ./nexus/typescript/terrain-mcp
-      dockerfile: Dockerfile
-    ports:
-      - "3104:3104"
-    environment:
-      - NODE_ENV=production
-      - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
-    depends_on:
-      - postgres
-    networks:
-      - nexus
-
-  vision-mcp:
-    build:
-      context: ./nexus/typescript/vision-mcp
-      dockerfile: Dockerfile
-    ports:
-      - "3105:3105"
-    environment:
-      - NODE_ENV=production
-      - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
-    depends_on:
-      - postgres
-    networks:
-      - nexus
-
-  peb-mcp:
-    build:
-      context: ./nexus/typescript/peb-mcp
-      dockerfile: Dockerfile
-    ports:
-      - "3106:3106"
     environment:
       - NODE_ENV=production
       - DATABASE_URL=postgres://pguser:pgpass@postgres:5432/nexus
@@ -132,12 +88,15 @@ services:
       - TOOLS_AGGREGATOR_PORT=3210
       - TOOLS_AGGREGATOR_HOST=0.0.0.0
       - CONDUIT_MCP_URL=http://conduit-mcp:3100
-      - TACKLE_MCP_URL=http://tackle-mcp:3101
+      - TACKLE_MCP_URL=http://tackle-mcp:3400
       - NEBULA_MCP_URL=http://nebula-mcp:3102
-      - KNOWLEDGE_MCP_URL=http://knowledge-mcp:3103
-      - TERRAIN_MCP_URL=http://terrain-mcp:3104
-      - VISION_MCP_URL=http://vision-mcp:3105
-      - PEB_MCP_URL=http://peb-mcp:3106
+      # knowledge-mcp, vision-mcp, terrain-mcp and peb-mcp are stdio-only: they
+      # have no HTTP listener to address on this network. discovery.ts reaches
+      # them through the stdio→SSE mcp-bridge via MCP_BRIDGE_KNOWLEDGE_URL /
+      # MCP_BRIDGE_VISION_URL / MCP_BRIDGE_TERRAIN_URL / MCP_BRIDGE_PEB_URL
+      # (host bridge ports 3131 / 3132 / 3134 / 3133). The bridge runs as a
+      # systemd unit today, not as a service in this file, so there is no stable
+      # in-network URL to set here.
       - ROLE_MEMORY_URL=http://role-memory-srv:3500
     depends_on:
       - conduit-mcp
