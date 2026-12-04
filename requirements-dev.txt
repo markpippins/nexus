@@ -15,6 +15,11 @@ pytest>=8.4,<8.5
 # pin 6.x as the known-good current line).
 pytest-cov>=6.0,<7.0
 
+# psycopg2 — python/tackle/agent_scheduler_runner.py imports it at module level
+# (the scheduler is a DB process). The scheduler suites are hermetic, but
+# collection needs the import, so the sonar job and a fresh dev box need it.
+psycopg2-binary>=2.9,<3.0
+
 # PyYAML — fleet-manifest-from-ansible.py reads the osmium ansible source
 # (inventory.yml + fleet-state.yml sidecar); the mesh suite imports the
 # module, so the dependency is load-bearing for CI, not optional.
