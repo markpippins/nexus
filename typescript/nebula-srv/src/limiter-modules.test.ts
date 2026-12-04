@@ -42,6 +42,10 @@ let base = '';
 
 beforeAll(async () => {
   const app = express();
+  // Sonar S5689: the default X-Powered-By header fingerprints the framework on
+  // every response. The real server disables it; this throwaway test app must
+  // too, or the scanner raises a security hotspot against the suite itself.
+  app.disable("x-powered-by");
   for (const [name, limiter] of limiters) {
     app.get(`/${name}`, limiter, (_req, res) => {
       res.status(200).json({ ok: true });
