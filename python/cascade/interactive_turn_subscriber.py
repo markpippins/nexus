@@ -43,10 +43,11 @@ import select
 import signal
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 # ── Path setup ──────────────────────────────────────────────────────
 try:
@@ -86,6 +87,31 @@ ASSEMBLY_FALLBACK_POSTED_BY_ID = os.getenv(
     "ASSEMBLY_FALLBACK_POSTED_BY_ID",
     "af069ff6-760c-44cb-a0d4-11517164169b",  # engineer — legacy C1 default
 )
+
+# ── PostgreSQL LISTEN connection ────────────────────────────────────
+# application_name tags the LISTEN connection so liveness probes (nebula-srv
+# /api/cascade/subscriber-status via pg_stat_activity) can tell whether the
+# subscriber daemon is alive before a user sends a message. It is a module
+# constant, not a literal, so tests can give their connection a unique name:
+# a test that kills a backend must never be able to target the live daemon.
+PG_APPLICATION_NAME = os.getenv(
+    "CASCADE_PG_APPLICATION_NAME", "cascade-interactive-turn",
+)
+_PG_LISTEN_CHANNEL = "duality_session_events"
+
+# Reconnect backoff: start at 1s, double to a 30s ceiling, reset after a
+# connection has been established. Never retries a fixed 1s loop: the outage
+# this replaces logged 72k identical errors overnight without recovering.
+_PG_RECONNECT_BASE_S = 1.0
+_PG_RECONNECT_MAX_S = 30.0
+
+# Bounded catch-up after a reconnect. NOTIFY is fire-and-forget — the trigger
+# fires, the payload goes nowhere — so events inserted while the connection
+# was down are never re-delivered and must be swept from the durable log. The
+# window is deliberately bounded: a subscriber that was down for days must not
+# replay days of stale turns. Skipped events stay in the log and are logged.
+CATCHUP_MAX_AGE_S = int(os.getenv("CASCADE_CATCHUP_MAX_AGE_S", "900"))
+CATCHUP_LIMIT = int(os.getenv("CASCADE_CATCHUP_LIMIT", "1000"))
 
 # ── Logging ─────────────────────────────────────────────────────────
 
@@ -1579,6 +1605,250 @@ async def _handle_session_event(
 
 
 # ═══════════════════════════════════════════════════════════════════════
+#  PostgreSQL LISTEN connection — reconnect + catch-up
+# ═══════════════════════════════════════════════════════════════════════
+
+def _connect_pg_listen() -> Any:
+    """Open an autocommit connection LISTENing on the session-event channel.
+
+    Imported lazily so this module stays importable (for tests and tooling)
+    where psycopg2 is not installed, and so a missing driver fails with an
+    actionable message rather than a bare ImportError.
+    """
+    try:
+        import psycopg2
+        import psycopg2.extensions
+    except ImportError as e:
+        _log("FATAL: %s — install with: pip install psycopg2-binary", e)
+        raise
+
+    conn = psycopg2.connect(
+        DATABASE_URL,
+        application_name=PG_APPLICATION_NAME,
+    )
+    conn.set_isolation_level(
+        psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
+    )
+    with conn.cursor() as cur:
+        cur.execute(f"LISTEN {_PG_LISTEN_CHANNEL};")
+    return conn
+
+
+def _pg_connection_dead(exc: BaseException) -> bool:
+    """True when exc means the LISTEN connection cannot be reused.
+
+    Only connection-level failures justify a reconnect: the server closed the
+    socket, or the fd is already gone. A statement error carries a pgcode and
+    is left to the caller's own handler — reconnecting on it would turn one
+    bad query into a reconnect storm.
+    """
+    if isinstance(exc, (OSError, ValueError)):
+        # select() on a closed fd raises ValueError("file descriptor cannot
+        # be a negative integer") or OSError(EBADF); neither is a statement
+        # error, and both leave the connection unusable.
+        return True
+    if type(exc).__module__.split(".")[0] == "psycopg2":
+        if type(exc).__name__ in ("InterfaceError", "OperationalError"):
+            return getattr(exc, "pgcode", None) is None
+    return False
+
+
+class _PgListener:
+    """Owns the PostgreSQL LISTEN connection and survives its death.
+
+    Regression: this loop used to catch the poll error, sleep 1s and retry
+    the same dead connection forever. psycopg2 does not heal a LISTEN
+    connection whose backend went away — the fd stays dead and every poll
+    re-raises — so recovery needs a *new* connection and a *new* LISTEN.
+
+    Reconnecting is only half of it. The V113 trigger NOTIFYs once, at INSERT
+    time; a notification emitted while nothing is listening is lost. So after
+    every reconnect the listener sweeps ``duality.session_events`` forward
+    from its watermark and dispatches what it missed within the bounded
+    window. Without that sweep the daemon would look healthy while silently
+    dropping every turn requested during the outage.
+    """
+
+    def __init__(
+        self,
+        conn: Any,
+        nc: Any,
+        dispatch: Callable[[Any, Any, str, int], Awaitable[None]],
+    ) -> None:
+        self.conn = conn
+        self.nc = nc
+        self.dispatch = dispatch
+        self.last_seq = 0
+        self.processed_count = 0
+        self.catchup_dispatched = 0
+        self.reconnect_count = 0
+
+    # ── startup ──
+
+    def prime_watermark(self) -> None:
+        """Start the catch-up cursor at the current end of the log.
+
+        Deliberate: a restart must not replay history. Only events inserted
+        after this process started are dispatch candidates; anything older
+        was already someone else's to handle (or is stale by now).
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM duality.session_events"
+            )
+            self.last_seq = int(cur.fetchone()[0] or 0)
+        _log("Catch-up watermark primed at seq %s", self.last_seq)
+
+    # ── main loop ──
+
+    async def run(self) -> None:
+        while not _shutdown.is_set():
+            try:
+                ready = select.select([self.conn], [], [], 0.5)
+            except (OSError, ValueError) as e:
+                _log("PG listen socket unusable (%s) — reconnecting", e)
+                await self._reconnect(str(e))
+                continue
+
+            try:
+                if ready[0]:
+                    self.conn.poll()
+            except Exception as e:  # noqa: BLE001 — classified below
+                if _pg_connection_dead(e):
+                    _log("PG listener connection lost (%s) — reconnecting", e)
+                    await self._reconnect(str(e))
+                    continue
+                _log("PG poll error: %s", e)
+                await asyncio.sleep(1)
+                continue
+
+            reconnected = False
+            while self.conn is not None and self.conn.notifies:
+                if _shutdown.is_set():
+                    break
+                notify = self.conn.notifies.pop(0)
+                if notify.channel != _PG_LISTEN_CHANNEL:
+                    continue
+                try:
+                    payload: dict[str, Any] = json.loads(notify.payload)
+                except json.JSONDecodeError as e:
+                    _log("Invalid PG payload: %s", e)
+                    continue
+                thread_id = payload.get("thread_id")
+                seq = payload.get("seq")
+                if not thread_id or seq is None:
+                    continue
+                _log("PG NOTIFY: session-event (thread=%s seq=%s)",
+                     str(thread_id)[:8], seq)
+                try:
+                    await self._dispatch_one(str(thread_id), int(seq))
+                except Exception as e:  # noqa: BLE001 — classified below
+                    if _pg_connection_dead(e):
+                        _log("PG connection died mid-event (%s) — reconnecting", e)
+                        await self._reconnect(str(e))
+                        reconnected = True
+                        break
+                    _log("Error processing PG notification: %s", e)
+                    _log(traceback.format_exc())
+
+            if reconnected:
+                continue
+            await asyncio.sleep(0.1)
+
+    async def _dispatch_one(self, thread_id: str, seq: int) -> None:
+        """Dispatch one event and advance the watermark past it."""
+        await self.dispatch(self.nc, self.conn, thread_id, seq)
+        self.processed_count += 1
+        if seq > self.last_seq:
+            self.last_seq = seq
+
+    # ── recovery ──
+
+    async def _reconnect(self, reason: str) -> None:
+        """Replace the dead LISTEN connection, then sweep the missed log."""
+        self._close_quietly()
+        delay = _PG_RECONNECT_BASE_S
+        while not _shutdown.is_set():
+            try:
+                self.conn = _connect_pg_listen()
+            except Exception as e:  # noqa: BLE001 — retried with backoff
+                _log("PG reconnect failed (%s); retrying in %.0fs", e, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _PG_RECONNECT_MAX_S)
+                continue
+            self.reconnect_count += 1
+            _log("PG reconnected after '%s' — re-LISTEN on '%s' (reconnect #%d)",
+                 reason, _PG_LISTEN_CHANNEL, self.reconnect_count)
+            await self._catch_up()
+            return
+
+    async def _catch_up(self) -> None:
+        """Dispatch events inserted while the LISTEN connection was down.
+
+        Bounded by age and row count so a long outage cannot resurrect a
+        backlog of stale turns; whatever falls outside the window is counted
+        and logged rather than replayed.
+        """
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    """SELECT seq, thread_id
+                         FROM duality.session_events
+                        WHERE seq > %s
+                          AND created_at > now() - make_interval(secs => %s)
+                        ORDER BY seq ASC
+                        LIMIT %s""",
+                    (self.last_seq, CATCHUP_MAX_AGE_S, CATCHUP_LIMIT),
+                )
+                rows = cur.fetchall()
+                cur.execute(
+                    "SELECT count(*) FROM duality.session_events WHERE seq > %s",
+                    (self.last_seq,),
+                )
+                missed_total = int(cur.fetchone()[0] or 0)
+        except Exception as e:  # noqa: BLE001 — classified below
+            # No reconnect from here: the next poll sees the dead connection
+            # straight away and reconnects from run(), so this path cannot
+            # recurse into itself when a fresh connection dies immediately.
+            _log("PG catch-up failed: %s", e)
+            return
+
+        if missed_total > len(rows):
+            _log("PG catch-up WARNING: %d event(s) older than %ds were not "
+                 "replayed — they remain in duality.session_events",
+                 missed_total - len(rows), CATCHUP_MAX_AGE_S)
+        if not rows:
+            return
+
+        _log("PG catch-up: %d event(s) missed while disconnected (seq %s..%s)",
+             len(rows), rows[0][0], rows[-1][0])
+        for seq, thread_id in rows:
+            if _shutdown.is_set():
+                return
+            try:
+                await self._dispatch_one(str(thread_id), int(seq))
+                self.catchup_dispatched += 1
+            except Exception as e:  # noqa: BLE001 — classified below
+                # A dead connection here is picked up by the next poll; any
+                # other error is the event's own and must not stop the sweep.
+                _log("Error dispatching catch-up event seq=%s: %s", seq, e)
+
+    # ── teardown ──
+
+    def _close_quietly(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn is None:
+            return
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001 — closing a dead socket must not raise
+            pass
+
+    def close(self) -> None:
+        self._close_quietly()
+
+
+# ═══════════════════════════════════════════════════════════════════════
 #  Main loop
 # ═══════════════════════════════════════════════════════════════════════
 # NATS is publish-only after P2 item 9: the subscriber emits
@@ -1600,88 +1870,34 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     was removed so there is no second ingress to double-deliver (item 5/10).
     """
     try:
-        import psycopg2
-        import psycopg2.extensions
-    except ImportError as e:
-        _log("FATAL: %s — install with: pip install psycopg2-binary", e)
-        sys.exit(1)
-
-    try:
         import nats
     except ImportError as e:
         _log("FATAL: %s — install with: pip install nats-py", e)
         sys.exit(1)
 
     # ── Connect to PostgreSQL ──
-    # application_name tags this connection so liveness probes (nebula-srv
-    # /api/cascade/subscriber-status → pg_stat_activity) can tell whether the
-    # subscriber daemon is alive before a user sends a message.
+    # _connect_pg_listen() opens the connection with PG_APPLICATION_NAME so
+    # liveness probes (nebula-srv /api/cascade/subscriber-status via
+    # pg_stat_activity) can tell whether the daemon is alive before a user
+    # sends a message, and LISTENs on the session-event channel.
     _log("Connecting to PostgreSQL...")
-    pg_conn = psycopg2.connect(
-        DATABASE_URL,
-        application_name="cascade-interactive-turn",
-    )
-    pg_conn.set_isolation_level(
-        psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
-    )
-    _log("PostgreSQL connected")
-
-    # ── LISTEN for session-event inserts (the durable dispatch source) ──
-    # P2 item 9: the event stream is the transport; Assembly comments are a
-    # projection. The V113 AFTER INSERT trigger NOTIFYs this channel with
-    # { thread_id, seq }; we fetch the typed envelope and dispatch from it.
-    _PG_LISTEN_CHANNEL = "duality_session_events"
-    cur = pg_conn.cursor()
-    cur.execute(f"LISTEN {_PG_LISTEN_CHANNEL};")
-    _log("Listening on PostgreSQL channel '%s' for session events",
-         _PG_LISTEN_CHANNEL)
+    pg_conn = _connect_pg_listen()
+    _log("PostgreSQL connected — LISTEN on '%s'", _PG_LISTEN_CHANNEL)
 
     # ── Connect to NATS (publish-only: conversation.turn.requested) ──
     _log("Connecting to NATS at %s...", NATS_URL)
     nc = await nats.connect(NATS_URL, name="interactive_turn_subscriber")
     _log("NATS connected (publish-only)")
 
-    processed_count = 0
     _log("Forum: %s | Harness: %s", FORUM_SLUG, HARNESS_SRV_URL)
 
-    # ── PG notification polling loop ──
-
-    async def poll_pg_notifications() -> None:
-        """Background task: poll PG for trigger notifications."""
-        nonlocal processed_count
-        while not _shutdown.is_set():
-            try:
-                ready = select.select([pg_conn], [], [], 0.5)
-                if ready[0]:
-                    pg_conn.poll()
-                while pg_conn.notifies:
-                    notify = pg_conn.notifies.pop(0)
-                    if notify.channel != _PG_LISTEN_CHANNEL:
-                        continue
-                    try:
-                        payload: dict[str, Any] = json.loads(notify.payload)
-                        thread_id = payload.get("thread_id")
-                        seq = payload.get("seq")
-                        if not thread_id or seq is None:
-                            continue
-                        _log("PG NOTIFY: session-event (thread=%s seq=%s)",
-                             str(thread_id)[:8], seq)
-                        await _handle_session_event(
-                            nc, pg_conn, str(thread_id), int(seq),
-                        )
-                        processed_count += 1
-                    except json.JSONDecodeError as e:
-                        _log("Invalid PG payload: %s", e)
-                    except Exception as e:
-                        _log("Error processing PG notification: %s", e)
-                        import traceback
-                        _log(traceback.format_exc())
-                await asyncio.sleep(0.1)
-            except Exception as e:
-                _log("PG poll error: %s", e)
-                await asyncio.sleep(1)
-
-    pg_task = asyncio.create_task(poll_pg_notifications())
+    # ── PG notification loop ──
+    # The listener owns the connection from here: it reconnects when the
+    # backend goes away and sweeps duality.session_events for events whose
+    # NOTIFY was dropped while it was disconnected (see _PgListener).
+    listener = _PgListener(pg_conn, nc, _handle_session_event)
+    listener.prime_watermark()
+    pg_task = asyncio.create_task(listener.run())
 
     # ── Wait for shutdown ──
     try:
@@ -1689,15 +1905,14 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     except asyncio.CancelledError:
         pass
     finally:
-        _log("Shutting down — %d events processed", processed_count)
+        _log("Shutting down — %d events processed", listener.processed_count)
         pg_task.cancel()
         try:
             await pg_task
         except asyncio.CancelledError:
             pass
         await nc.drain()
-        cur.close()
-        pg_conn.close()
+        listener.close()
         _log("Connections closed")
 
 
