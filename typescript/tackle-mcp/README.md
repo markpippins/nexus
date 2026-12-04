@@ -297,6 +297,7 @@ Proxies to `http://localhost:3500/refresh` (configurable via `MEMORY_SRV_URL` en
 | `MEMORY_SRV_URL` | `http://localhost:3500` | `memory.ts` | role-memory-srv URL for refresh proxy |
 | `TACKLE_PG_DSN` | `postgresql://pguser:pgpass@localhost:5432/nexus` | `db.ts` | PostgreSQL DSN (falls back to `CONDUIT_PG_DSN`) |
 | `CONDUIT_PG_DSN` | `postgresql://pguser:pgpass@localhost:5432/nexus` | `db.ts` | Fallback PG DSN |
+| `TACKLE_RESOLVE_TOKEN` | (unset) | `tackle-client.ts` | Shared secret forwarded to tackle-srv's gated `GET /config/ai/resolve/:role` (`x-tackle-resolve-token`). Without it that call returns 503. |
 
 ---
 
