@@ -122,7 +122,11 @@ resolve_models() {
     if [[ -n "$SYSMODEL" ]]; then
         _log "INFO" "SYSMODEL override in effect: $SYSMODEL"
     else
-        data=$(curl -s --max-time 10 "$TACKLE_SRV_URL/config/ai/resolve/$role" 2>/dev/null) || true
+        local resolve_hdr=""
+        if [[ -n "${TACKLE_RESOLVE_TOKEN:-}" ]]; then
+            resolve_hdr="x-tackle-resolve-token: ${TACKLE_RESOLVE_TOKEN}"
+        fi
+        data=$(curl -s --max-time 10 ${resolve_hdr:+-H "$resolve_hdr"} "$TACKLE_SRV_URL/config/ai/resolve/$role" 2>/dev/null) || true
         if [[ -z "$data" ]]; then
             _log "WARN" "tackle resolve role=$role unavailable — catalog-only chain"
         else
