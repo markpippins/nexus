@@ -34,6 +34,10 @@ sqlalchemy>=2.0,<3.0
 # BaseModels. The losm-store hermetic suite opens no database, but it cannot
 # even be collected without pydantic (scan run 47347522201 died exactly there).
 pydantic>=2.0,<3.0
+# pydantic-settings — fs-crawler's app/config.py subclasses BaseSettings, so the
+# safe_redis_op suite cannot be collected without it (scan run 47374958440 died
+# exactly there). fs-crawler pins 2.4.0; track that line here.
+pydantic-settings>=2.1,<3.0
 
 # fs-crawler import deps — app/database.py imports motor, redis and structlog
 # at module scope; the safe_redis_op suite cannot even collect without them.
