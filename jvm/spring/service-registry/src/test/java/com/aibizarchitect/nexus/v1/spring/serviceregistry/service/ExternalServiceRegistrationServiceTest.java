@@ -3,6 +3,8 @@ package com.aibizarchitect.nexus.v1.spring.serviceregistry.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -102,7 +104,7 @@ class ExternalServiceRegistrationServiceTest {
 
         when(serviceRepository.findByName(anyString())).thenReturn(Optional.of(testService));
         when(serviceRepository.save(any(Service.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(serviceTypeRepository.findByName("REST API")).thenReturn(Optional.of(testServiceType));
+        lenient().when(serviceTypeRepository.findByName("REST API")).thenReturn(Optional.of(testServiceType));
         // The deployment bridge only fires when a server identity is supplied,
         // so this stub is unused in the Service-only tests — mark it lenient.
         lenient().when(deploymentRepository.save(any(Deployment.class))).thenAnswer(inv -> {
@@ -112,6 +114,18 @@ class ExternalServiceRegistrationServiceTest {
             }
             return d;
         });
+    }
+
+    @Test
+    void deregister_archivesServiceAndMarksItInactive() {
+        testService.setActiveFlag(true);
+
+        boolean result = registrationService.deregisterService("svc-bridge-test");
+
+        assertTrue(result);
+        assertEquals("ARCHIVED", testService.getStatus());
+        assertFalse(testService.getActiveFlag());
+        verify(serviceRepository).save(testService);
     }
 
     @Test

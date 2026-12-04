@@ -9,6 +9,7 @@
 
 import type { HttpContext } from '@adonisjs/core/http'
 import { q, qT } from '#services/nebula_helpers'
+import { apiKeyForImport, apiKeyForUpsert, maskProvider } from '#services/tackle_ai_masking'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -92,7 +93,9 @@ export default class TackleAiController {
       q('SELECT * FROM config_bundle ORDER BY role, priority ASC', [], CONN),
     ])
     return {
-      providers: providers.rows,
+      // Same policy as tackle-srv (PR #1130): the snapshot is a browsable
+      // surface, so provider credentials never leave it in plaintext.
+      providers: providers.rows.map(maskProvider),
       harnesses: harnesses.rows,
       models: models.rows,
       roles: roles.rows,
@@ -167,6 +170,14 @@ export default class TackleAiController {
       const { default: db } = await import('@adonisjs/lucid/services/db')
       const trx = await db.connection('tackle').transaction()
       try {
+        // The snapshot this import is fed came out of the masked read
+        // surfaces, so remember the stored keys before the delete and
+        // reinstate them for masked rows — an export → import round-trip must
+        // not wipe every provider credential.
+        const prior = await qT(trx, 'SELECT id, api_key FROM providers')
+        const storedKeys = new Map<string, string | null>(
+          (prior.rows as Array<{ id: string; api_key: string | null }>).map((row) => [row.id, row.api_key ?? null])
+        )
         await qT(trx, 'DELETE FROM config_bundle')
         await qT(trx, 'DELETE FROM models')
         await qT(trx, 'DELETE FROM harnesses')
@@ -176,7 +187,7 @@ export default class TackleAiController {
           await qT(trx,
             `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
-            [p.id, p.name, p.type, p.endpoint_url ?? null, p.api_key ?? null, p.config_json ?? '{}', now]
+            [p.id, p.name, p.type, p.endpoint_url ?? null, apiKeyForImport(p.api_key, storedKeys, p.id), p.config_json ?? '{}', now]
           )
         }
         for (const h of harnesses || []) {
@@ -230,13 +241,13 @@ export default class TackleAiController {
   // ── Providers ──────────────────────────────────────────────────
   async listProviders(_ctx: HttpContext) {
     const r = await q('SELECT * FROM providers ORDER BY name', [], CONN)
-    return r.rows
+    return r.rows.map(maskProvider)
   }
 
   async getProvider({ params, response }: HttpContext) {
     const r = await q('SELECT * FROM providers WHERE id = $1', [params.id], CONN)
     if (r.rows.length === 0) return response.status(404).json({ error: 'Provider not found' })
-    return response.json(r.rows[0])
+    return response.json(maskProvider(r.rows[0]))
   }
 
   async upsertProvider({ request, response }: HttpContext) {
@@ -245,14 +256,18 @@ export default class TackleAiController {
       return response.status(400).json({ error: 'id, name, and type are required' })
     }
     const now = new Date().toISOString()
+    // The UI saves back what it was shown, so a masked api_key means
+    // "unchanged" — overwriting it with the mask would destroy the key.
+    const key = apiKeyForUpsert(api_key)
     await q(
       `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
        ON CONFLICT(id) DO UPDATE SET
          name = EXCLUDED.name, type = EXCLUDED.type,
-         endpoint_url = EXCLUDED.endpoint_url, api_key = EXCLUDED.api_key,
+         endpoint_url = EXCLUDED.endpoint_url,
+         api_key = CASE WHEN $8 THEN providers.api_key ELSE EXCLUDED.api_key END,
          config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at`,
-      [id, name, type, endpoint_url ?? null, api_key ?? null, config_json ?? '{}', now],
+      [id, name, type, endpoint_url ?? null, key.apiKey, config_json ?? '{}', now, key.keepExisting],
       CONN
     )
     return response.json({ saved: true, id })

@@ -285,7 +285,8 @@ jobs:
             --include=src/child-process.ts \
             --include=src/codex-cli.ts \
             --include=src/agy-cli.ts \
-            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts'
+            --include=src/terminal.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts'
           cd ../..
           if [ ! -s coverage/harness-raw/lcov.info ]; then
             echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
@@ -302,11 +303,13 @@ jobs:
 
       - name: Generate nebula-srv coverage (vitest → lcov)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The write-time attestation idempotency module is a pure, import-safe
-        # contract with no DB imports; its suite is the only nebula src test
-        # this step needs, so it stays fast and hermetic. @vitest/coverage-v8 is
-        # a committed devDependency (it used to be an ad-hoc install here, and
-        # a failed install silently produced no report).
+        # Both suites are hermetic: the attestation-idempotency contract is
+        # pure, and the routes suite builds the real Express router over a
+        # scripted Pool (no DB, no network), covering the requirement cascade
+        # deletes, the agent-record point read, artifact-provenance writes and
+        # the blueprint-ref validation. @vitest/coverage-v8 is a committed
+        # devDependency (it used to be an ad-hoc install here, and a failed
+        # install silently produced no report).
         run: |
           mkdir -p coverage
           cd typescript/nebula-srv
@@ -315,9 +318,11 @@ jobs:
           # @vitest/coverage-v8.
           npm ci --no-audit --no-fund
           npx vitest run src/attestation-idempotency.test.ts \
+            src/routes-http-delete-provenance.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
+            --coverage.include=src/routes.ts \
             --coverage.reporter=lcovonly
           cd ../..
           if [ ! -s coverage/nebula-raw/lcov.info ]; then

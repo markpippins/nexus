@@ -10,8 +10,10 @@ const TACKLE_SRV = process.env.TACKLE_SRV_URL || "http://localhost:3410";
 
 // ── HTTP helpers ─────────────────────────────────────────────────
 
-async function get(path: string): Promise<any> {
-  const res = await fetch(`${TACKLE_SRV}${path}`);
+async function get(path: string, extraHeaders: Record<string, string> = {}): Promise<any> {
+  const res = await fetch(`${TACKLE_SRV}${path}`, {
+    headers: { Accept: "application/json", ...extraHeaders },
+  });
   if (res.status === 404) return null;
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -197,8 +199,18 @@ export async function deleteConfigBundle(id: string): Promise<any> {
 
 // ── Resolved Config ────────────────────────────────────────────
 
+/**
+ * tackle-srv gates `/config/ai/resolve/:role` behind TACKLE_RESOLVE_TOKEN
+ * because the response carries a real provider api_key. Forward our copy of
+ * the secret; when it is unset upstream answers 503 and that error surfaces
+ * here instead of silently returning a key-less config.
+ */
 export async function getResolvedRoleConfig(role: string): Promise<any> {
-  return get(`/config/ai/resolve/${encodeURIComponent(role)}`);
+  const token = (process.env.TACKLE_RESOLVE_TOKEN || "").trim();
+  return get(
+    `/config/ai/resolve/${encodeURIComponent(role)}`,
+    token ? { "x-tackle-resolve-token": token } : {},
+  );
 }
 
 // ── Failure Recovery ───────────────────────────────────────────

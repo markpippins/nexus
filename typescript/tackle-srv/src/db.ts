@@ -1153,28 +1153,50 @@ export interface ConfigValidationWarning {
 }
 
 // ── Providers ─────────────────────────────────────────────────────
+//
+// providers.api_key is a cleartext TEXT column. The only consumer that needs
+// the real value is the resolved-config channel agent_chat reads
+// (getResolvedRoleConfig below). Every browsable surface — the full config
+// snapshot, the provider list, a single provider — returns the mask instead:
+// this service listens on all interfaces, sends permissive CORS headers and
+// has no auth, so a plaintext key served here is readable by anything that
+// can reach the port and ends up in browsers, logs and screen shares.
+export const MASKED_API_KEY = "***REDACTED***";
+
+function maskApiKey<T extends { api_key?: string | null }>(row: T): T {
+  if (!row || !row.api_key) return row;
+  return { ...row, api_key: MASKED_API_KEY };
+}
 
 export async function getAIProviders(): Promise<AIProviderRow[]> {
-  return qAll("SELECT * FROM providers ORDER BY name");
+  return (await qAll("SELECT * FROM providers ORDER BY name")).map(maskApiKey);
 }
 
 export async function getAIProvider(id: string): Promise<AIProviderRow | undefined> {
-  return qOne("SELECT * FROM providers WHERE id = @id", { id });
+  const row = await qOne("SELECT * FROM providers WHERE id = @id", { id });
+  return row ? maskApiKey(row) : undefined;
 }
 
 export async function upsertAIProvider(
   p: Partial<AIProviderRow> & { id: string; name: string; type: string },
 ): Promise<void> {
   const now = new Date().toISOString();
+  // Callers round-trip what GET handed them, so a masked key means "unchanged",
+  // never "store the mask": overwriting it here would destroy the credential
+  // the first time the UI saved an unrelated provider field.
+  const masked = p.api_key === MASKED_API_KEY;
   await qRun(
     `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
      VALUES (@id, @name, @type, @endpoint_url, @api_key, @config_json, @created_at, @updated_at)
      ON CONFLICT(id) DO UPDATE SET
        name = EXCLUDED.name, type = EXCLUDED.type,
-       endpoint_url = EXCLUDED.endpoint_url, api_key = EXCLUDED.api_key,
+       endpoint_url = EXCLUDED.endpoint_url,
+       api_key = CASE WHEN @masked THEN providers.api_key ELSE EXCLUDED.api_key END,
        config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at`,
     {
-      ...p, endpoint_url: p.endpoint_url ?? null, api_key: p.api_key ?? null,
+      ...p, endpoint_url: p.endpoint_url ?? null,
+      api_key: masked ? null : p.api_key ?? null,
+      masked,
       config_json: p.config_json ?? "{}",
       created_at: p.created_at ?? now, updated_at: now,
     }
@@ -2715,6 +2737,14 @@ export async function importAIConfig(
   const now = new Date().toISOString();
 
   await withTransaction(async (client) => {
+    // This import deletes and re-inserts every provider, and the snapshot it
+    // is fed came out of GET /config/ai — i.e. with masked keys. Remember the
+    // stored keys first and reinstate them for masked rows, so an export →
+    // import round-trip cannot wipe every provider credential.
+    const storedKeys = new Map<string, string | null>();
+    const prior = await client.query("SELECT id, api_key FROM providers");
+    for (const r of prior.rows) storedKeys.set(r.id, r.api_key ?? null);
+
     await tRun(client, "DELETE FROM config_bundle");
     await tRun(client, "DELETE FROM models");
     await tRun(client, "DELETE FROM harnesses");
@@ -2725,7 +2755,10 @@ export async function importAIConfig(
         `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
          VALUES (@id, @name, @type, @endpoint_url, @api_key, @config_json, @created_at, @updated_at)`,
         { id: p.id, name: p.name, type: p.type, endpoint_url: p.endpoint_url ?? null,
-          api_key: p.api_key ?? null, config_json: p.config_json ?? "{}",
+          api_key: p.api_key === MASKED_API_KEY
+            ? storedKeys.get(p.id) ?? null
+            : p.api_key ?? null,
+          config_json: p.config_json ?? "{}",
           created_at: p.created_at || now, updated_at: now }
       );
       pCount++;
@@ -2844,6 +2877,11 @@ export interface ResolvedFallbackModel {
   timeout_ms: number | null;
 }
 
+// NOTE: unlike every other provider-facing read this one deliberately returns
+// the REAL api_key — it is the machine credential channel python/tackle's
+// agent_chat uses to call the provider directly. Do not mask it here; lock the
+// endpoint down (auth, loopback bind) instead. tackle-seeds already warns
+// agents never to call /config/ai/resolve/:role for this reason.
 export async function getResolvedRoleConfig(role: string): Promise<ResolvedRoleConfig | null> {
   const row = await qOne(
     `SELECT cb.id            AS bundle_id,
