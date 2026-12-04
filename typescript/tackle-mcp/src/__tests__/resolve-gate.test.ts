@@ -10,7 +10,6 @@ vi.mock("../tackle-client", () => ({
 
 import { createResolveRouter } from "../routes/resolve";
 import { getResolvedRoleConfig } from "../tackle-client";
-import { decideResolveAuth, RESOLVE_TOKEN_HEADER } from "../resolve-auth";
 
 const app = express();
 app.use(express.json());
@@ -37,37 +36,8 @@ afterEach(() => {
   else process.env.TACKLE_RESOLVE_TOKEN = savedToken;
 });
 
-describe("decideResolveAuth (tackle-mcp copy)", () => {
-  it("fails closed when the service has no token configured", () => {
-    const decision = decideResolveAuth("anything", "");
-    expect(decision.ok).toBe(false);
-    if (!decision.ok) expect(decision.status).toBe(503);
-  });
-
-  it("rejects a missing token once one is configured", () => {
-    for (const presented of [undefined, null, "", "   "]) {
-      const decision = decideResolveAuth(presented, "s3cret");
-      expect(decision.ok).toBe(false);
-      if (!decision.ok) expect(decision.status).toBe(401);
-    }
-  });
-
-  it("rejects a wrong token of either length", () => {
-    for (const presented of ["wrong", "s3cret-but-longer", "s3cre"]) {
-      const decision = decideResolveAuth(presented, "s3cret");
-      expect(decision.ok).toBe(false);
-      if (!decision.ok) expect(decision.status).toBe(403);
-    }
-  });
-
-  it("accepts the configured token, ignoring surrounding whitespace", () => {
-    expect(decideResolveAuth("s3cret", "s3cret")).toEqual({ ok: true });
-    expect(decideResolveAuth("  s3cret\n", "s3cret")).toEqual({ ok: true });
-  });
-});
-
 describe("GET /config/ai/resolve/:role gate", () => {
-  it("returns 503 — never the config — when TACKLE_RESOLVE_TOKEN is unset", async () => {
+  it("answers 503 — never the config — when the service has no token", async () => {
     const res = await request(app).get("/config/ai/resolve/sysadmin");
 
     expect(res.status).toBe(503);
@@ -76,23 +46,31 @@ describe("GET /config/ai/resolve/:role gate", () => {
     expect(getResolvedRoleConfig).not.toHaveBeenCalled();
   });
 
-  it("returns 401 without the header, even when the role exists", async () => {
+  it("answers 401 without the header, and 401 for a blank one", async () => {
     process.env.TACKLE_RESOLVE_TOKEN = "s3cret";
-    const res = await request(app).get("/config/ai/resolve/sysadmin");
 
-    expect(res.status).toBe(401);
-    expect(res.body.api_key).toBeUndefined();
+    for (const attempt of [
+      request(app).get("/config/ai/resolve/sysadmin"),
+      request(app).get("/config/ai/resolve/sysadmin").set("x-tackle-resolve-token", "   "),
+    ]) {
+      const res = await attempt;
+      expect(res.status).toBe(401);
+      expect(res.body.api_key).toBeUndefined();
+    }
     expect(getResolvedRoleConfig).not.toHaveBeenCalled();
   });
 
-  it("returns 403 for a wrong token", async () => {
+  it("answers 403 for a wrong token, whatever its length", async () => {
     process.env.TACKLE_RESOLVE_TOKEN = "s3cret";
-    const res = await request(app)
-      .get("/config/ai/resolve/sysadmin")
-      .set(RESOLVE_TOKEN_HEADER, "guess");
 
-    expect(res.status).toBe(403);
-    expect(res.body.api_key).toBeUndefined();
+    for (const guess of ["guess", "s3cret-but-longer", "s3cre"]) {
+      const res = await request(app)
+        .get("/config/ai/resolve/sysadmin")
+        .set("x-tackle-resolve-token", guess);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/Invalid x-tackle-resolve-token/);
+      expect(res.body.api_key).toBeUndefined();
+    }
     expect(getResolvedRoleConfig).not.toHaveBeenCalled();
   });
 
@@ -100,7 +78,7 @@ describe("GET /config/ai/resolve/:role gate", () => {
     process.env.TACKLE_RESOLVE_TOKEN = "s3cret";
     const res = await request(app)
       .get("/config/ai/resolve/sysadmin")
-      .set(RESOLVE_TOKEN_HEADER, "s3cret");
+      .set("x-tackle-resolve-token", "  s3cret  ");
 
     expect(res.status).toBe(200);
     expect(res.body.api_key).toBe("nvapi-live-secret");
@@ -108,16 +86,15 @@ describe("GET /config/ai/resolve/:role gate", () => {
     expect(getResolvedRoleConfig).toHaveBeenCalledWith("sysadmin");
   });
 
-  it("returns 404 for a role with no active bundle, still behind the gate", async () => {
+  it("returns 404 for a role with no active bundle, and still refuses without the token", async () => {
     process.env.TACKLE_RESOLVE_TOKEN = "s3cret";
     vi.mocked(getResolvedRoleConfig).mockResolvedValue(null);
 
-    const denied = await request(app).get("/config/ai/resolve/nobody");
-    expect(denied.status).toBe(401);
+    expect((await request(app).get("/config/ai/resolve/nobody")).status).toBe(401);
 
     const authorized = await request(app)
       .get("/config/ai/resolve/nobody")
-      .set(RESOLVE_TOKEN_HEADER, "s3cret");
+      .set("x-tackle-resolve-token", "s3cret");
     expect(authorized.status).toBe(404);
     expect(authorized.body.error).toMatch(/No config found for role 'nobody'/);
   });
