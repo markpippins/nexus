@@ -87,15 +87,39 @@ jobs:
         # fails the step: the scanner skips an absent report silently and the
         # gate then measures 0 for Python.
         run: |
-          python3 -c "import pytest_cov" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
+          # The set of test-only import deps (sqlalchemy, motor, redis,
+          # structlog) rides the same requirements file; check the whole set so
+          # a runner that already has pytest-cov still gets the newer ones.
+          python3 -c "import pytest_cov, sqlalchemy, motor, redis, structlog, pydantic, pydantic_settings" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
           mkdir -p coverage
-          python3 -m pytest bin/tests/test_mesh_register_probe.py python/absorb/tests/test_emitter.py \
+          PYTHONPATH=python/absorb:python python3 -m pytest \
+            bin/tests/test_mesh_register_probe.py \
+            python/absorb/tests/test_emitter.py \
             --cov=python/absorb \
             --cov-report=xml:coverage/python.xml \
             --cov-report=lcov:coverage/python.lcov \
             --cov-report=term-missing -q
           if [ ! -s coverage/python.xml ]; then
             echo "::error::coverage/python.xml missing or empty — Sonar would record no Python coverage"
+            exit 1
+          fi
+
+      - name: Generate absorb_candidates coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The Ollama endpoint fix (#1007) is 10 new-code lines and its suite was
+        # never fed to Sonar. Its own report/step keeps the Cobertura <source>
+        # unambiguous: the package imports as `absorb_candidates.*` from the
+        # repo root while `absorb.core` lives one directory over.
+        run: |
+          mkdir -p coverage
+          PYTHONPATH=python/absorb:python python3 -m pytest \
+            python/absorb/tests/test_absorb_candidates_ollama_endpoint.py \
+            python/absorb_candidates/test_loads_loose.py \
+            --cov=python/absorb_candidates \
+            --cov-report=xml:coverage/python-absorb-candidates.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-absorb-candidates.xml ]; then
+            echo "::error::coverage/python-absorb-candidates.xml missing or empty — Sonar would record no absorb_candidates coverage"
             exit 1
           fi
 
@@ -114,11 +138,84 @@ jobs:
           PYTHONPATH=python python3 -m pytest \
             python/tackle/tests/test_scheduler_runner.py \
             python/tackle/tests/test_scheduler_probe.py \
+            python/tackle/tests/test_intent_requirement_promote.py \
             --cov=tackle.agent_scheduler_runner \
+            --cov=tackle.intent_requirement_promote \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-tackle.xml ]; then
             echo "::error::coverage/python-tackle.xml missing or empty — Sonar would record no Tackle coverage"
+            exit 1
+          fi
+
+      - name: Generate losm-store coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The W2a/V187 repository and canonical-bridge cutover is 45 new-code
+        # lines. The package's other suites need live PostgreSQL (house
+        # convention), so they cannot run here; the hermetic suite drives the
+        # repository with a fake Session and covers the projection/fallback
+        # paths. Engine construction is pointed at in-memory SQLite by the test
+        # module so no client library is required.
+        run: |
+          mkdir -p coverage
+          # losm_store imports losm_ir, whose models are pydantic BaseModels, so
+          # collection needs pydantic even though this suite opens no database.
+          # The runner is persistent and the earlier requirements step skips pip
+          # whenever *its* import list is already satisfied, so pydantic has to
+          # be checked here or the scan dies at collection (run 47347522201).
+          python3 -c "import pydantic" 2>/dev/null \
+            || python3 -m pip install --break-system-packages "pydantic>=2.0,<3.0"
+          PYTHONPATH=python/vision/losm-store/src:python/vision/losm-ir/src \
+            python3 -m pytest \
+            python/vision/losm-store/tests/test_repository_hermetic.py \
+            --cov=python/vision/losm-store/src \
+            --cov-report=xml:coverage/python-losm.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-losm.xml ]; then
+            echo "::error::coverage/python-losm.xml missing or empty — Sonar would record no losm coverage"
+            exit 1
+          fi
+
+      - name: Generate fs-crawler coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # safe_redis_op was restored in #1005; its suite was never fed to
+        # Sonar, so the helper's 17 new-code lines measured 0. The test inserts
+        # the app dir on sys.path itself (script/module import parity).
+        run: |
+          mkdir -p coverage
+          # app/config.py subclasses pydantic_settings.BaseSettings, so collection
+          # needs pydantic-settings on top of the motor/redis/structlog imports the
+          # safe_redis_op suite already relies on. Check it here rather than trust
+          # the earlier requirements step, which skips pip when its own guard passes
+          # (scan run 47374958440 failed exactly this way).
+          python3 -c "import pydantic_settings" 2>/dev/null \
+            || python3 -m pip install --break-system-packages "pydantic-settings>=2.1,<3.0"
+          python3 -m pytest \
+            python/fs/fs-crawler/tests/test_safe_redis_op.py \
+            --cov=python/fs/fs-crawler/app \
+            --cov-report=xml:coverage/python-fs.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-fs.xml ]; then
+            echo "::error::coverage/python-fs.xml missing or empty — Sonar would record no fs-crawler coverage"
+            exit 1
+          fi
+
+      - name: Generate conduit db_adapter coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # detect_expired_tickets' generation identity (#1026) is 14 new-code
+        # lines with no coverage data behind them. The focused fake-connection
+        # suite raises the module from 14% to high enough to cover the change;
+        # the rest of conduit's DB surface stays uncovered by design.
+        run: |
+          mkdir -p coverage
+          PYTHONPATH=python/conduit \
+            python3 -m pytest \
+            python/conduit/tests/test_expiry_generation_payload.py \
+            --cov=python/conduit \
+            --cov-report=xml:coverage/python-conduit.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-conduit.xml ]; then
+            echo "::error::coverage/python-conduit.xml missing or empty — Sonar would record no conduit coverage"
             exit 1
           fi
 
