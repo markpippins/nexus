@@ -1,5 +1,6 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway (moleculer-web) — moleculer port of tackle-srv (:4410).
@@ -45,7 +46,7 @@ import ApiGateway from "moleculer-web";
  */
 
 
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
 
@@ -54,7 +55,7 @@ export default class ApiService extends Service {
       mixins: [ApiGateway],
 
       settings: {
-        port: process.env.SERVICE_PORT || 4410,
+        port: Number(process.env.SERVICE_PORT) || 4410,
         ip: "0.0.0.0",
 
         routes: [
@@ -160,14 +161,14 @@ export default class ApiService extends Service {
             "GET /tasks/inspector/dispatch": "tackle.dispatch",
             // Registered LAST: catch-alls into the verbatim Express app for
             // everything the literals don't name (unmatched paths, GET-only
-            // routes hit with other methods). `(.*)` = path-to-regexp 3.x
+            // routes hit with other methods). `{*splat}` = path-to-regexp 8.x
             // catch-all; bare `/` is a separate alias. Without these,
             // moleculer-web answers unmatched requests with its JSON
             // NotFoundError envelope instead of the incumbent's
             // Express-default HTML 404 — and dispatch that exhausts the
             // stack used to resolve early, yielding 200-empty.
             "* /": "tackle.dispatch",
-            "* /(.*)": "tackle.dispatch",
+            "* /{*splat}": "tackle.dispatch",
             },
 
             onBeforeCall(ctx: any, route: any, req: any, res: any) {
