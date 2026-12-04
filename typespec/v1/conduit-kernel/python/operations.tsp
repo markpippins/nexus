@@ -146,6 +146,11 @@ namespace org.nexus.conduitkernel {
   @doc("List all sessions. Query param: running_only (boolean).")
   op listSessions(@query running_only?: boolean): SessionListResponse | unknown;
 
+  @route("/api/sessions")
+  @get
+  @doc("List all sessions at /api/sessions. Same handler as listSessions(); serves the bare path the legacy router answers only with a trailing slash (issue #1112). Query param: running_only (boolean).")
+  op listSessionsAtPrefixedPath(@query running_only?: boolean): SessionListResponse | unknown;
+
   @route("/api/running")
   @get
   @doc("Get currently running sessions.")

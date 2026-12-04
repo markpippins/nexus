@@ -15,8 +15,8 @@
     "dotenv": "^16.4.5",
     "express": "^4.21.0",
     "express-rate-limit": "^7.5.1",
-    "moleculer": "^0.14.34",
-    "moleculer-web": "^0.10.7",
+    "moleculer": "^0.15.2",
+    "moleculer-web": "^0.11.0",
     "nats": "^2.29.3",
     "pg": "^8.13.0"
   },
@@ -32,5 +32,10 @@
     "ts-jest": "^29.1.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "glob@^13.0.6": {
+      "minimatch": "^11.0.1"
+    }
   }
 }

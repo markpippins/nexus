@@ -26,4 +26,20 @@ namespace org.nexus.pebkernel {
   @get
   @doc("Current PEB state digest (Merkle root, per-document hashes, decision hash).")
   op stateHash(): PebStateHashResponse;
+
+  // ========================================================================
+  // Capabilities — the tool surface this kernel is willing to execute.
+  // The payload shape is controller-defined, so the bodies stay `unknown`
+  // rather than inventing a schema the kernel does not enforce.
+  // ========================================================================
+
+  @route("/api/v1/peb/capabilities")
+  @post
+  @doc("Register a tool capability on this kernel.")
+  op registerCapability(@body body: unknown): unknown;
+
+  @route("/api/v1/peb/capabilities")
+  @get
+  @doc("List the capabilities registered on this kernel.")
+  op listCapabilities(): unknown;
 }

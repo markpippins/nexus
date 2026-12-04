@@ -24,9 +24,19 @@ namespace org.nexus.substance {
   // ========================================================================
 
   @route("/segment-sets")
+  @get
+  @doc("List segment sets (paged via `limit` / `offset` query parameters).")
+  op listSegmentSets(): SegmentSetOut[] | unknown;
+
+  @route("/segment-sets")
   @post
   @doc("Create a segment set.")
   op createSegmentSet(@body body: unknown): SegmentSetOut | unknown;
+
+  @route("/segment-sets/from-segments")
+  @post
+  @doc("Create a segment set from pre-computed discourse-arc segments (segments_history + members, all-or-nothing).")
+  op createSegmentSetFromSegments(@body body: unknown): SegmentSetOut | unknown;
 
   @route("/segment-sets/{segment_set_id}")
   @get
