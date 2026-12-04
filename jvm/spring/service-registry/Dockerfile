@@ -4,16 +4,17 @@
 # + Redis at runtime; configure via standard Spring env overrides:
 #   SPRING_DATASOURCE_URL / SPRING_DATASOURCE_USERNAME / SPRING_DATASOURCE_PASSWORD
 #   SPRING_DATA_REDIS_HOST (Boot 3.x)
-# NOTE: no Maven wrapper in this repo; parent POM com.aibizarchitect.nexus:
-# nexus must be installed first — hence build context = jvm/ repo root and
-# dockerfile path spring/service-registry/Dockerfile.
+# NOTE: no Maven wrapper in this repo, hence build context = jvm/ repo root
+# and dockerfile path spring/service-registry/Dockerfile.
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
-# Parent POM com.aibizarchitect.nexus:nexus lives at jvm/spring/pom.xml
-# (restored 2026-08-22 from the installed artifact — its source was dropped
-# in a restructure). Install it non-recursively so service-registry resolves.
-COPY spring/pom.xml spring-parent.pom.xml
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f spring-parent.pom.xml -N install
+# The parent POM com.aibizarchitect.nexus:nexus is NOT pre-installed here.
+# service-registry resolves it from the sibling FILE copied below
+# (relativePath ../service-broker/pom.xml), so an installed copy in
+# /root/.m2 was never consulted — the non-recursive `-N install` of
+# jvm/spring/pom.xml that used to sit here was dead weight (and the last
+# cache-mount in this file). Removed 2026-12-03 after verifying the image
+# builds without it; keep the sibling COPY below, resolution depends on it.
 # service-registry's pom.xml declares parent relativePath
 # ../service-broker/pom.xml. Inside a Maven reactor the parent resolves
 # reactor-side and that path is never consulted, but this container build
