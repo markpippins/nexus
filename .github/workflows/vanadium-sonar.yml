@@ -90,7 +90,7 @@ jobs:
           # The set of test-only import deps (sqlalchemy, motor, redis,
           # structlog) rides the same requirements file; check the whole set so
           # a runner that already has pytest-cov still gets the newer ones.
-          python3 -c "import pytest_cov, sqlalchemy, motor, redis, structlog" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
+          python3 -c "import pytest_cov, sqlalchemy, motor, redis, structlog, pydantic" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
           mkdir -p coverage
           PYTHONPATH=python/absorb:python python3 -m pytest \
             bin/tests/test_mesh_register_probe.py \
@@ -158,6 +158,13 @@ jobs:
         # module so no client library is required.
         run: |
           mkdir -p coverage
+          # losm_store imports losm_ir, whose models are pydantic BaseModels, so
+          # collection needs pydantic even though this suite opens no database.
+          # The runner is persistent and the earlier requirements step skips pip
+          # whenever *its* import list is already satisfied, so pydantic has to
+          # be checked here or the scan dies at collection (run 47347522201).
+          python3 -c "import pydantic" 2>/dev/null \
+            || python3 -m pip install --break-system-packages "pydantic>=2.0,<3.0"
           PYTHONPATH=python/vision/losm-store/src:python/vision/losm-ir/src \
             python3 -m pytest \
             python/vision/losm-store/tests/test_repository_hermetic.py \

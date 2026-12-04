@@ -30,6 +30,11 @@ PyYAML>=6.0,<7.0
 # pointed at in-memory SQLite by the test, so no PostgreSQL driver is needed.
 sqlalchemy>=2.0,<3.0
 
+# pydantic — losm_store imports losm_ir, whose model layer is pydantic
+# BaseModels. The losm-store hermetic suite opens no database, but it cannot
+# even be collected without pydantic (scan run 47347522201 died exactly there).
+pydantic>=2.0,<3.0
+
 # fs-crawler import deps — app/database.py imports motor, redis and structlog
 # at module scope; the safe_redis_op suite cannot even collect without them.
 # Pinned to the service's requirements.txt versions so CI matches runtime.
