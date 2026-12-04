@@ -18,9 +18,14 @@
 import {
   classifyLadder,
   classifyTerminal,
+  codexMarksToStreamMarks,
+  detectHarness,
+  errorMessageFromEvent,
   errorMessagesOf,
   harnessEndedAttempt,
   lastStepReason,
+  scanCodexStream,
+  scanHarnessStream,
   scanOpencodeStream,
 } from "../src/terminal";
 import type { AttemptOutcome } from "../src/terminal";
@@ -263,6 +268,166 @@ console.log("\nharness abandonments are per attempt:");
   assert("the first-token marker is an abandonment", harnessEndedAttempt(1, "opencode produced no first token within 120000ms — abandoning") === true);
   assert("a plain exit 1 is not", harnessEndedAttempt(1, "opencode error: Unexpected server error") === false);
   assert("a provider error is not", harnessEndedAttempt(1, "opencode error (403): model access is disabled") === false);
+}
+
+// ── errorMessageFromEvent: opencode nests, but some envelopes are flat ──
+console.log("\nflat error envelopes still name their failure:");
+{
+  assert(
+    "a flat error.message (no error.data) is still an error message",
+    errorMessageFromEvent({ type: "error", error: { message: "context length exceeded" } }) ===
+      "opencode error: context length exceeded",
+  );
+  assert(
+    "an error envelope with no message names nothing",
+    errorMessageFromEvent({ type: "error", error: { name: "ProviderError" } }) === null,
+  );
+  assert(
+    "a nested error.data without message falls back to error.message",
+    errorMessageFromEvent({ type: "error", error: { message: "outer message", data: {} } }) ===
+      "opencode error: outer message",
+  );
+  assert("a non-error envelope is not a failure", errorMessageFromEvent({ type: "text" }) === null);
+}
+
+// ── codexMarksToStreamMarks: codex marks in the shared vocabulary ──
+console.log("\ncodex marks project onto the shared reader:");
+{
+  const marks = codexMarksToStreamMarks([
+    { kind: "warning", message: "ignoring 2 unrecognized config settings" },
+    { kind: "message", text: "working" },
+    { kind: "error", message: "codex error: unsupported model" },
+    { kind: "turn_completed" },
+  ]);
+  assert(
+    "only error and turn_completed survive; order is preserved",
+    JSON.stringify(marks) ===
+      JSON.stringify([
+        { kind: "error", message: "codex error: unsupported model" },
+        { kind: "step_finish", reason: "stop" },
+      ]),
+    JSON.stringify(marks),
+  );
+  assert("an empty mark list projects to nothing", codexMarksToStreamMarks([]).length === 0);
+}
+
+// A codex `item.completed` carries its final text either under `item.text` or
+// at the envelope's top level; both were observed, and only the first was
+// exercised before.
+console.log("\ncodex item text may sit on the envelope:");
+{
+  const marks = scanCodexStream(
+    stream(JSON.stringify({ type: "item.completed", text: "task complete", item: { type: "agent_message" } })),
+  );
+  assert(
+    "top-level ev.text is read when item.text is absent",
+    marks.length === 1 && marks[0].kind === "message" && marks[0].text === "task complete",
+    JSON.stringify(marks),
+  );
+}
+
+// ── detectHarness: which CLI wrote this stream ────────────────────
+console.log("\ndetecting the harness from the stream's own vocabulary:");
+{
+  assert("an empty stream defaults to opencode", detectHarness("") === "opencode");
+  assert(
+    "a codex thread/turn envelope detects codex",
+    detectHarness(stream(JSON.stringify({ type: "turn.completed" }))) === "codex",
+  );
+  assert(
+    "an agy `event` envelope detects agy",
+    detectHarness(stream(JSON.stringify({ event: "init", model: "gemini-4-argon" }))) === "agy",
+  );
+  assert(
+    "an opencode step_finish envelope detects opencode",
+    detectHarness(stream(stepFinish("stop"))) === "opencode",
+  );
+  assert(
+    "non-JSON and malformed lines are skipped before detection",
+    detectHarness("not json\n{" + '"type": "turn.' + "\n") === "opencode",
+  );
+}
+
+// ── scanHarnessStream: one pass, either dialect, agy included ─────
+console.log("\nreading any harness stream in one pass:");
+{
+  const eq = (label: string, actual: unknown, expected: unknown) =>
+    assert(label, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+
+  eq("an empty stream yields no marks", scanHarnessStream(""), []);
+  eq(
+    "codex turn.completed is a natural stop",
+    scanHarnessStream(stream(JSON.stringify({ type: "turn.completed" }))),
+    [{ kind: "step_finish", reason: "stop" }],
+  );
+  eq(
+    "codex turn.failed surfaces its message",
+    scanHarnessStream(stream(JSON.stringify({ type: "turn.failed", error: { message: "unsupported model" } }))),
+    [{ kind: "error", message: "codex error: unsupported model" }],
+  );
+  eq(
+    "a codex turn.failed with no message yields no mark",
+    scanHarnessStream(stream(JSON.stringify({ type: "turn.failed", error: {} }))),
+    [],
+  );
+  eq(
+    "an opencode error envelope keeps its status and source",
+    scanHarnessStream(stream(errorEnvelope(403, "model access is disabled"))),
+    [{ kind: "error", message: "opencode error (403): model access is disabled" }],
+  );
+  eq(
+    "a codex flat error envelope is read as a codex failure",
+    scanHarnessStream(stream(JSON.stringify({ type: "error", message: "stream disconnected" }))),
+    [{ kind: "error", message: "codex error: stream disconnected" }],
+  );
+  eq(
+    "an error envelope with no message yields no mark",
+    scanHarnessStream(stream(JSON.stringify({ type: "error", error: { name: "ProviderError" } }))),
+    [],
+  );
+  eq(
+    "opencode step_finish keeps its reason",
+    scanHarnessStream(stream(stepFinish("stop"))),
+    [{ kind: "step_finish", reason: "stop" }],
+  );
+  eq(
+    "opencode step_finish without a reason is still a step end",
+    scanHarnessStream(stream(JSON.stringify({ type: "step_finish", part: {} }))),
+    [{ kind: "step_finish" }],
+  );
+  eq(
+    "an agy SUCCESS result is a natural stop",
+    scanHarnessStream(stream(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "done" } }))),
+    [{ kind: "step_finish", reason: "stop" }],
+  );
+  eq(
+    "an agy ERROR result is a failure with its source",
+    scanHarnessStream(stream(JSON.stringify({ event: "result", result: { status: "ERROR", error: "quota exhausted" } }))),
+    [{ kind: "error", message: "agy error: quota exhausted" }],
+  );
+  eq(
+    "an agy ERROR without a message still fails",
+    scanHarnessStream(stream(JSON.stringify({ event: "result", result: { status: "ERROR" } }))),
+    [{ kind: "error", message: "agy error: run failed" }],
+  );
+  eq(
+    "plain text and malformed envelopes are ignored",
+    scanHarnessStream("plain text\n{" + '"type": "turn.' + "\n"),
+    [],
+  );
+  eq(
+    "a final error outranks an earlier completed turn, in arrival order",
+    scanHarnessStream(
+      stream(
+        JSON.stringify({ type: "turn.completed" }),
+        JSON.stringify({ type: "turn.failed", error: { message: "model crashed" } }),
+      ),
+    ),
+    [
+      { kind: "step_finish", reason: "stop" },
+      { kind: "error", message: "codex error: model crashed" },
+    ],
+  );
 }
 
 // ── Summary ───────────────────────────────────────────────────────

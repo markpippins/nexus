@@ -1,5 +1,6 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway for the conduit-srv twin.
@@ -9,14 +10,14 @@ import ApiGateway from "moleculer-web";
  * with status/envelope quirks. Every literal alias funnels through the real
  * Express app so parsing, responses, streaming, and finalhandler stay verbatim.
  */
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
     this.parseServiceSchema({
       name: "api",
       mixins: [ApiGateway],
       settings: {
-        port: process.env.SERVICE_PORT || 4104,
+        port: Number(process.env.SERVICE_PORT) || 4104,
         ip: "0.0.0.0",
         routes: [
           {
@@ -50,14 +51,14 @@ export default class ApiService extends Service {
               "GET /wr/drift-scan": "conduit.dispatch",
               // Registered LAST: catch-alls into the verbatim Express app for
               // everything the literals don't name (unmatched paths, GET-only
-              // routes hit with other methods). `(.*)` = path-to-regexp 3.x
+              // routes hit with other methods). `{*splat}` = path-to-regexp 8.x
               // catch-all; bare `/` is a separate alias. Without these,
               // moleculer-web answers unmatched requests with its JSON
               // NotFoundError envelope instead of the incumbent's
               // Express-default HTML 404 — and dispatch that exhausts the
               // stack used to resolve early, yielding 200-empty.
               "* /": "conduit.dispatch",
-              "* /(.*)": "conduit.dispatch",
+              "* /{*splat}": "conduit.dispatch",
             },
             onBeforeCall(ctx: any, _route: any, req: any, res: any) {
               ctx.meta.$req = req;
