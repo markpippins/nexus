@@ -9,9 +9,10 @@ service:
   - <service-dir>/API.md        — markdown REST-API reference (endpoint table)
 
 Special cases:
-  - vision-srv (FastAPI): fetches the live /openapi.json from the running
-    service and saves it (converted to YAML) — far richer than the generic
-    route-level spec. Falls back to the generic spec if the service is down.
+  - vision-srv (FastAPI): retired — python/vision-srv no longer exists and
+    :8003 has no listener; the LOSM surface moved to losm-host :8006, which is
+    out of this inventory. The FastAPI capture path remains for any service
+    that declares "fastapi": True.
   - semantics-srv: skipped — it already carries a registry-derived spec
     (scripts/generate-openapi.ts + openapi.yaml).
   - terrain-srv: skipped (retired). pty-srv: skipped (RETIRED M3, WebSocket-only, no REST).
@@ -170,15 +171,6 @@ SERVICES = {
                 "temporal properties, resolution-schema mappings), validation and "
                 "model-check results, and audited execution logs.",
     },
-    "python/vision-srv": {
-        "title": "vision-srv — LOSM REST API",
-        "port": 8003,
-        "desc": "FastAPI backend for the LOSM (Layered Operational State Machine): work "
-                "requests, branches, artifacts, and DAG compilation/validation.",
-        "fastapi": True,
-        "fastapi_note": "OpenAPI spec captured live from the service's /openapi.json (FastAPI-native, "
-                         "schema-complete); the table below is the source-route inventory.",
-    },
     # ── JVM port modules (Spring; extracted by extract_routes.JVM_SERVICES) ──
     # Specs live inside the module dirs; the ports mirror the TS services'
     # route surfaces (aegis at /api/*, shrapnel namespaced at /api/shrapnel/*
@@ -238,7 +230,6 @@ CONTRACT_OF_RECORD = {
     "typescript/nebula-srv": "nebula-srv",
     "typescript/terrain-srv": "terrain",
     "typescript/wind-srv": "wind-srv",
-    "python/vision-srv": "vision-srv",
     "jvm/nexus-core-aegis": "aegis-srv",
     "jvm/nexus-core-shrapnel": "shrapnel",
 }
@@ -531,7 +522,7 @@ def build_api_md(meta, endpoints, kind):
         "",
         "```bash",
         "cd nexus && python3 tools/api-docs/extract_routes.py --out /tmp/api_inventory.json",
-        f"python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json{'' if kind == 'fastapi' else '   # (vision-srv also refreshes from the live FastAPI spec)'}",
+        "python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json",
         "```",
         "",
         API_SPEC_BEGIN,
@@ -543,7 +534,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Generate OpenAPI + API.md per *-srv from the endpoint inventory.")
     ap.add_argument("--inventory", default="/tmp/api_inventory.json")
     ap.add_argument("--root", default=os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")), help="repo root (defaults to the tree this script lives in, not a hardcoded checkout)")
-    ap.add_argument("--skip-fastapi", action="store_true", help="do not fetch vision-srv's live FastAPI spec")
+    ap.add_argument("--skip-fastapi", action="store_true", help="skip live FastAPI /openapi.json capture (no FastAPI service is configured at present)")
     ap.add_argument("--only", default="", help="comma-separated service names to regenerate (default: all)")
     args = ap.parse_args(argv)
     only_list = [s.strip() for s in args.only.split(",") if s.strip()]
