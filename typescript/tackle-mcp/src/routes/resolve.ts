@@ -1,6 +1,20 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { getResolvedRoleConfig } from "../tackle-client";
 import { requireResolveToken } from "../resolve-auth";
+
+/**
+ * A credential-bearing route that checks a token is also a token-guessing
+ * surface, so it is rate-limited before the gate runs (mirrors tackle-srv's
+ * app-level limiter, scoped to this route; CodeQL js/missing-rate-limiting).
+ */
+const resolveRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "tackle-mcp resolve rate limit exceeded" },
+});
 
 /**
  * `GET /config/ai/resolve/:role` — the resolved role config, including the
@@ -16,7 +30,7 @@ import { requireResolveToken } from "../resolve-auth";
 export function createResolveRouter(): Router {
   const router = Router();
 
-  router.get("/config/ai/resolve/:role", requireResolveToken, async (req, res) => {
+  router.get("/config/ai/resolve/:role", resolveRateLimit, requireResolveToken, async (req, res) => {
     try {
       const role = String(req.params.role);
       const config = await getResolvedRoleConfig(role);
