@@ -430,11 +430,6 @@ aiConfigRouter.post("/bundles/:role", async (req, res) => {
   }
 });
 
-// Gated: the resolved-config read below is the one provider-facing surface
-// that returns the REAL api_key (agent_chat's credential channel), so it
-// requires the shared secret rather than being readable by anything that can
-// reach the port. See resolve-auth.ts.
-
 // ── Resolved Config ────────────────────────────────────────────
 
 aiConfigRouter.get("/resolve/:role", requireResolveToken, async (req, res) => {
