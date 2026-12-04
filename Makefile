@@ -379,8 +379,8 @@ todo-lifecycle-install-timer:
 #
 #   make apidocs-validate   # CI gate: exit 1 on drift
 #   make apidocs-regen      # refresh openapi.yaml + API.md after route changes
-#   make apidocs-gen        # generate only (SKIP_FASTAPI=1 avoids the live
-#                           #   vision-srv /openapi.json fetch, for CI)
+#   make apidocs-gen        # generate only (SKIP_FASTAPI=1 skips the live
+#                           #   FastAPI /openapi.json fetch, for CI)
 
 APIDOCS_INV := /tmp/api_inventory.json
 

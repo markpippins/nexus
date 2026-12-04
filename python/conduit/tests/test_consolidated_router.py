@@ -6,11 +6,13 @@ Locks the bare-``/api`` surface declared by
 1. Every consolidated path exists with the contract's method.
 2. The legacy prefixed paths are still served (rollback surface preserved).
 3. Static consolidated paths are registered before ``/api/{identifier}``, so
-   ``/api/running`` / ``/api/stale`` / ``/api/breaker`` / ``/api/failure-recovery``
-   are never parsed as plan ids.
+   ``/api/running`` / ``/api/stale`` / ``/api/sessions`` / ``/api/breaker`` /
+   ``/api/failure-recovery`` are never parsed as plan ids.
 4. The ``GET /api/{plan_id}`` vs ``GET /api/{session_id}`` collision resolves by
-   identifier shape (UUID → session, otherwise → plan receipts), and the legacy
-   prefixed names are refused instead of being answered as plan reads.
+   identifier shape (UUID → session, otherwise → plan receipts) through one
+   registered route, ``GET /api/sessions`` lists sessions instead of falling
+   through to the plan read, and the remaining legacy prefixed names are
+   refused instead of being answered as plan reads.
 5. No duplicate (method, path) pair exists inside the consolidated router.
 
 Style note: source/route-contract assertions — no DB required.
@@ -44,7 +46,7 @@ CONSOLIDATED = {
     ("DELETE", "/api/{plan_id}"): "consolidated_delete_receipts",
     ("GET", "/api/running"): "consolidated_running_sessions",
     ("GET", "/api/stale"): "consolidated_stale_sessions",
-    ("GET", "/api/{session_id}"): "consolidated_get_session",
+    ("GET", "/api/sessions"): "consolidated_list_sessions_prefixed",
     ("PATCH", "/api/{session_id}/cost"): "consolidated_update_session_cost",
     ("POST", "/api/{session_id}/heartbeat"): "consolidated_update_session_heartbeat",
     ("POST", "/api/{session_id}/kill"): "consolidated_kill_session",
@@ -159,8 +161,8 @@ class TestIdentifierCollision:
         assert rc.get_api_resource(sid) == {"id": sid}
         assert calls == {"session": sid}
 
-    def test_both_contract_paths_share_the_dispatcher(self, monkeypatch):
-        """Both declared GET paths must produce the same shape-based answer."""
+    def test_one_registered_route_answers_both_contract_shapes(self, monkeypatch):
+        """The contract's two GET path shapes share the single registered route."""
         calls = []
 
         def fake_session(session_id):
@@ -176,7 +178,7 @@ class TestIdentifierCollision:
 
         sid = "51189b5b-46c8-4f8c-8e67-66fd726384d0"
         assert rc.consolidated_get_plan_receipts(sid) == {"id": sid}
-        assert rc.consolidated_get_session("8261651")["plan_id"] == "8261651"
+        assert rc.consolidated_get_plan_receipts("8261651")["plan_id"] == "8261651"
         assert calls == [("session", sid), ("plan", "8261651")]
 
     def test_plan_id_routes_to_receipts_handler(self, monkeypatch):

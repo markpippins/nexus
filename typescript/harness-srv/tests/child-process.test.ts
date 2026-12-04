@@ -16,7 +16,7 @@
  */
 
 import { EventEmitter } from "events";
-import { armSupervision } from "../src/child-process";
+import { armSupervision, runSupervisedChild } from "../src/child-process";
 
 let passed = 0;
 let failed = 0;
@@ -111,6 +111,137 @@ async function main(): Promise<void> {
     assert(state.timedOut === true, "an over-budget attempt is marked timedOut");
     assert(state.noFirstToken === false, "the first-token guard did not fire");
     assert(child.killed.includes("SIGTERM"), "an over-budget child gets SIGTERM");
+  }
+
+  // ── runSupervisedChild: the spawn + supervision assembly ───────────────
+  //
+  // armSupervision is pinned above against a stub; these run the real assembly
+  // with a real (short-lived) child, because the mapping from how a child
+  // ended to the exit code the executors key on lives here, not in the guard:
+  // 0 normal, 1 refusal, 124 timeout / no-first-token, 137 signalled.
+  const node = process.execPath;
+  const sleepChild = ["-e", "setTimeout(() => {}, 8000)"];
+
+  console.log("== supervised child: normal run ==");
+  {
+    const run = await runSupervisedChild({
+      bin: node,
+      args: ["-e", "process.stdout.write('hello'); process.stderr.write('warn')"],
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 30_000,
+      firstTokenGuardMs: 30_000,
+      label: "fake",
+      attachStreams: (child, markFirstToken) => {
+        child.stdout?.on("data", () => markFirstToken());
+      },
+      streamErrors: () => [],
+    });
+    assert(run.exitCode === 0, "a clean child exits 0");
+    assert(run.stdout.includes("hello"), "stdout is captured for the caller");
+    assert(run.stderr.includes("warn"), "stderr is captured for the caller");
+    assert(run.state.noFirstToken === false && run.state.timedOut === false,
+      "a completed run is neither abandoned nor timed out");
+  }
+
+  console.log("== supervised child: stream errors are appended ==");
+  {
+    const run = await runSupervisedChild({
+      bin: node,
+      args: ["-e", "process.stdout.write('ERR: boom'); process.stderr.write('warn')"],
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 30_000,
+      firstTokenGuardMs: 30_000,
+      label: "fake",
+      attachStreams: (child, markFirstToken) => {
+        child.stdout?.on("data", () => markFirstToken());
+      },
+      streamErrors: (stdout) => (stdout.includes("ERR: boom") ? ["ERR: boom"] : []),
+    });
+    assert(run.exitCode === 0, "the exit code stays the child's real one");
+    assert(run.stderr === "warn\nERR: boom",
+      "parsed stream errors are appended to the child's stderr");
+  }
+
+  console.log("== supervised child: no first token ==");
+  {
+    const run = await runSupervisedChild({
+      bin: node,
+      args: sleepChild,
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 60_000,
+      firstTokenGuardMs: 100,
+      label: "fake",
+      attachStreams: () => {},
+      streamErrors: () => [],
+    });
+    assert(run.exitCode === 124, "a silent attempt exits 124");
+    assert(run.state.noFirstToken === true, "…and is marked noFirstToken");
+    assert(run.stderr.includes("produced no first token within 100ms"),
+      "the abandonment reason names the guard that fired");
+  }
+
+  console.log("== supervised child: whole-run deadline ==");
+  {
+    const run = await runSupervisedChild({
+      bin: node,
+      args: sleepChild,
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 100,
+      firstTokenGuardMs: 60_000,
+      label: "fake",
+      attachStreams: (_child, markFirstToken) => markFirstToken(),
+      streamErrors: () => [],
+    });
+    assert(run.exitCode === 124, "an over-budget attempt exits 124");
+    assert(run.state.timedOut === true, "…and is marked timedOut");
+    assert(run.stderr.includes("timeout after 100ms"),
+      "the timeout reason names the deadline");
+  }
+
+  console.log("== supervised child: refusal outranks the deadline ==");
+  {
+    const run = await runSupervisedChild({
+      bin: node,
+      args: sleepChild,
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 60_000,
+      firstTokenGuardMs: 100,
+      label: "fake",
+      attachStreams: () => {},
+      refusalIsTerminal: () => true,
+      streamErrors: () => [],
+    });
+    assert(run.exitCode === 1, "a refusal exits 1, not 124");
+    assert(run.state.refusedAbandon === true, "…and is marked refusedAbandon");
+    assert(run.state.noFirstToken === false, "…not as a first-token stall");
+  }
+
+  console.log("== supervised child: spawn failure ==");
+  {
+    const run = await runSupervisedChild({
+      bin: "/nonexistent/harness-cli",
+      args: [],
+      workDir: process.cwd(),
+      env: process.env,
+      promptContent: "ignored",
+      timeoutMs: 5_000,
+      firstTokenGuardMs: 5_000,
+      label: "fake",
+      attachStreams: () => {},
+      streamErrors: () => [],
+    });
+    assert(run.exitCode === 1, "a missing binary exits 1");
+    assert(run.stderr.length > 0, "the spawn error message is surfaced");
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
