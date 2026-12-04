@@ -96,7 +96,13 @@ opencode_model_for() {
 resolve_models() {
     local role="$1" list="" primary="" fb_raw=""
     local data
-    data=$(curl -s --max-time 10 "$TACKLE_SRV_URL/config/ai/resolve/$role" 2>/dev/null) || true
+    # tackle-srv gates this route behind a shared secret (the response can
+    # carry a provider key); only the model ids are used here.
+    local resolve_hdr=""
+    if [[ -n "${TACKLE_RESOLVE_TOKEN:-}" ]]; then
+        resolve_hdr="x-tackle-resolve-token: ${TACKLE_RESOLVE_TOKEN}"
+    fi
+    data=$(curl -s --max-time 10 ${resolve_hdr:+-H "$resolve_hdr"} "$TACKLE_SRV_URL/config/ai/resolve/$role" 2>/dev/null) || true
     primary=$(printf '%s' "$data" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('model_identifier') or '')" 2>/dev/null || true)
     fb_raw=$(printf '%s' "$data" | python3 -c "
 import sys, json
