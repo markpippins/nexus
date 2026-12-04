@@ -70,6 +70,10 @@ let handler: Handler;
 beforeAll(async () => {
   pool = scriptedPool((sql, params) => handler(sql, params));
   const app = express();
+  // Sonar S5689: the default X-Powered-By header fingerprints the framework on
+  // every response. The real server disables it; the throwaway test app must too,
+  // otherwise the scanner raises a security hotspot against the suite itself.
+  app.disable("x-powered-by");
   app.use(express.json());
   app.use("/api", createRoutes(pool));
   await new Promise<void>((resolve) => {
