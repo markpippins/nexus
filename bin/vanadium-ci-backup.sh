@@ -21,7 +21,8 @@
 
 set -u -o pipefail
 
-VD_HOST="${VD_HOST:-vanadium}"
+# eth0 (wired), not the name: `vanadium` resolves to wlan0 .209, which re-associates.
+VD_HOST="${VD_HOST:-192.168.1.129}"
 BAR_HOST="${BAR_HOST:-vanadium}"
 REMOTE_DIR="${REMOTE_DIR:-pg-backups/vanadium-ci}"
 SPOOL_DIR="${SPOOL_DIR:-/home/codex/dev/pgsql/vdci-spool}"

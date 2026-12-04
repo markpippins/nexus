@@ -129,7 +129,7 @@ function postSonarAnalysis(ForumConfig config, string projectKey, string analysi
         "- **Bugs**: 0 critical \n" +
         "- **Vulnerabilities**: 0 high \n" +
         "- **Code Smells**: Count pending \n" +
-        "- **Dashboard**: `http://192.168.1.209:9000/dashboard?id=" ++ projectKey ++ "`";
+        "- **Dashboard**: `http://192.168.1.129:9000/dashboard?id=" ++ projectKey ++ "`";
 
     return postToForum(config, "sonar", title, body);
 }

@@ -22,6 +22,16 @@ Responsibilities
 - Launch construction is delegated to ``nexus_core.harness.launcher``
   (T05/T14 boundary) — no bare ``opencode`` PATH assumption, model IDs
   resolved through Tackle (``tackle.db.get_role_config`` fallback).
+- A bound ``task_slug`` is resolved against ``tackle.tasks`` +
+  ``tackle.prompts`` and its template body and acceptance criteria become
+  the launch prompt. An unbound entry keeps the title-as-prompt behaviour.
+  A BOUND entry whose prompt is missing or blank is refused with a reason in
+  both shadow and real mode: falling back to the title is how a Planner was
+  launched with ``nightshift-planner-triage`` as its entire instruction.
+- The Planner's work source is SonarQube only for tasks whose
+  ``tackle.tasks.scope`` is a Sonar-triage scope: the gate keys off the task,
+  not the role, so another Planner lane is not refused because Sonar is down.
+  Other roles fall through to their queue checks.
 - Conduit ``main.py --run`` branch preserved; ``CONDUIT_DIR`` resolved
   explicitly with a safe default.
 - Shadow mode (``--shadow``): evaluates + reports without launching and
@@ -41,6 +51,7 @@ Supersedes: python/conduit/agent_scheduler_runner.py (deprecated shim).
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import json
 import logging
@@ -48,8 +59,12 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
 import psycopg2
 
@@ -59,6 +74,54 @@ from nexus_core.harness.launcher import HarnessLauncher, DEFAULT_BINARIES
 _log = logging.getLogger("agent-scheduler")
 
 SLEEP_AFTER_LAUNCH = int(os.environ.get("AGENT_SCHEDULER_SLEEP", "5"))
+
+# Task slugs that name placeholder/smoke work rather than a real queue. A row
+# bound to one of these has no work source behind it: rows 164 (engineer-ii)
+# and 165 (devops) fired every 30 minutes off `test-task`, 30 launches each
+# with zero agent records to show for it.
+PLACEHOLDER_TASK_SLUGS = frozenset({
+    "test",
+    "test-task",
+    "placeholder",
+    "placeholder-task",
+    "smoke",
+    "smoke-test",
+})
+
+#: ``tackle.tasks.scope`` values whose work source is SonarQube. The Planner
+#: gate is scoped to the TASK, not the role: a Planner lane bound to any other
+#: task (or to no task) keeps its historical behaviour and must not be refused
+#: because the SonarQube probe is down.
+SONAR_TASK_SCOPES = frozenset({"sonar-triage"})
+
+# ── Planner work source (night-shift triage) ───────────────────────────
+#
+# The Planner is the one night-shift role whose work source is external:
+# its triage input is the open SonarQube findings for the project, not a
+# queue row in this database. Launching it without that check is what the
+# `interval` rows did — a Planner every 30 minutes whether or not there was
+# anything to triage, and even when SonarQube was unreachable.
+SONAR_PROJECT_KEY = os.environ.get("NIGHT_SHIFT_SONAR_PROJECT", "nexus")
+SONAR_STATUS_PATH = "/api/system/status"
+SONAR_ISSUES_PATH = "/api/issues/search"
+SONAR_TCP_TIMEOUT = 3.0
+SONAR_HTTP_TIMEOUT = 8.0
+
+#: Repo root (…/nexus), used to find the same checkout-local `.env` files the
+#: sonar-mcp server documents as its credential surface.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DOTENV_CANDIDATES = (
+    _REPO_ROOT / "typescript" / "sonar-mcp" / ".env",
+    _REPO_ROOT / ".env",
+)
+
+
+class SonarProbe(NamedTuple):
+    """Result of the read-only SonarQube work-source probe."""
+
+    ready: bool
+    open_findings: int | None
+    reason: str
 
 
 def _setup_logging():
@@ -76,6 +139,139 @@ def _get_dsn() -> str:
     if not dsn:
         raise RuntimeError("CONDUIT_PG_DSN must be set")
     return dsn
+
+
+# ── SonarQube work-source probe (read-only) ────────────────────────────
+
+
+def _dotenv_values(path: Path) -> dict[str, str]:
+    """Parse a minimal KEY=VALUE file; never raises, never echoes values."""
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def sonar_settings() -> tuple[str, str | None]:
+    """Return (base_url, token) for the SonarQube probe.
+
+    Process env wins; otherwise the checkout-local `.env` files the
+    sonar-mcp server already uses (`typescript/sonar-mcp/.env`, then the
+    repo `.env`) are read, so the systemd unit does not have to carry the
+    token. Values are never logged.
+
+    There is deliberately no built-in URL default: the deployment declares
+    where SonarQube lives (`SONAR_HOST_URL`/`SONAR_BASE_URL`), and an
+    unconfigured host makes the Planner refuse rather than silently assume
+    an endpoint.
+    """
+    base_url = (os.environ.get("SONAR_HOST_URL") or os.environ.get("SONAR_BASE_URL") or "").strip()
+    token = (os.environ.get("SONAR_TOKEN") or os.environ.get("SONAR_LOGIN") or "").strip()
+
+    candidates = list(_DOTENV_CANDIDATES)
+    extra = os.environ.get("NEXUS_SONAR_ENV_FILE")
+    if extra:
+        candidates.insert(0, Path(extra))
+
+    for path in candidates:
+        if base_url and token:
+            break
+        values = _dotenv_values(path)
+        base_url = base_url or (values.get("SONAR_HOST_URL") or values.get("SONAR_BASE_URL") or "").strip()
+        token = token or (values.get("SONAR_TOKEN") or values.get("SONAR_LOGIN") or "").strip()
+
+    return base_url.rstrip("/"), (token or None)
+
+
+def probe_sonar_findings(
+    base_url: str | None = None,
+    token: str | None = None,
+    project_key: str = SONAR_PROJECT_KEY,
+    timeout: float = SONAR_HTTP_TIMEOUT,
+) -> SonarProbe:
+    """Read-only probe: is SonarQube up, and does it report open findings?
+
+    Two GETs, no writes: `/api/system/status` (liveness, no auth needed) then
+    `/api/issues/search?resolved=false` (needs a token). Any failure is
+    reported as not-ready, so the Planner refuses to launch rather than
+    burning a scheduled run with no work source behind it.
+    """
+    if base_url is None or token is None:
+        resolved_url, resolved_token = sonar_settings()
+        base_url = base_url or resolved_url
+        token = token or resolved_token
+    base_url = (base_url or "").rstrip("/")
+    if not base_url:
+        return SonarProbe(False, None, "no Sonar host configured (SONAR_HOST_URL)")
+
+    headers = {"Accept": "application/json"}
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(f"{base_url}{SONAR_STATUS_PATH}", headers=headers),
+            timeout=min(timeout, SONAR_TCP_TIMEOUT),
+        ) as resp:
+            if resp.status != 200:
+                return SonarProbe(False, None, f"status endpoint HTTP {resp.status}")
+    except urllib.error.HTTPError as exc:
+        return SonarProbe(False, None, f"status endpoint answered HTTP {exc.code}")
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        return SonarProbe(False, None, f"SonarQube unreachable at {base_url}: {exc}")
+
+    if not token:
+        return SonarProbe(False, None, "no Sonar token configured (SONAR_TOKEN/SONAR_LOGIN)")
+
+    query = urllib.parse.urlencode(
+        {"projectKeys": project_key, "resolved": "false", "ps": "1"}
+    )
+    auth = base64.b64encode(f"{token}:".encode()).decode()
+    headers = {**headers, "Authorization": f"Basic {auth}"}
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(f"{base_url}{SONAR_ISSUES_PATH}?{query}", headers=headers),
+            timeout=timeout,
+        ) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return SonarProbe(False, None, f"issue search answered HTTP {exc.code}")
+    except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError) as exc:
+        return SonarProbe(False, None, f"issue search failed: {exc}")
+
+    total = payload.get("total")
+    if not isinstance(total, int):
+        return SonarProbe(False, None, "issue search returned no total")
+    return SonarProbe(True, total, f"{total} open finding(s) for project {project_key}")
+
+
+# ── Attached task prompt (tackle.tasks + tackle.prompts) ───────────────
+
+
+def format_task_prompt(role: str, task_slug: str, task: dict) -> str:
+    """Render an attached task as the instruction the scheduled agent gets.
+
+    Without this the runner passed the entry's title string as the prompt, so
+    a bound `task_slug` produced a launch whose entire instruction was, e.g.,
+    `nightshift-planner-triage`. The task template body and its acceptance
+    criteria are what make the launch a unit of work rather than a no-op.
+    """
+    title = (task.get("prompt_title") or task.get("prompt_slug") or task_slug).strip()
+    body = (task.get("prompt_body_md") or "").strip()
+    criteria = [c.strip() for c in (task.get("acceptance_criteria") or []) if c and c.strip()]
+
+    lines = [f"## Scheduled task: {title}", f"Role: {role} · task_slug: {task_slug}"]
+    if body:
+        lines.extend(["", body])
+    if criteria:
+        lines.extend(["", "## Acceptance criteria"])
+        lines.extend(f"- {c}" for c in criteria)
+    return "\n".join(lines)
 
 
 # ── Minimal 5-field cron matcher (no external dependency) ──────────────
@@ -193,7 +389,7 @@ class Runner:
             """
             SELECT id, role, model_id, harness, agent_config,
                    schedule_type, schedule_value, cron_expr, event_criteria,
-                   project_dir, last_run_at, metadata
+                   project_dir, last_run_at, metadata, task_slug
             FROM tackle.agent_scheduler
             WHERE enabled = 1
             ORDER BY last_run_at ASC NULLS FIRST
@@ -272,11 +468,80 @@ class Runner:
 
     # ── Launch construction (T14: harness.launcher delegation) ─────────
 
-    def _launch_command(self, entry: dict) -> tuple[list[str], str]:
+    def _load_attached_task(self, entry: dict) -> dict | None:
+        """Resolve `task_slug` against tackle.tasks + tackle.prompts.
+
+        Returns None when the entry is unbound, the task is missing, the prompt
+        is unusable, or the lookup fails. Prefer `_resolve_task_binding()`:
+        this accessor intentionally hides WHY a bound entry has no task, and
+        the launch path must refuse rather than fall back on a None here.
+        """
+        task, _problem = self._resolve_task_binding(entry)
+        return task
+
+    def _resolve_task_binding(self, entry: dict) -> tuple[dict | None, str | None]:
+        """Resolve `task_slug` and judge whether the bound prompt is usable.
+
+        Returns ``(task, problem)``. ``problem`` is None for an unbound entry
+        (title-as-prompt is the documented behaviour) and for a bound entry
+        whose prompt carries a body. Everything else is a refusal reason: the
+        tick must not launch, and shadow mode must not report the entry as due.
+
+        Shadow mode used to append to ``due`` before the prompt was ever
+        resolved, so a shadow run could report a launch that the real path would
+        perform with the entry title as its only instruction. Resolving here, in
+        the shared preflight, makes the two modes agree.
+        """
+        slug = (entry.get("task_slug") or "").strip()
+        if not slug:
+            return None, None
+        role = entry.get("role")
+        if self._conn is None:
+            return None, (f"task_slug {slug!r} is bound but cannot be resolved: "
+                          f"no database connection")
+        try:
+            cur = self._conn.cursor()
+            cur.execute(
+                """SELECT t.task_slug, t.scope, t.acceptance_criteria,
+                          p.title AS prompt_title, p.slug AS prompt_slug,
+                          p.body_md AS prompt_body_md
+                   FROM tackle.tasks t
+                   LEFT JOIN tackle.prompts p ON p.id = t.prompt_id
+                   WHERE t.role = %s AND t.task_slug = %s AND t.active = TRUE
+                   ORDER BY t.updated_at DESC LIMIT 1""",
+                (role, slug),
+            )
+            row = cur.fetchone()
+            cur.close()
+        except Exception as e:  # noqa: BLE001 — a lookup miss must not kill the tick
+            return None, f"task_slug {slug!r} lookup failed: {e}"
+        if not row:
+            return None, (f"task_slug {slug!r} is bound for role {role!r} but no "
+                          f"active tackle.tasks row matches")
+        task = {
+            "task_slug": row[0],
+            "scope": row[1],
+            "acceptance_criteria": row[2],
+            "prompt_title": row[3],
+            "prompt_slug": row[4],
+            "prompt_body_md": row[5],
+        }
+        if not (task["prompt_body_md"] or "").strip():
+            where = (f"prompt {task['prompt_slug']!r}" if task["prompt_slug"]
+                     else "no joined tackle.prompts row (prompt_id unset or dangling)")
+            return task, (f"task_slug {slug!r} resolves, but its {where} has no "
+                          f"body_md — launching would carry no task instructions")
+        return task, None
+
+    def _launch_command(self, entry: dict, task: dict | None = None) -> tuple[list[str], str]:
         """Build the launch command via nexus_core.harness.launcher.
 
         Returns (cmd, launch_cwd). Conduit branch preserved; opencode
         branch fully delegated — no bare ``opencode`` PATH assumption.
+
+        A bound entry whose prompt is unusable raises: the caller returns an
+        error instead of launching an agent with the entry title as its whole
+        instruction. `task` is the binding already resolved by the tick.
         """
         role = entry["role"]
         harness = entry.get("harness", "opencode")
@@ -307,6 +572,12 @@ class Runner:
         project_dir = entry.get("project_dir") or "/home/codex/dev"
         run_title = agent_config.get("title", f"scheduled-{role}")
 
+        if task is None:
+            task, problem = self._resolve_task_binding(entry)
+            if problem:
+                raise ValueError(problem)
+        prompt = format_task_prompt(role, entry.get("task_slug") or "", task) if task else run_title
+
         launcher = HarnessLauncher(
             binary=DEFAULT_BINARIES.get("opencode", "opencode"),
             capabilities={"model": True, "agent": True, "working_directory": True},
@@ -322,16 +593,16 @@ class Runner:
             launcher.set_model(model_id)
         launcher.set_agent(role)
         launcher.set_working_directory(project_dir)
-        launcher.set_prompt(run_title)
+        launcher.set_prompt(prompt)
         cmd = launcher.build() + extra_args
         return cmd, project_dir
 
     # ── Execution ──────────────────────────────────────────────────────
 
-    def launch_agent(self, entry: dict) -> dict:
+    def launch_agent(self, entry: dict, task: dict | None = None) -> dict:
         role = entry["role"]
         try:
-            cmd, launch_cwd = self._launch_command(entry)
+            cmd, launch_cwd = self._launch_command(entry, task=task)
         except Exception as e:  # noqa: BLE001 — construction must not kill the tick
             _log.error("Failed to build launch command for entry %d: %s", entry["id"], e)
             return {"status": "error", "error": str(e)}
@@ -398,18 +669,68 @@ class Runner:
             )
             return True
 
-    def _has_eligible_work(self, role: str) -> bool:
-        """Check whether a role has any eligible work before launching.
+    def _has_eligible_work(self, role: str, entry: dict | None = None) -> bool:
+        """Check whether a role (and its scheduled entry) has eligible work.
 
         This is the 1285 remediation: the runaway-reviewer incident
         (e6d854da) happened because the scheduler launched reviewer with
         0 eligible plans — the agent burned CPU generating nothing.
 
+        Checks:
+          - placeholder task_slug on the entry → never eligible, whatever the
+            role. Rows 164/165 (engineer-ii, devops) launched ~30×/hour off
+            `test-task` with no queue behind them.
         Checks (per role):
+          - planner  → SonarQube reachable AND open findings > 0 for the
+                       project (the night-shift triage work source)
           - builder  → READY execution.requests count > 0
           - reviewer → open reviewer tickets in vision.tickets > 0
-          - critic / other → assume eligible (conservative fallback)
+          - other    → assume eligible (conservative fallback)
+
+        engineer-ii / devops have no queue check on purpose: neither role has
+        ever held a vision.tickets row (only builder, reviewer, planner and
+        critic do), conduit only ever bootstraps `builder` tickets, wind.titles
+        has no title for them, and their work arrives as interactive prompts
+        rather than as queued rows. The placeholder guard is the whole gate
+        for them — inventing a queue here would be a guess, not a check.
         """
+        slug = ((entry or {}).get("task_slug") or "").strip().lower()
+        if slug in PLACEHOLDER_TASK_SLUGS:
+            _log.warning(
+                "skip (role=%s, task_slug=%r) — placeholder task binding, not a work source",
+                role, slug,
+            )
+            return False
+
+        # Planner: SonarQube is the work source for SONAR-TRIAGE TASKS, not for
+        # the role in general. Refuse to launch a Sonar task when the probe is
+        # unreachable or reports nothing to triage — a scheduled Planner with no
+        # findings burns a whole agent run. Keying the gate off the role blocked
+        # every other Planner lane on the Sonar probe, which is not its source.
+        if role == "planner":
+            task, problem = self._resolve_task_binding(entry or {})
+            if problem:
+                _log.warning("skip (role=planner) — %s", problem)
+                return False
+            scope = ((task or {}).get("scope") or "").strip().lower()
+            if scope not in SONAR_TASK_SCOPES:
+                _log.info(
+                    "planner eligible — task_slug=%r scope=%r is not a Sonar-triage "
+                    "task; the Sonar work-source gate does not apply",
+                    (entry or {}).get("task_slug"), scope or None,
+                )
+                return True
+            probe = probe_sonar_findings()
+            if not probe.ready:
+                _log.warning("skip (role=planner) — Sonar work source unavailable: %s",
+                             probe.reason)
+                return False
+            if not probe.open_findings:
+                _log.info("skip (role=planner) — %s", probe.reason)
+                return False
+            _log.info("planner eligible — %s", probe.reason)
+            return True
+
         try:
             cur = self._conn.cursor()
             if role == "builder":
@@ -438,6 +759,7 @@ class Runner:
         summary: dict[str, Any] = {
             "evaluated": 0, "due": [], "events_consumed": 0, "launched": 0,
             "errors": 0, "skipped_empty": 0, "skipped_interactive": 0,
+            "skipped_no_prompt": 0,
         }
         for entry in self.get_enabled_entries():
             summary["evaluated"] += 1
@@ -472,12 +794,29 @@ class Runner:
                 summary["skipped_interactive"] = summary.get("skipped_interactive", 0) + 1
                 continue
 
+            # ── Bound-prompt gate (both modes) ──────────────────────
+            # A bound task_slug must resolve to a prompt that actually carries
+            # instructions. This runs BEFORE the shadow branch so shadow's
+            # "due" list is evidence about the same launch the real path would
+            # perform — previously shadow reported due without resolving the
+            # binding, so its verdict was compatible with an instruction-less
+            # launch. The resolved task is reused by launch_agent(), so the
+            # decision and the launch cannot disagree.
+            task, prompt_problem = self._resolve_task_binding(entry)
+            if prompt_problem:
+                _log.warning(
+                    "skip (role=%s, task_slug=%r) — bound prompt unusable: %s",
+                    role, entry.get("task_slug"), prompt_problem,
+                )
+                summary["skipped_no_prompt"] += 1
+                continue
+
             # ── Emptiness check (1285 remediation slice 1) ──────────
             # Before launching, verify the role has eligible work.
             # This prevents the runaway-reviewer incident: reviewer
             # launched with 0 plans and burned CPU generating nothing.
             # Runs before both shadow and real paths so it's visible in shadow mode.
-            if not self._has_eligible_work(role):
+            if not self._has_eligible_work(role, entry):
                 _log.info("skip (role=%s, eligible=0) — no work to do", role)
                 summary["skipped_empty"] = summary.get("skipped_empty", 0) + 1
                 continue
@@ -494,7 +833,7 @@ class Runner:
                 self._stamp_consumed([str(e["id"]) for e in events])
                 summary["events_consumed"] += len(events)
 
-            result = self.launch_agent(entry)
+            result = self.launch_agent(entry, task=task)
             self.record_run(entry_id, result)
             if result.get("status") == "launched":
                 summary["launched"] += 1
@@ -526,10 +865,12 @@ def main():
     finally:
         runner.close()
     _log.info("Tick complete — evaluated=%d launched=%d events_consumed=%d "
-              "skipped_empty=%d skipped_interactive=%d errors=%d due=%s",
+              "skipped_empty=%d skipped_interactive=%d skipped_no_prompt=%d "
+              "errors=%d due=%s",
               summary["evaluated"], summary["launched"],
               summary["events_consumed"],
               summary.get("skipped_empty", 0), summary.get("skipped_interactive", 0),
+              summary.get("skipped_no_prompt", 0),
               summary["errors"],
               [d["entry_id"] for d in summary["due"]])
 

@@ -20,9 +20,10 @@ For each `*-srv` (in the service's own directory):
 
 ### Special cases
 
-- **vision-srv** (FastAPI): fetches the service's live `/openapi.json` and saves
-  it (converted to YAML) — far richer than the generic spec. Falls back to the
-  generic route-level spec if the service is down.
+- **vision-srv** (FastAPI): retired — `python/vision-srv` no longer exists and
+  `:8003` has no listener; the LOSM surface is served by `losm-host` on `:8006`
+  and is not generated from this inventory. The live-`/openapi.json` capture
+  path still runs for any service that declares `fastapi: True`.
 - **semantics-srv**: excluded — it already carries a registry-derived spec
   (`typescript/semantics-srv/scripts/generate-openapi.ts` + `openapi.yaml`).
 - **terrain-srv**: excluded (retired). **pty-srv**: excluded (RETIRED M3) — no REST routes

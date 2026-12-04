@@ -8,7 +8,19 @@
 name: nexus-sonar
 services:
   sonar-db:
-    image: postgres:16-alpine
+    # Pinned to explicit version tag + index digest, matching the sonarqube
+    # image below. `16-alpine` is a mutable line tag; on 2026-12-03 it resolved
+    # to 16.16-alpine3.24, which is what this pin freezes.
+    # Verified 2026-12-03 (docker buildx imagetools inspect + `postgres
+    # --version` in a throwaway container):
+    #   index (multi-arch list)  sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d  = 16.16-alpine3.24
+    #   linux/amd64              sha256:9d9e487c1bd6413c52ccb3c02f46c8e37fa1e1d1a32a84519eb4e68d0ad1da30
+    #   linux/arm64/v8           sha256:ddc1c45d23db7f0702f5a2727e28f24cbb75746f625c8c5083a190e50cf01740
+    # The index digest is pinned (not a per-arch child) so the file stays valid
+    # on either host arch.
+    # NOTE: this freezes the drift, it does not legitimise the pair — PG 16 is
+    # still outside SonarQube 9.9's supported matrix (11–15). See R3-EX3.
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     container_name: vd-rehome-sonar-db
     restart: unless-stopped
     environment:
@@ -25,7 +37,20 @@ services:
     mem_limit: 512m
 
   sonarqube:
-    image: sonarqube:9.9-community
+    # Pinned to explicit tag + index digest, same treatment as the live
+    # `docker/vanadium-ci/docker-compose.yml` pin. This stack is DORMANT —
+    # the pin is a drift lock, not an activation endorsement (see R3-EX3 in
+    # docs/r3-pg-scope-exclusions-sonar-vanadium-ci.md: the `postgres:16-alpine`
+    # below is still outside 9.9's supported PG matrix, so activating this
+    # file still requires the §5 target architecture first).
+    # `9.9-community` is mutable; on 2026-12-03 it resolved to exactly this
+    # index digest, verified on vanadium (docker buildx imagetools inspect):
+    #   index (multi-arch list)  sha256:f709975ab31d2d08f5a3ae2dc73a31ee011afc8cf28845082c17c55d45df9df5
+    #   linux/arm64/v8           sha256:b5c796cb3310048f31fddd5d70c3f0a6585e059202d194c6230d452e5ec2d6e5
+    #   linux/amd64              sha256:a6f6e13d2805751f22bbd8f31e18f104fcc87aec14b4ccfb588c5b916c56ee07
+    # The index digest is pinned (not a per-arch child) so the file stays valid
+    # on either host arch.
+    image: sonarqube:9.9.8-community@sha256:f709975ab31d2d08f5a3ae2dc73a31ee011afc8cf28845082c17c55d45df9df5
     container_name: vd-rehome-sonar
     restart: unless-stopped
     depends_on:

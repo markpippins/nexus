@@ -1,4 +1,4 @@
-# Vanadium (Pi 5, 192.168.1.209) override for the candidate stack.
+# Vanadium (Pi 5, 192.168.1.129 eth0) override for the candidate stack.
 #
 # Applied as:
 #   docker compose -f compose.yaml -f compose.vanadium.yaml up -d

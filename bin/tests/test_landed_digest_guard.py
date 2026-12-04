@@ -337,7 +337,15 @@ def test_repo_registry_wellformed_and_pinned_digests_stable():
     verified: digest protocol + squash-of-head). Tier-2 pins captured
     2026-10-01 @ origin/main ead7ff59a (existence positively verified).
     Tier 1 advanced again 2026-11-05 when PR #866 (gate 3 rollup coverage)
-    landed c002f369c; digests from that blob.
+    landed c002f369c; digests from that blob. Advanced 2026-11-22 for four
+    attested landings: #1039 (7598cc556, supersede pointer note), #1040
+    (9a79e81f8, serviced-request close-out), #1037 (199985a17, refusal
+    bookkeeping — also the merge_pr.py landing) and #1042 (6de95b004, rule
+    ASK-CLOSE). Advanced again 2026-11-23 for #1046 (eb7a8cf34) and the
+    #1045 (f3b80c824) drift it inherited: gate-3 bookkeeping is installed
+    unconditionally now, so both audit-chain tools' bytes moved. Every digest
+    captured from the origin/main blob after a positive cat-file -e existence
+    check.
     The queue is empty as of 2026-11-05: the PR #695 entry (CIR-5 janitor
     rung) was cleared, because #695 MERGED 2026-10-08 and its captured digest
     was the merged blob — the expectation was met and never dequeued, then
@@ -348,24 +356,48 @@ def test_repo_registry_wellformed_and_pinned_digests_stable():
     data = json.loads(reg.read_text())
     assert data["version"] == 1 and len(data["pins"]) >= 8
     by_path = {p["path"]: p for p in data["pins"]}
-    # ADVANCED 2026-10-10 (Ruling 38D D3.1): PR #691 landed 1da39fddb.
+    # ADVANCED 2026-11-23: PR #1051 (ranking item 6) writes the canonical
+    # metadata['record.retired'] key (ruling 8f44e3e4); was #1039 187c1cad…
+    # (supersede pointer note stops asserting status:active on a terminal
+    # successor), before that #691 1da39fddb.
     assert by_path["bin/supersede-record.sh"]["digest"] == (
-        "0a4b32371587f514d5904829fcf9f2db8da0356bceb120c1d4f0bec3f864a901")
-    # ADVANCED 2026-11-05: PR #866 landed c002f369c (ATT_CI_COVERAGE).
+        "2263cffadd5b21323f5cb2cc6affdfec76fcf27afc7aef91bde41dd8d8ed3580")
+    # ADVANCED 2026-11-23: PR #1046 (eb7a8cf34) restated the check-only
+    # contract for both bookkeeping halves; was #1040 9a79e81f8.
     assert by_path["bin/attestation_janitor.py"]["digest"] == (
-        "03fcbcd7eb6000b1f2adb5709a9e710cc5f08771255666e4c2fb69dde69d6675")
+        "1942b0885b04e24634dbecaa5c501178badb4f02f02850ed42d042f2daf823c0")
     # Adjudicated 2026-11-05: #695 merged at the queued digest and was never
     # dequeued; the entry is closed, not pending.
     assert by_path["bin/attestation_janitor.py"]["queued_prs"] == []
-    # Advanced 2026-11-05 with the verdict-phrase ordering fix (PR #873): a
-    # recognized declaration now outranks unrecognized prose.
+    # ADVANCED 2026-11-23: PR #1046 (eb7a8cf34) installs bookkeeping on
+    # every gate-3 evaluation; it also settles #1045 (f3b80c824), whose
+    # merge_pr.py change was the DRIFT posted 2026-11-23T11:00. Was #1037
+    # 199985a17 (refusals recorded on the refused row, head-agnostic).
     assert by_path["bin/merge_pr.py"]["digest"] == (
-        "ff29601e58f86841c8d165e66fc187b9267f79cf37c28c9f8176b50b5e417609")
+        "e73308b88494ed385a0d6c436b78926b4ad2f8ea3138d8276095f38185c92bad")
     assert by_path["bin/gate_codes.py"]["digest"] == (
         "b25bdef712a62ac5867d04b61272da6dfb4cd5f31a1c028db8dcdfaa3d080689")
-    # Tier-2 (2026-10-01 capture @ ead7ff59a)
+    # ADVANCED 2026-11-22: PR #1042 landed 6de95b004 (rule ASK-CLOSE); was
+    # the 2026-10-01 tier-2 capture @ ead7ff59a / #678 7191ea9d9.
     assert by_path["bin/record_hygiene_sweep.py"]["digest"] == (
-        "e32e04b79bc833bb65499a0ff290269a46da65dc0d84adb4753ecc8f3b3438cc")
+        "9cde8757b891d0df938bfea9579a80b38457c77d79ece2d693d98dd5fa7a7e1f")
+    # TIER-2 PIN 2026-11-23: PR #1047 landed e272e1cc8 (attestation-residue
+    # sweep). Pinned at landing because it mutates attestation records, so its
+    # drift must flip the guard like the gate tools do. ADVANCED by PR #1051
+    # (item 6): the sweep mirrors retirementPatch's canonical
+    # metadata['record.retired'] key (ruling 8f44e3e4); was b70350ca…
+    assert by_path["bin/attestation_residue_sweep.py"]["digest"] == (
+        "7967eeea2bdb0d2783cbc455241c0b9329ff9152aa31d93e8394850519bee5eb")
+    # TIER-2 PIN 2026-11-23: PR #1049 landed ecb2ff738 (harness_job_id
+    # backfill). Pinned at landing because it mutates provenance.
+    assert by_path["bin/harness_job_backfill.py"]["digest"] == (
+        "f0aa42a0a6481bd408c1b28f6ad500df41c9a6cb755c6688c656ec27a4143923")
+    # TIER-2 PIN 2026-11-23: PR #1051 landed 231f40506 (agent-record metadata
+    # namespace, ranking item 6). Pinned at landing because it rewrites every
+    # record's metadata object to its canonical <owner>.<key> spelling, with
+    # per-write read-back verification.
+    assert by_path["bin/metadata_namespace_normalize.py"]["digest"] == (
+        "3665abc8cc338d27d1aa8d06c71b4bc5a2a66dd605b5527a12cb4f6d9bf02bd3")
     # ADVANCED 2026-11-06: the pin had gone stale at PR #878 (c96dfb5c0,
     # run attribution) — the open DRIFT incident 30186d3b — and this PR also
     # gives --model the $NEXUS_AGENT_MODEL default. Prior pin e548f405… was

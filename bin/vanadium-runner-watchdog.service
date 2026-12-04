@@ -1,0 +1,98 @@
+# Source of truth for ~/.config/systemd/user/vanadium-runner-watchdog.service
+#
+# Install (no root; user units keep running without a login session when the
+# account has linger enabled — check with `loginctl show-user "$USER" -p Linger`):
+#   cp bin/vanadium-runner-watchdog.service ~/.config/systemd/user/
+#   cp bin/vanadium-runner-watchdog.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now vanadium-runner-watchdog.timer
+#   systemctl --user list-timers vanadium-runner-watchdog.timer --no-pager
+#
+# Why the unit lives in the repo: host-only copies drift from the corpus (same
+# doctrine as bin/inbox-pointer-watchdog.service). The corpus carries the unit
+# and the host carries a copy of it. The runbook it alerts against is
+# docs/runbook-vanadium-ci-runner-recovery.md §9.
+#
+# Why titanium watches the runner: vanadium is the machine that wedges, so a
+# probe running there cannot report its own outage, and that host has no nexus
+# checkout. Titanium holds the gh credentials and stays up.
+#
+# Two probes since 2026-11-26: the runners API (is it on duty?) and one TCP
+# connect to the LAN address (is it reachable?). The second exists because the
+# 2026-11-25/26 outage had the runner ONLINE and running scans for two days while
+# 192.168.1.209 was dead to ping/ARP/SSH — CI green, nightly backup and SQL sync
+# dead. Both verdicts come from this one ExecStart; the LAN probe needs no
+# Per-address entries: NEXUS_WATCHDOG_LAN_HOST takes a comma-separated list and
+# the host counts as reachable when ANY address answers. Since 2026-11-28 that
+# list is 192.168.1.129 (eth0, the default route DNS/ssh/backups use) and
+# 192.168.1.209 (wlan0, the leg that flaps), so a Wi-Fi re-association no longer
+# pages "DEAD on the LAN" while the wire is healthy. NEXUS_WATCHDOG_LAN_PORT/
+# TIMEOUT still override the port and the per-connect timeout.
+#
+# Exit contract of bin/vanadium_runner_watchdog.py:
+#   0 — runner online AND LAN reachable, or a recovery alert was delivered
+#   1 — runner down/missing, or the runner is online with a dead LAN address, and
+#       the alert was delivered: a FINDING, not a unit failure, so
+#       SuccessExitStatus=0 1 keeps the unit green and puts the transition in
+#       the journal instead of training everyone to ignore a red unit during
+#       every outage
+#   2 — probe failed (auth/network): deliberately NOT successful, because a
+#       watchdog that cannot see must not look quiet. Exit 2 never writes a
+#       runner status, so an API outage cannot masquerade as a runner outage or
+#       as a recovery — but the script counts consecutive failures in the state
+#       file and, at --probe-alert-after failures (default 3, ~6 minutes on
+#       this timer), posts ONE watchdog-health alert naming the credential the
+#       runners endpoint requires. A later successful probe announces that
+#       sight is restored. This exists because a fine-grained PAT without
+#       Administration: Read-only made every tick exit 2 silently on
+#       2026-11-25: installed, running, and blind. A LAN probe that cannot
+#       connect is NOT exit 2: the refusal to answer is the verdict.
+#   3 — the transition was real but the alert could not be delivered (forum post
+#       failed, webhook refused, alert command non-zero). Deliberately NOT
+#       successful: the recorded status is left at the previous verdict, so the
+#       next tick re-sends the same transition, and the unit goes red instead of
+#       a lost notice passing for a delivered one.
+#
+# The delivery channel is not a default: --forum is what makes this unit's
+# alerts reach Assembly, and a tick that names no channel at all (no --forum,
+# no --alert-cmd, no --webhook-url) refuses with exit 2 before probing. That is
+# deliberate — on 2026-11-27T23:44:33Z a run with no channel inherited the
+# forum fallback and posted a test tick as a real outage. If you edit ExecStart,
+# keep a channel on it: tests and drills pass --alert-cmd, never --forum.
+#
+# Maintenance window — optional, off unless set:
+#   A scheduled reboot takes the runner offline for a minute or two, and the
+#   probe would report that as a down alert and then a recovery alert. Set a
+#   window and alerts raised inside it are held instead; a held DOWN alert (or a
+#   held lan-down, since a healthy runner says nothing about its address) is
+#   re-sent once when the window closes if it is still true, so this delays an
+#   outage, it does not hide one. Blindness (probe-failure) alerts are never
+#   held. Host local time, comma-separated for more than one window,
+#   start-after-end crosses midnight. Runbook §9.2.
+#
+#     Environment=NEXUS_WATCHDOG_MAINTENANCE_WINDOW=02:20-02:50
+#
+#   (or append `--maintenance-window 02:20-02:50` to ExecStart, then
+#   `systemctl --user daemon-reload`). Keep the window clear of the 03:00-04:30
+#   backup chain.
+#
+# If the checkout is not /home/codex/dev/nexus, edit all three paths below.
+#
+# Signals:
+#   journalctl --user -u vanadium-runner-watchdog.service -n 30
+#   state file: /var/tmp/vanadium-runner-watchdog.json  ({status, since, lan, lan_since})
+#   drill (writes nothing, alerts nothing): python3 bin/vanadium_runner_watchdog.py --check --dry-run
+
+[Unit]
+Description=Alert when the vanadium CI runner is offline
+Documentation=file:/home/codex/dev/nexus/docs/runbook-vanadium-ci-runner-recovery.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/codex/dev/nexus
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/vanadium_runner_watchdog.py --check --forum
+# Exit 1 means "runner is down and the alert was delivered" — that is a successful probe.
+SuccessExitStatus=0 1
+TimeoutStartSec=120
+SyslogIdentifier=vanadium-runner-watchdog

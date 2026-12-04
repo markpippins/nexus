@@ -4,11 +4,15 @@
 Settles the four items in `docs/system-pulse-revised-2026-11-10.md` §6 from
 titanium, printing one PASS/FAIL line per item:
 
-  item 1  fleet reachability        .209 (vanadium), .82 (thallium), .229 (helium)
+  item 1  fleet reachability        .129/.209 (vanadium, either leg), .82 (thallium),
+                                    .229 (helium)
   item 2  vanadium timers + logs    the three user timers and the three
                                     timestamped logs the summation cites
   item 3  GitHub PR metadata        honest SKIP: 16 PRs (§2c) need the network
   item 4  twin / JVM liveness       19 moleculer 41xx canary ports + :8092
+  item 5  wired-leg pins            the CI backup unit's BAR_HOST and the
+                                    `ssh` aliases resolve to the wired leg
+                                    (.129), not the flapping Wi-Fi leg (.209)
 
 Statuses, and what they mean:
 
@@ -50,7 +54,26 @@ from pathlib import Path
 
 # ------------------------------------------------------------------ constants
 
-VANADIUM_HOST = os.environ.get("NEXUS_VANADIUM_HOST", "192.168.1.209")
+# Vanadium has two legs since 2026-11-28 and the router name resolves to the WRONG
+# one (wlan0/.209, which re-associates 30x/15h). Probe BOTH and count either answer
+# as reachable: a Wi-Fi-reachable box is not a down box, and a wired-only answer is
+# the healthy state this checklist should report as PASS.
+VANADIUM_HOSTS = tuple(
+    h.strip() for h in os.environ.get("NEXUS_VANADIUM_HOST",
+                                       "192.168.1.129,192.168.1.209")
+    .replace(" ", ",").split(",") if h.strip())
+VANADIUM_HOST = VANADIUM_HOSTS[0]        # wired first; kept for single-host callers
+
+# The 2026-11-28 cutover (record eb484a27) pinned both LAN paths to the wired leg
+# by hand: a systemd drop-in for the CI backup transfer and a ~/.ssh/config alias
+# for the interactive name. Those pins are host-local config, not network state,
+# so item 5 reads them directly and fails when either drifts back to the name
+# (which resolves to .209, the leg that re-associates 30x/15h).
+WIRED_HOST = os.environ.get("NEXUS_VANADIUM_WIRED", "192.168.1.129")
+WIFI_HOST = os.environ.get("NEXUS_VANADIUM_WIFI", "192.168.1.209")
+CI_BACKUP_UNIT = os.environ.get("NEXUS_CI_BACKUP_UNIT",
+                                "backup-vanadium-ci.service")
+SSH_ALIASES = (("vanadium", WIRED_HOST), ("vanadium-wifi", WIFI_HOST))
 THALLIUM_HOST = os.environ.get("NEXUS_THALLIUM_HOST", "192.168.1.82")
 HELIUM_HOST = os.environ.get("NEXUS_HELIUM_HOST", "192.168.1.229")
 
@@ -62,7 +85,10 @@ PORTS_YAML = Path(__file__).resolve().parent.parent / "moleculer" / "ports.yaml"
 
 # (unit, log file, cadence in hours, human cadence)
 VANADIUM_UNITS = (
-    ("sync-pg-to-vanadium.timer", "sync-vanadium.log", 1.0, "10 min"),
+    # The live replica sync is a DAILY 02:45 dump|restore (OnCalendar=*-*-* 02:45:00,
+    # Persistent=true, RandomizedDelaySec=15min) that takes ~25 min; it has never
+    # run every 10 minutes. Budget is 24h + the delay + run time + a day of slack.
+    ("sync-pg-to-vanadium.timer", "sync-vanadium.log", 26.0, "daily 02:45"),
     ("backup-pg-to-vanadium.timer", "pg-backup-to-vanadium.log", 26.0, "daily 03:30"),
     ("backup-vanadium-ci.timer", "vanadium-ci-backup.log", 26.0, "daily 04:21"),
 )
@@ -118,6 +144,41 @@ def parse_local_ts(stamp: str) -> datetime:
 
 def hours_since(stamp: datetime, now: datetime) -> float:
     return (now - stamp).total_seconds() / 3600.0
+
+
+STAMP_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})[ _](\d{2}:\d{2}:\d{2})\]")
+
+
+def lines_since(text: str, since: Optional[datetime]) -> str:
+    """The log lines emitted at/after `since` (normally the last trigger).
+
+    These logs are append-only and every run writes a bracketed stamp
+    ([2026-11-28_02:45:06] or [2026-11-28 04:29:14]); continuation lines such
+    as psql's error text carry no stamp and inherit the preceding one. Without
+    this window a single historical error keeps the log reading as "reports an
+    error" for months — 8 KB of a ~40-byte-per-run log is ~4 months of history,
+    so the 11-25/11-26 outage would fail V1 until well into 2027 even though
+    every run since has completed.
+
+    Falls back to the whole text when no line carries a parseable stamp at or
+    after `since`, so an unstamped log keeps the previous whole-tail reading
+    (fail closed, never silently clean).
+    """
+    if since is None:
+        return text
+    current: Optional[datetime] = None
+    kept = []
+    for line in text.splitlines():
+        m = STAMP_RE.match(line)
+        if m:
+            try:
+                current = datetime.strptime(
+                    f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                current = None
+        if current is not None and current >= since:
+            kept.append(line)
+    return "\n".join(kept) if kept else text
 
 
 def tail(path: Path, max_bytes: int = 8192) -> str:
@@ -211,12 +272,27 @@ class Runners:
     """Injected process/network surfaces so tests can substitute fakes."""
 
     def __init__(self, timeout=DEFAULT_TIMEOUT, tcp=None, http=None,
-                 systemctl=None, journalctl=None):
+                 systemctl=None, journalctl=None, ssh=None):
         self.timeout = timeout
         self.tcp = tcp or (lambda h, p: probe_tcp(h, p, timeout))
         self.http = http or (lambda u: fetch_json(u, timeout))
         self.systemctl = systemctl or self._systemctl
         self.journalctl = journalctl or self._journalctl
+        self.ssh = ssh or self._ssh_g
+
+    @staticmethod
+    def _ssh_g(alias):
+        """`ssh -G <alias>` — the hostname ssh itself would connect to."""
+        try:
+            p = subprocess.run(["ssh", "-G", alias], capture_output=True,
+                               text=True, timeout=30)
+            return p.returncode, p.stdout, p.stderr
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 127, "", f"ssh unavailable: {exc}"
+
+    def unit_env(self, unit):
+        """Effective Environment= of a user unit (drop-ins included)."""
+        return self.systemctl(["show", unit, "-p", "Environment"])
 
     @staticmethod
     def _systemctl(args):
@@ -272,17 +348,45 @@ class Runners:
 
 # ------------------------------------------------------------------- checklist
 
+def _probe_any(r: Runners, hosts, port):
+    """Probe every address; (answered, failed) as display strings.
+
+    Either leg answering is enough — the same rule as the runner watchdog's
+    probe_lan_any. One dead interface is not an unreachable host, and the
+    message has to name which address carried the verdict.
+    """
+    answered, failed = [], []
+    for host in hosts:
+        ok, err = r.tcp(host, port)
+        if ok:
+            answered.append(f"{host}:{port}")
+        else:
+            failed.append(f"{host}:{port} ({(err or 'no route')[:50]})")
+    return answered, failed
+
+
 def check_fleet(r: Runners, rep: Report):
-    for cid, label, host in (("F1", "vanadium(.209)", VANADIUM_HOST),
-                             ("F2", "thallium(.82)", THALLIUM_HOST),
-                             ("F3", "helium(.229)", HELIUM_HOST)):
+    label = "vanadium(" + "/".join(VANADIUM_HOSTS) + ")"
+    answered, failed = _probe_any(r, VANADIUM_HOSTS, SSH_PORT)
+    if answered:
+        wired_leg = f"{VANADIUM_HOSTS[0]}:{SSH_PORT}"
+        wifi_only = not any(a == wired_leg for a in answered)
+        rep.add("F1", f"reach:{label}", PASS,
+                "tcp open on " + ", ".join(answered)
+                + (" — Wi-Fi leg only; the host is up but the wire is not"
+                   if wifi_only else ""))
+    else:
+        rep.add("F1", f"reach:{label}", UNREACHABLE,
+                "no address answered: " + "; ".join(failed))
+    for cid, lbl, host in (("F2", "thallium(.82)", THALLIUM_HOST),
+                           ("F3", "helium(.229)", HELIUM_HOST)):
         ok, err = r.tcp(host, SSH_PORT)
         if ok:
-            rep.add(cid, f"reach:{label}", PASS, f"tcp/{host}:{SSH_PORT} open")
+            rep.add(cid, f"reach:{lbl}", PASS, f"tcp/{host}:{SSH_PORT} open")
         else:
-            rep.add(cid, f"reach:{label}", UNREACHABLE,
+            rep.add(cid, f"reach:{lbl}", UNREACHABLE,
                     f"tcp/{host}:{SSH_PORT} no route — off-network or host down")
-    return any(c.status == PASS for c in rep.checks if c.cid == "F1")
+    return bool(answered)
 
 
 def check_vanadium(rep: Report, r: Runners, now: datetime,
@@ -316,7 +420,10 @@ def check_vanadium(rep: Report, r: Runners, now: datetime,
             log_state = "fresh" if log_age_h <= max_age_h else "stale"
         except OSError:
             log_age_h, log_ev, log_state, log_text = -1.0, "log missing", "missing", ""
-        low = log_text.lower()
+        # The verdict signals describe the LAST run, not the log's whole
+        # history: a resolved outage must not keep voting. `log_ev` (the last
+        # meaningful line, shown as evidence) still comes from the full tail.
+        low = lines_since(log_text, parse_local_ts(last) if last else None).lower()
         drive_absent = ("drive absent" in low
                         or "dangling symlink" in low)
         target_down = ("target unreachable" in low
@@ -375,6 +482,82 @@ def check_vanadium(rep: Report, r: Runners, now: datetime,
                     "no defect claimed | " + detail)
         else:
             rep.add(cid, f"vanadium:{unit.split('.')[0]}", PASS, detail)
+
+
+def parse_env(text: str):
+    """KEY=VALUE map from `systemctl show -p Environment` output.
+
+    The property line is `Environment=A=1 B=2`, so each line loses the
+    `Environment=` prefix before its assignments are split.
+    """
+    env = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("Environment="):
+            line = line[len("Environment="):]
+        for token in line.split():
+            if "=" in token:
+                key, value = token.split("=", 1)
+                env[key] = value
+    return env
+
+
+def ssh_hostname(stdout: str):
+    """The `hostname` line of `ssh -G` output (empty when absent)."""
+    for line in stdout.splitlines():
+        if line.startswith("hostname "):
+            return line.split(None, 1)[1].strip()
+    return ""
+
+
+def check_wired_leg_pins(rep: Report, r: Runners):
+    """Item 5: the wired-leg cutover must stay pinned without hand re-checks.
+
+    Two host-local surfaces, both read fresh every run:
+      L1  backup-vanadium-ci.service effective Environment carries
+          BAR_HOST=<wired leg>. If it reads `vanadium` (or anything else) the
+          transfer resolves the name to .209 and the run's preflight and
+          transfer are on different legs.
+      L2  `ssh -G vanadium` resolves to the wired leg.
+      L3  `ssh -G vanadium-wifi` still resolves to the Wi-Fi leg, so intended
+          Wi-Fi access stays an explicit alias instead of the default.
+
+    These are config checks, not network probes: they run under --skip-remote
+    too, because they say nothing about whether either leg is currently up.
+    """
+    rc, out, err = r.unit_env(CI_BACKUP_UNIT)
+    env = parse_env(out) if rc == 0 else {}
+    bar_host = env.get("BAR_HOST")
+    if rc != 0:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"{CI_BACKUP_UNIT} environment unreadable: "
+                f"{(err or out).strip()[:110]}")
+    elif bar_host is None:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"{CI_BACKUP_UNIT} sets no BAR_HOST — the transfer would "
+                f"resolve the name instead of {WIRED_HOST}")
+    elif bar_host != WIRED_HOST:
+        rep.add("L1", "wired:backup-unit", FAIL,
+                f"BAR_HOST={bar_host}, want {WIRED_HOST} — transfer is back on "
+                "the name/Wi-Fi leg")
+    else:
+        remote_dir = env.get("REMOTE_DIR", "")
+        rep.add("L1", "wired:backup-unit", PASS,
+                f"BAR_HOST={bar_host}"
+                + (f" REMOTE_DIR={remote_dir}" if remote_dir else ""))
+
+    for cid, alias, want in (("L2", SSH_ALIASES[0][0], SSH_ALIASES[0][1]),
+                             ("L3", SSH_ALIASES[1][0], SSH_ALIASES[1][1])):
+        rc, out, err = r.ssh(alias)
+        got = ssh_hostname(out) if rc == 0 else ""
+        if rc != 0:
+            rep.add(cid, f"wired:ssh:{alias}", FAIL,
+                    f"ssh -G {alias} failed: {(err or out).strip()[:110]}")
+        elif got == want:
+            rep.add(cid, f"wired:ssh:{alias}", PASS, f"{alias} -> {got}")
+        else:
+            rep.add(cid, f"wired:ssh:{alias}", FAIL,
+                    f"{alias} -> {got or 'no hostname'}, want {want}")
 
 
 def check_github(rep: Report):
@@ -459,11 +642,12 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
     rep = Report()
 
     if skip_remote:
-        for cid, label in (("F1", "vanadium(.209)"), ("F2", "thallium(.82)"),
-                           ("F3", "helium(.229)")):
+        for cid, label in (("F1", "vanadium(" + "/".join(VANADIUM_HOSTS) + ")"),
+                           ("F2", "thallium(.82)"), ("F3", "helium(.229)")):
             rep.add(cid, f"reach:{label}", SKIP, "--skip-remote given")
         check_vanadium(rep, r, now, vanadium_reachable=False, skipped=True)
         check_github(rep)
+        check_wired_leg_pins(rep, r)
         rep.add("T1", "twins:41xx", SKIP, "--skip-remote given")
         rep.add("J1", "jvm:thallium:8092", SKIP, "--skip-remote given")
         rep.add("J2", "jvm:helium:8092", SKIP, "--skip-remote given")
@@ -472,6 +656,7 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
     vanadium_reachable = check_fleet(r, rep)
     check_vanadium(rep, r, now, vanadium_reachable)
     check_github(rep)
+    check_wired_leg_pins(rep, r)
     twins = load_twin_ports(ports_yaml)
     check_twins(rep, r, twins)
     check_jvm(rep, r,

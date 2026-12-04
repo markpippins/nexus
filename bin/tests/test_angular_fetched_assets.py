@@ -32,6 +32,23 @@ SUITE = TOOLS / "check-fetched-assets.test.mjs"
 GUARD = TOOLS / "check-fetched-assets.mjs"
 
 
+def _committed(pattern: str) -> list[pathlib.Path]:
+    """Repo paths matching `pattern` that THIS repository commits.
+
+    `angular/*` mixes committed apps with submodules (data-explorer-ui) and
+    gitignored scratch copies (application-host). A filesystem glob sees all
+    three on a developer machine and only the committed one in CI, so this guard
+    has to ask git what the commit actually contains.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-z", "--", pattern],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git ls-files failed for {pattern}: {proc.stderr.strip()}")
+    return [REPO / entry for entry in proc.stdout.split("\0") if entry]
+
+
 class FetchedAssetGuardTests(unittest.TestCase):
     def test_guard_and_suite_are_committed(self):
         self.assertTrue(GUARD.is_file(), f"missing guard: {GUARD}")
@@ -60,8 +77,8 @@ class FetchedAssetGuardTests(unittest.TestCase):
 
     def test_angular_cli_builds_run_the_guard(self):
         """The guard is only a build-time check if the build invokes it."""
-        angular = REPO / "angular"
-        cli_projects = sorted(path.parent for path in angular.glob("*/angular.json"))
+        cli_projects = sorted({path.parent for path in _committed("angular/*/angular.json")})
+        self.assertGreater(len(cli_projects), 0, "no committed Angular CLI projects found")
         self.assertGreater(len(cli_projects), 0, "no Angular CLI projects found")
         for project in cli_projects:
             package = json.loads((project / "package.json").read_text())

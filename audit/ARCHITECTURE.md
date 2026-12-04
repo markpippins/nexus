@@ -84,8 +84,7 @@ Both run `docker system prune -f` before starting to prevent disk accumulation.
 |---------|------|------|------------|
 | nebula-srv | 3101 | `nebula-srv.service` | postgresql |
 | role-memory-srv | 3500 | `role-memory-srv.service` | postgresql, redis |
-| vision-srv | 3103 | `vision-srv.service` | postgresql |
-| vision-srv-3104 | 3104 | `vision-srv-3104.service` | postgresql |
+| conduit-srv | 3104 | `conduit-srv.service` | postgresql |
 | image-server | 9081 | `image-server.service` | — |
 
 **MCP Servers (Express/SSE, tsx runner):**
@@ -103,7 +102,8 @@ Both run `docker system prune -f` before starting to prevent disk accumulation.
 |---------|------|------|------------|
 | address-tts | 8600 | `address-tts.service` | postgresql, nats |
 | wrp-bridge-daemon | — | `wrp-bridge-daemon.service` | postgresql |
-| vision-srv-py | 8003 | `vision-srv-py.service` | postgresql |
+| conduit-kernel | 3103 | `conduit-kernel.service` | postgresql |
+| losm-host | 8006 | `losm-host.service` | postgresql |
 
 All units use `Restart=on-failure`, `ProtectSystem=strict`, `ProtectHome=read-only` with `ReadWritePaths` scoped to their project directory. Spring Boot units include `/home/codex/.m2` for Maven dependency caching. Service files live alongside their projects (e.g., `nexus/jvm/spring/terrain/terrain.service`) and are symlinked into `~/.config/systemd/user/`.
 
@@ -146,23 +146,60 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | 8 | Database |
 | 12 | Python Service |
 
-**Registered:** 10 MCP servers, 19 runnable services, 11 dependency edges.
+**Registered** (read from the live API on 2026-12-02): **17 MCP servers,
+102 runnable services, 19 dependency edges** (`meta.total` on
+`/api/v1/mcp-servers`, `/api/v1/runnable-services`,
+`/api/v1/service-dependencies`). The edge count was 21 until the two retired
+vision edges were cleared the same day.
 
-**Dependency Graph (from `terrain.service_dependencies`):**
+These are collection totals — every row, active or not. `GET
+/api/v1/platform/health` reports the **active subset** instead (14 MCP servers,
+95 runnable services at the same moment), which is the basis the older
+10 MCP / 19 runnable figures appear to have used. Quote the collection total or
+the health total, not a mix.
 
-| Source | Target | Notes |
-|--------|--------|-------|
-| terrain-mcp (MCP) | nebula-srv | MCP → REST API |
-| nebula-mcp (MCP) | nebula-srv | MCP → REST API |
-| conduit-mcp (MCP) | nebula-srv | MCP → REST API |
-| tackle-mcp (MCP) | nebula-srv | MCP → REST API |
-| tackle-mcp (MCP) | redis | MCP → cache |
-| terrain-mcp (MCP) | terrain | MCP → Spring Boot |
-| broker-gateway | nebula-srv | gateway → REST API |
-| vision-srv | nebula-srv | vision → REST API |
-| vision-srv-py | nebula-srv | vision Python → REST API |
-| role-memory-srv | redis | sync server → cache |
-| wrp-bridge-daemon | nebula-srv | bridge → REST API |
+**Dependency Graph (from `terrain.service_dependencies`, complete):**
+
+| id | Source | Target | Criticality | Notes |
+|----|--------|--------|-------------|-------|
+| 33 | nebula-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 50 | terrain-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 51 | conduit-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 52 | tackle-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 53 | terrain-mcp (MCP) | terrain | medium | MCP → Spring Boot |
+| 54 | broker-gateway | nebula-srv | medium | gateway → REST API |
+| 56 | wrp-bridge-daemon | PostgreSQL | high | checkpoint store |
+| 58 | role-memory-srv | redis | medium | PG → Redis sync, cache |
+| 59 | wrp-bridge-daemon | nebula-srv | medium | bridge → REST API |
+| 60 | tackle-mcp (MCP) | redis | medium | MCP → cache |
+| 62 | timeclock-mcp (MCP) | nebula-srv | medium | MCP → REST API |
+| 63 | tackle-mcp (MCP) | tackle-srv | medium | MCP → REST API |
+| 64 | wind-srv | nebula-srv | medium | REST → REST API |
+| 65 | conduit-ui-legacy | conduit-mcp (MCP) | medium | UI → MCP |
+| 66 | conduit-srv | nebula-srv | medium | vision → REST API (supersedes the `vision-srv` row) |
+| 67 | semantics-mcp (MCP) | semantics-srv | critical | all operations delegate to `semantics-srv` REST |
+| 68 | semantics-ui | semantics-srv | critical | LIVE mode reverse-proxies `/api/*` to `:3160` |
+| 69 | vd-ci-sonarqube | vd-ci-sonar-db | required | PG15 backend, compose healthcheck-gated |
+| 70 | vd-ci-jenkins | vd-ci-sonarqube | optional | sonar-plugin publishes to the vd-sonar install |
+
+> **Retired vision edges — cleared 2026-12-02.** Edge 2
+> (`vision-mcp-py → vision-srv-py`, criticality `critical`) and edge 61
+> (`vision-srv-py → nebula-srv`) were deleted from
+> `terrain.service_dependencies` via `DELETE /api/v1/service-dependencies/{id}`,
+> after their endpoints were retired with `activeFlag=false`
+> (`PUT /api/v1/runnable-services/20`, `PUT /api/v1/mcp-servers/6`). Names and
+> ports were left on the retired records for traceability; both workspace paths
+> were already dead. The registry now returns **19 edges**.
+>
+> Nothing recreates them: terrain's `TopologyDataInitializer` seeds no
+> dependencies at all ("Skipped service dependency seeding (IDs are
+> environment-specific)"), and `bin/mesh-register.py`'s `DEPENDENCIES` tuple has
+> carried no vision edge since 2026-06-23. Successors are `conduit-srv` (:3104)
+> and `losm-host` (:8006); `losm-host` registers no `nebula-srv` edge and
+> imports no nebula client, so edge 61 had no modern equivalent — id 66 is the
+> `vision-srv` line's only real successor. Rollback is one
+> `POST /api/v1/service-dependencies` per row; the field values are preserved in
+> the agent record for this change.
 
 ### Databases & Caches
 
@@ -216,12 +253,16 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 - PG→Redis sync server for the Role Memory Procedure Registry
 - Syncs `tackle.memory` + `tackle.role_memory` from PostgreSQL to Redis on startup and `POST /refresh`
 
-**vision-srv** (`typescript/vision-srv`, ports 3103/3104, `vision-srv.service` + `vision-srv-3104.service`)
-- Express REST API for Vision LOSM — work requests, artifacts, branches
-- Two instances on separate ports for client routing flexibility
+**conduit-srv** (`typescript/conduit-srv`, port 3104, `conduit-srv.service`)
+- Express REST API over the `conduit`, `vision`, `peb` and `tackle` schemas — work requests, plans, artifacts, branches
+- Owns the former `vision-srv` surface; `:3103`/`:3104` no longer serve two vision instances
 
-**vision-srv-py** (`python/vision/vision-srv`, port 8003, `vision-srv-py.service`)
-- Python FastAPI/uvicorn LOSM backend — `vision_srv.main:app`
+**conduit-kernel** (`python/conduit`, port 3103, `conduit-kernel.service`)
+- WRP kernel FastAPI/uvicorn runtime — `app.main:app`, deployed from the `deploy/lilac-shadow` checkout
+
+**losm-host** (`python/vision/losm-host`, port 8006, `losm-host.service`)
+- Python FastAPI/uvicorn LOSM host — `losm.app.main:app`; work requests, artifacts, branches, receipts
+- Successor to the retired `vision-srv-py` (`:8003`) service
 
 **wrp-bridge-daemon** (`python/conduit/bridge/daemon.py`, `wrp-bridge-daemon.service`)
 - Polls `vision.receipts` every 30s, enriches with plan data, builds `KernelDelta`
@@ -251,8 +292,7 @@ The terrain topology server (`terrain` schema in PostgreSQL, Spring Boot on port
 | knowledge-mcp | stdio | — | ONLINE | Knowledge graph queries, semantic search |
 | peb-mcp | stdio | — | ONLINE | PEB kernel facade |
 | terrain-mcp | stdio | — | OFFLINE | Terrain topology read/write |
-| vision-mcp | stdio | — | ONLINE | Vision LOSM work requests |
-| vision-mcp-py | stdio | — | ONLINE | Vision LOSM (Python) |
+| vision-mcp | stdio | — | ONLINE | Vision LOSM work requests — proxies `losm-host` on :8006 |
 
 Systemd-managed MCPs (ports 3100, 3102, 3400, 3105) auto-start on boot and restart on failure. Stdio MCPs are client-launched — not daemon-manageable.
 
@@ -432,8 +472,8 @@ See detailed flow diagrams in:
 | 3100 | conduit-mcp | MCP (Express) | systemd |
 | 3101 | nebula-srv | REST API | systemd |
 | 3102 | nebula-mcp-sse | MCP (SSE) | systemd |
-| 3103 | vision-srv | REST API | systemd |
-| 3104 | vision-srv-3104 | REST API | systemd |
+| 3103 | conduit-kernel | Python FastAPI | systemd |
+| 3104 | conduit-srv | REST API | systemd |
 | 3105 | address-tts-mcp | MCP (Express) | systemd |
 | 3400 | tackle-mcp | MCP (Express) | systemd |
 | 3500 | role-memory-srv | PG→Redis sync | systemd |
@@ -443,7 +483,7 @@ See detailed flow diagrams in:
 | 5432 | PostgreSQL | Database | system (postgresql) |
 | 6379 | redis | Cache (Docker) | systemd (oneshot) |
 | 7223 | NATS | Message bus | system (nats) |
-| 8003 | vision-srv-py | Python FastAPI | systemd |
+| 8006 | losm-host | Python FastAPI | systemd |
 | 8080 | peb-kernel | Spring Boot | systemd |
 | 8081 | broker-gateway | Spring Boot | systemd |
 | 8084 | terrain | Spring Boot | systemd |

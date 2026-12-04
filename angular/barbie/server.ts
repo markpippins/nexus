@@ -23,7 +23,7 @@ if (!BACKEND_URL) {
 // ── Read-only federation across registries ──────────────────────
 // FEDERATED_BACKEND_URLS is a comma-separated list of additional
 // service-registry instances to merge into READ responses, e.g.:
-//   FEDERATED_BACKEND_URLS=vd@http://192.168.1.209:8085
+//   FEDERATED_BACKEND_URLS=vd@http://192.168.1.129:8085
 // (optional "label@" prefix; defaults to the URL hostname).
 //
 // Semantics:

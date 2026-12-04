@@ -1825,3 +1825,306 @@ def test_incident_rows_still_reject_a_genuinely_wrong_head_binding():
     assert code == merge_pr.gate_codes.ATT_STALE_HEAD, (detail, code)
     assert "attestation head binding" in detail, detail
     assert "1970" not in detail, detail
+
+
+# ── gate 3e: refusal bookkeeping (--record-refusals) ─────────────────────
+#
+# A refusal used to exist only in the gate's stdout: the refused row kept
+# status:done, so it stayed indistinguishable from an accepted successor and
+# Decision 24 retirement was manual (76 accepted predecessors were still live
+# when this was added). These tests pin the two halves: the refusal lands on
+# the row, and a later accepted row retires it — without either write being
+# able to change the gate result.
+
+BOUND_HEAD = "a8b1dfc6" + "0" * 32
+
+
+def test_refusal_tags_replace_lifecycle_and_preserve_binding():
+    tags = ["type:approval", "status:done", "pr:487", "head:a8b1dfc6",
+            "policy:attestation/v2", "verdict:approved"]
+    out = merge_pr.refusal_tags(tags, "ATT_CI_COVERAGE", "2026-11-21T00:00:00Z")
+    assert "status:done" not in out
+    assert [t for t in out if t.startswith("status:")] == ["status:refused"]
+    assert "gate-code:ATT_CI_COVERAGE" in out
+    assert "gate-refusal-at:2026-11-21T00:00:00Z" in out
+    # Binding tags survive: the refusal is about the same row, not a new one.
+    assert "pr:487" in out and "head:a8b1dfc6" in out
+    assert "verdict:approved" in out
+    # The canonical shape needs status:done, so the marker keeps the row
+    # recognisably an attestation instead of turning it invisible.
+    assert "type:attestation" in out
+    assert merge_pr.refusal_tags(out, "ATT_CI_COVERAGE",
+                                 "2026-11-21T00:00:00Z") == out
+
+
+def test_refusal_tags_leaves_exactly_one_status():
+    out = merge_pr.refusal_tags(["status:blocked", "status:done", "pr:487"],
+                               "ATT_VERDICT_HOLD", "T0")
+    assert [t for t in out if t.startswith("status:")] == ["status:refused"]
+
+
+def test_select_attestation_picks_newest_and_drops_withdrawn():
+    older = rec(rec_id="old00001", created_ms=NOW_MS - 7200_000)
+    newer = rec(rec_id="new00001", created_ms=NOW_MS - 60_000)
+    gone = rec(rec_id="gone0001", created_ms=NOW_MS,
+               tags=["type:attestation", "status:superseded", "pr:487"])
+    newest, mentions, live = merge_pr.select_attestation([older, newer, gone], 487)
+    assert newest["id"] == "new00001"
+    assert [r["id"] for r in live] == ["old00001", "new00001"]
+    assert all(r["id"] != "gone0001" for r in mentions)
+
+
+def test_select_attestation_none_when_only_mentions():
+    intent = {"id": "intent01", "role": "tester", "createdAt": NOW_MS,
+              "tags": ["pr:487", "type:status-update"], "title": "PR #487",
+              "content": "", "recordType": "engineering_log"}
+    newest, mentions, _live = merge_pr.select_attestation([intent], 487)
+    assert newest is None and len(mentions) == 1
+
+
+def test_refused_predecessors_retires_every_refused_row_for_the_pr():
+    acc = rec(rec_id="acc00001",
+              tags=["type:attestation", "status:done", "pr:487", "head:a8b1dfc6"])
+    same_head = rec(rec_id="ref00001",
+                    tags=["type:attestation", "status:refused",
+                          "gate-code:ATT_CI_COVERAGE", "pr:487", "head:a8b1dfc6"])
+    other_head = rec(rec_id="ref00002",
+                     tags=["type:attestation", "status:refused", "pr:487",
+                           "head:ffff0000"])
+    not_refused = rec(rec_id="ok000001",
+                      tags=["type:attestation", "status:done", "pr:487",
+                            "head:a8b1dfc6"])
+    out = merge_pr.refused_predecessors(
+        [acc, same_head, other_head, not_refused], 487, acc)
+    assert [r["id"] for r in out] == ["ref00001", "ref00002"]
+
+
+def test_refused_predecessors_retires_a_stale_head_refusal():
+    """ATT_STALE_HEAD is the common case: the row attested a head that a push
+    has since replaced, so its head: tag can never match the successor's.
+    Head scoping left exactly these refusals live forever."""
+    acc = rec(rec_id="acc00001",
+              tags=["type:attestation", "status:done", "pr:487",
+                    "head:a8b1dfc6"])
+    stale = rec(rec_id="ref00003",
+                tags=["type:attestation", "status:refused",
+                      "gate-code:ATT_STALE_HEAD", "pr:487", "head:0000aaaa"])
+    out = merge_pr.refused_predecessors([acc, stale], 487, acc)
+    assert [r["id"] for r in out] == ["ref00003"]
+    calls = []
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: None,
+        supersede=lambda old, new, why: (calls.append((old, new)) or (True, "")))
+    note = bk([acc, stale], 487, True, None, BOUND_HEAD)
+    assert calls == [("ref00003", "acc00001")]
+    assert "retired 1 refused predecessor(s) ref00003" in note
+
+
+def test_duplicate_attestations_returns_same_head_live_rows():
+    """#1044 shape: three live status:done duplicates for one head, only the
+    newest is authoritative; the older same-head rows are duplicates."""
+    acc = rec(rec_id="acc00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    dup1 = rec(rec_id="dup00001",
+               tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    dup2 = rec(rec_id="dup00002",
+               tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    out = merge_pr.duplicate_attestations([acc, dup1, dup2], 487, acc, "bfac2dcf7")
+    assert [r["id"] for r in out] == ["dup00001", "dup00002"]
+
+
+def test_duplicate_attestations_excludes_other_heads_and_withdrawn():
+    acc = rec(rec_id="acc00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    other_head = rec(rec_id="old00001",
+                     tags=["type:approval", "status:done", "pr:487", "head:0000aaaa"])
+    retired = rec(rec_id="ret00001",
+                  tags=["type:approval", "status:retired", "pr:487", "head:bfac2dcf7"])
+    refused = rec(rec_id="ref00001",
+                  tags=["type:attestation", "status:refused", "pr:487", "head:bfac2dcf7"])
+    other_pr = rec(rec_id="prt00001", title="no number here",
+                   tags=["type:approval", "status:done", "pr:999", "head:bfac2dcf7"])
+    out = merge_pr.duplicate_attestations(
+        [acc, other_head, retired, refused, other_pr], 487, acc, "bfac2dcf7")
+    assert out == []
+
+
+def test_duplicate_attestations_counts_untagged_candidate_when_accepted_has_head():
+    """No head: tag on the candidate means no binding to disprove it —
+    same additive fallthrough as the gate's head check."""
+    acc = rec(rec_id="acc00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    untagged = rec(rec_id="unt00001",
+                   tags=["type:approval", "status:done", "pr:487"])
+    out = merge_pr.duplicate_attestations([acc, untagged], 487, acc, "bfac2dcf7")
+    assert [r["id"] for r in out] == ["unt00001"]
+
+
+def test_bookkeeping_retires_duplicates_under_accepted_successor():
+    acc = rec(rec_id="acc00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    dup = rec(rec_id="dup00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    calls = []
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: None,
+        supersede=lambda o, n, w: (calls.append((o, n, w)) or (True, "")))
+    note = bk([acc, dup], 487, True, None, "bfac2dcf7")
+    assert [(c[0], c[1]) for c in calls] == [("dup00001", "acc00001")]
+    assert "duplicate live attestation" in calls[0][2]
+    assert "retired 1 duplicate attestation(s) dup00001" in note
+
+
+def test_bookkeeping_retires_duplicates_without_record_refusals():
+    """Duplicate retirement is unconditional (#1046 top-ranked follow-up).
+
+    A tester retry leaves a same-head row behind; only the newest is the
+    gate's answer, so gating an attested PR must clean it up even when the
+    caller never passed --record-refusals. Refusal tagging is the half that
+    writes a verdict, and it stays opt-in.
+    """
+    acc = rec(rec_id="acc00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    dup = rec(rec_id="dup00001",
+              tags=["type:approval", "status:done", "pr:487", "head:bfac2dcf7"])
+    calls = []
+
+    def no_patch(url, payload):
+        raise AssertionError(f"refusal bookkeeping must stay opt-in: {payload}")
+
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=no_patch,
+        supersede=lambda o, n, w: (calls.append((o, n, w)) or (True, "")),
+        retire_refusals=False)
+    note = bk([acc, dup], 487, True, None, "bfac2dcf7")
+    assert [(c[0], c[1]) for c in calls] == [("dup00001", "acc00001")]
+    assert "retired 1 duplicate attestation(s) dup00001" in note
+
+
+def test_bookkeeping_without_record_refusals_leaves_refused_rows_alone():
+    """The refusal half stays behind the flag: a refused row is evidence for
+    the refusal path, not residue, and the janitor's check-only cycle must not
+    supersede it unless it asked for that."""
+    acc = rec(rec_id="acc00001",
+              tags=["type:attestation", "status:done", "pr:487", "head:a8b1dfc6"])
+    ref = rec(rec_id="ref00001",
+              tags=["type:attestation", "status:refused",
+                    "gate-code:ATT_CI_COVERAGE", "pr:487", "head:a8b1dfc6"])
+    calls = []
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: None,
+        supersede=lambda o, n, w: (calls.append((o, n)) or (True, "")),
+        retire_refusals=False)
+    assert bk([acc, ref], 487, True, None, BOUND_HEAD) == ""
+    assert calls == []
+
+
+def test_bookkeeping_without_record_refusals_never_records_a_refusal():
+    row = rec(rec_id="eeee5555",
+              tags=["type:approval", "status:done", "pr:487"])
+    patches = []
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: patches.append(payload),
+        supersede=lambda *a: (True, ""),
+        retire_refusals=False)
+    assert bk([row], 487, False, "ATT_CI_COVERAGE", BOUND_HEAD) == ""
+    assert patches == []
+
+
+def test_evaluate_retires_duplicates_even_when_record_refusals_is_off(monkeypatch):
+    """End-to-end wiring: evaluate() installs bookkeeping on every call, so a
+    same-head duplicate is retired on a passing gate with the default
+    (check-only, no --record-refusals) invocation."""
+    calls = []
+    real = merge_pr.attestation_bookkeeping
+
+    def bookkeeping_with_fakes(**kwargs):
+        # evaluate() must ask for bookkeeping on EVERY run; only the refusal
+        # half is keyed to --record-refusals.
+        assert kwargs.get("retire_refusals") is False, kwargs
+        kwargs["supersede"] = lambda old, new, why: (
+            calls.append((old, new)) or (True, ""))
+
+        def no_patch(url, payload):
+            raise AssertionError(f"refusal bookkeeping must stay opt-in: {payload}")
+
+        kwargs["http_patch"] = no_patch
+        return real(**kwargs)
+
+    monkeypatch.setattr(merge_pr, "attestation_bookkeeping", bookkeeping_with_fakes)
+    dup = rec(rec_id="dup00001", created_ms=NOW_MS - 7200_000,
+              tags=["type:approval", "status:done", "pr:487", "head:a8b1dfc6"])
+    acc = rec(rec_id="acc00001", created_ms=NOW_MS - 3600_000,
+              tags=["type:approval", "status:done", "pr:487", "head:a8b1dfc6"])
+    run_json, http_get = make_fakes(records=[dup, acc])
+    gates, _ = merge_pr.evaluate(487, run_json=run_json, http_get=http_get, env={})
+    assert all(g.passed for g in gates), [g.detail for g in gates]
+    assert calls == [("dup00001", "acc00001")]
+    assert "retired 1 duplicate attestation(s) dup00001" in gates[2].detail
+
+
+def test_record_refusal_patches_the_row_and_never_raises():
+    calls = []
+    row = rec(rec_id="bbbb2222",
+              tags=["type:approval", "status:done", "pr:487"])
+    ok, err = merge_pr.record_refusal(
+        lambda url, payload: calls.append((url, payload)),
+        row, "ATT_CI_COVERAGE", "2026-11-21T00:00:00Z")
+    assert ok and not err
+    assert calls[0][0].endswith("/api/agent-records/bbbb2222")
+    assert merge_pr.REFUSAL_STATUS in calls[0][1]["tags"]
+
+    def down(url, payload):
+        raise RuntimeError("nebula unreachable")
+    ok2, err2 = merge_pr.record_refusal(down, row, "ATT_CI_COVERAGE")
+    assert not ok2 and "nebula unreachable" in err2
+
+
+def test_bookkeeping_retires_refused_row_under_accepted_successor():
+    acc = rec(rec_id="acc00001",
+              tags=["type:attestation", "status:done", "pr:487", "head:a8b1dfc6"])
+    ref = rec(rec_id="ref00001",
+              tags=["type:attestation", "status:refused",
+                    "gate-code:ATT_CI_COVERAGE", "pr:487", "head:a8b1dfc6"])
+    calls = []
+
+    def supersede(old, new, why):
+        calls.append((old, new, why))
+        return True, ""
+
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: None, supersede=supersede)
+    note = bk([acc, ref], 487, True, None, BOUND_HEAD)
+    assert [(c[0], c[1]) for c in calls] == [("ref00001", "acc00001")]
+    assert "accepted acc00001" in calls[0][2]
+    assert "retired 1 refused predecessor(s) ref00001" in note
+
+
+def test_bookkeeping_records_refusal_but_keeps_the_gate_verdict():
+    row = rec(rec_id="cccc3333",
+              tags=["type:approval", "status:done", "pr:487"])
+    patched = []
+    bk = merge_pr.attestation_bookkeeping(
+        http_patch=lambda url, payload: patched.append(payload),
+        supersede=lambda *a: (True, ""))
+    note = bk([row], 487, False, "ATT_CI_COVERAGE", BOUND_HEAD)
+    assert "refusal ATT_CI_COVERAGE recorded on cccc3333" in note
+    assert patched and merge_pr.REFUSAL_STATUS in patched[0]["tags"]
+
+
+def test_bookkeeping_is_silent_when_no_row_or_no_code():
+    bk = merge_pr.attestation_bookkeeping()
+    assert bk([], 487, False, "ATT_MISSING", BOUND_HEAD) == ""
+    row = rec(rec_id="dddd4444")
+    assert bk([row], 487, False, "CI_FAIL", BOUND_HEAD) == ""
+
+
+def test_apply_bookkeeping_swallows_failures_and_keeps_detail():
+    def boom(*args):
+        raise RuntimeError("bookkeeping exploded")
+    detail = merge_pr._apply_bookkeeping(
+        boom, [], 487, False, "ATT_MISSING", BOUND_HEAD, "base detail")
+    assert detail.startswith("base detail")
+    assert "bookkeeping skipped" in detail
+    assert merge_pr._apply_bookkeeping(
+        None, [], 487, False, None, None, "base detail") == "base detail"
