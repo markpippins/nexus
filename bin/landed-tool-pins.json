@@ -4,38 +4,50 @@
   "pins": [
     {
       "path": "bin/supersede-record.sh",
-      "digest": "0a4b32371587f514d5904829fcf9f2db8da0356bceb120c1d4f0bec3f864a901",
-      "provenance": "PIN ADVANCE 2026-10-10 (Ruling 38D D3.1): PR #691 landed (1da39fddb) — 'drop ALL lifecycle statuses, not just non-terminal ones'. INTENDED post-pin change; prior pin bd39b5e6… was advanced 2026-09-30 via #673 and is now stale. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2. Landing identified at step 1. Tier 1 audit-chain tool. Guard classification: intended drift, runbook branch 1.",
+      "digest": "2263cffadd5b21323f5cb2cc6affdfec76fcf27afc7aef91bde41dd8d8ed3580",
+      "provenance": "PIN ADVANCE 2026-11-22: PR #1039 landed (squash 7598cc556) with tester attestation 093608c6 at head a7fdcd32 \u2014 the supersede pointer note no longer asserts status:active on the successor; a terminal successor (e.g. a status:done attestation) keeps its own lifecycle status, enforced by the tag-catalog pairing test. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e. Previous pinned digest 0a4b3237\u2026 (#691, 1da39fddb). Tier 1 audit-chain tool. Guard classification: intended drift, runbook branch 1. PIN ADVANCE 2026-11-23: PR #1051 (ranking item 6) writes the canonical metadata['record.retired'] key per ruling 8f44e3e4; digest captured from this PR's head blob after the tool's suite passed (previous pin 187c1cad).",
       "queued_prs": []
     },
     {
       "path": "bin/attestation_janitor.py",
-      "digest": "03fcbcd7eb6000b1f2adb5709a9e710cc5f08771255666e4c2fb69dde69d6675",
-      "provenance": "PIN ADVANCE 2026-11-05: PR #866 landed (squash c002f369c) with tester attestation c142899e at head ba20a41c2 — ATT_CI_COVERAGE janitor branch (rollup-coverage refusal wording); previous pinned digest a3c9d3d3b6c2f09a… (digest captured from the origin/main blob, existence checked before hashing). QUEUE ADJUDICATED 2026-11-05: the PR #695 entry was CLEARED, not consumed by this advance — #695 merged 2026-10-08 at head 856ccd474, and the digest captured for it on 2026-10-01 (15295414…) is exactly that merged blob, so the expectation was already met at merge time and simply never dequeued. The bytes pinned here are later (#866's c002f369c); re-queueing #695 would assert a digest that has been superseded.",
+      "digest": "1942b0885b04e24634dbecaa5c501178badb4f02f02850ed42d042f2daf823c0",
+      "provenance": "PIN ADVANCE 2026-11-23: PR #1046 landed (squash eb7a8cf34) with tester attestation a3b29644 at head 1bcd4c68c \u2014 the cycle/safety-rail comments now state that duplicate same-head attestations are retired on every accepted gate regardless of --record-refusals, and the janitor's check-only contract is spelled out for both halves. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e. Previous pinned digest 8af7f1f4\u2026 (#1040 9a79e81f8 / #1037 199985a17). Tier 1 audit-chain tool.",
       "queued_prs": []
     },
     {
       "path": "bin/merge_pr.py",
-      "digest": "ff29601e58f86841c8d165e66fc187b9267f79cf37c28c9f8176b50b5e417609",
-      "provenance": "PIN ADVANCE 2026-11-05: PR #873 landed — attestation_verdict prefers the last RECOGNIZED declaration, so prose after the label cannot shadow a row's own verdict (rows f2949cbf/#872 and 4214d9ca/#873 were both refused ATT_VERDICT_INVALID on a clean `Verdict: approved.`); digest computed from this PR's committed blob on base 31f28a66e, which is the post-squash blob because no other change touched the file; previous pinned digest e86506bc63c47e08… (captured from the origin/main blob, existence checked before hashing)",
+      "digest": "e73308b88494ed385a0d6c436b78926b4ad2f8ea3138d8276095f38185c92bad",
+      "provenance": "PIN ADVANCE 2026-11-23: PR #1046 landed (squash eb7a8cf34) with tester attestation a3b29644 at head 1bcd4c68c \u2014 attestation bookkeeping is installed on EVERY gate-3 evaluation (same-head duplicate attestations retire under the accepted row without --record-refusals) while the refusal half stays flag-gated. #1045 (f3b80c824) had already changed this file without advancing the pin, which is the DRIFT posted 2026-11-23T11:00; this advance settles both landings. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e. Previous pinned digest 5af13cf3\u2026 (#1037, 199985a17). Tier 1 audit-chain tool.",
       "queued_prs": []
     },
     {
       "path": "bin/gate_codes.py",
       "digest": "b25bdef712a62ac5867d04b61272da6dfb4cd5f31a1c028db8dcdfaa3d080689",
-      "provenance": "PIN ADVANCE 2026-11-05: PR #866 landed (squash c002f369c) with tester attestation c142899e at head ba20a41c2 — ATT_CI_COVERAGE code + routing entry; previous pinned digest d4f60f411c45ec1f… (digest captured from the origin/main blob, existence checked before hashing)",
+      "provenance": "PIN ADVANCE 2026-11-05: PR #866 landed (squash c002f369c) with tester attestation c142899e at head ba20a41c2 \u2014 ATT_CI_COVERAGE code + routing entry; previous pinned digest d4f60f411c45ec1f\u2026 (digest captured from the origin/main blob, existence checked before hashing)",
       "queued_prs": []
     },
     {
       "path": "bin/record_hygiene_sweep.py",
-      "digest": "e32e04b79bc833bb65499a0ff290269a46da65dc0d84adb4753ecc8f3b3438cc",
-      "provenance": "TIER-2 CAPTURE 2026-10-01 @ origin/main ead7ff59a: Decision-24 hygiene engine, landed #678 (squash 7191ea9d9), byte-stable since; existence positively verified via git cat-file -e before digest",
+      "digest": "9cde8757b891d0df938bfea9579a80b38457c77d79ece2d693d98dd5fa7a7e1f",
+      "provenance": "PIN ADVANCE 2026-11-22: PR #1042 landed (squash 6de95b004) with tester attestation dfbe343c at head be8aa6ee \u2014 rule ASK-CLOSE closes to:tester ask rows whose named PR is merged or closed (is_ask_row/ask_rows/ask_plan/dry_run_close, fail-closed PR states so a mis-parsed title can only hold). Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e. Previous pinned digest e32e04b7\u2026 (TIER-2 CAPTURE 2026-10-01 @ ead7ff59a, #678, 7191ea9d9).",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/attestation_residue_sweep.py",
+      "digest": "7967eeea2bdb0d2783cbc455241c0b9329ff9152aa31d93e8394850519bee5eb",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1047 landed (squash e272e1cc8) with tester attestation eddec68c at head 801e817cb \u2014 the repair-side tool that retires duplicate live tester attestations under the newest row of a (pr, well-formed head) group (Decision 24 Amendment 1, body byte-identical) and refuses head-less rows. Pinned at landing because it MUTATES attestation records: drift in it must flip the guard. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e. PIN ADVANCE 2026-11-23: PR #1051 (ranking item 6) writes the canonical metadata['record.retired'] key per ruling 8f44e3e4; digest captured from this PR's head blob after the tool's suite passed (previous pin b70350ca).",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/harness_job_backfill.py",
+      "digest": "f0aa42a0a6481bd408c1b28f6ad500df41c9a6cb755c6688c656ec27a4143923",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1049 landed (squash ecb2ff738) with tester attestation 5c30ea63 at head 759494d9a \u2014 the declaration-only backfill for harness_job_id (architect ruling a7a4fc3d). Pinned at landing because it MUTATES provenance: drift in it must flip the guard the way drift in the gate tools does. Digest captured from the origin/main blob per PIN_ADVANCE_TEMPLATE step 2 after git cat-file -e.",
       "queued_prs": []
     },
     {
       "path": "bin/post-agent-record.py",
       "digest": "ca404bd487e0336a8f35f4275d53e21d9020cd4cb4eec54ae13ea5c6c9273e6c",
-      "provenance": "PIN ADVANCE 2026-11-06: two changes, one advance. (1) PR #878 landed (squash c96dfb5c0) — 'a record can name the run that wrote it' — and the pin was never advanced, which is open incident 30186d3b; the drift is INTENDED (runbook branch 1), not tampering. (2) this PR gives --model a $NEXUS_AGENT_MODEL default, closing the 72.6% null-model gap (363/500 records at 2026-11-06). Digest computed from this PR's committed blob on base 00fbc98f3 per PIN_ADVANCE_TEMPLATE step 2; previous pinned digest e548f405… (PR #689, 849bf145d), which was itself stale against #878.",
+      "provenance": "PIN ADVANCE 2026-11-06: two changes, one advance. (1) PR #878 landed (squash c96dfb5c0) \u2014 'a record can name the run that wrote it' \u2014 and the pin was never advanced, which is open incident 30186d3b; the drift is INTENDED (runbook branch 1), not tampering. (2) this PR gives --model a $NEXUS_AGENT_MODEL default, closing the 72.6% null-model gap (363/500 records at 2026-11-06). Digest computed from this PR's committed blob on base 00fbc98f3 per PIN_ADVANCE_TEMPLATE step 2; previous pinned digest e548f405\u2026 (PR #689, 849bf145d), which was itself stale against #878.",
       "queued_prs": []
     },
     {
@@ -48,6 +60,54 @@
       "path": "bin/pgie-evidence.py",
       "digest": "8713a16a86de08161de6c8fa86b6809caccc64f177d3bd33952f504e18d2a4dc",
       "provenance": "TIER-2 CAPTURE 2026-10-01 @ origin/main ead7ff59a: attestation head-minting + CI-evidence guard helper (#648), byte-stable since; minting tool referenced by Decision 15 item C",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/metadata_namespace_normalize.py",
+      "digest": "3665abc8cc338d27d1aa8d06c71b4bc5a2a66dd605b5527a12cb4f6d9bf02bd3",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1051 landed 231f40506 (agent-record metadata namespace, ranking item 6). Pinned at landing because it rewrites every record's metadata object: retired -> record.retired, the pre-FK block -> snapshot.*, importer keys -> migration.*, repair markers -> repair.*, with per-write read-back verification, a conflict/ambiguous/free-form refusal vocabulary, a bounded --apply, and 429 backoff plus pacing under the service rate limits. Digest captured from the origin/main blob after a positive git cat-file -e existence check.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/metadata_namespace_tripwire.py",
+      "digest": "c1b85675441c6e3832265878bdb76b8df2c95b72de0d74fdd7c3a5bfef7a620e",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1053 landed 7de8d9a7b (legacy tool-owned metadata-key tripwire) with tester attestation ad334611 at head fe6e0da4d \u2014 watches the corpus itself because direct SQL writers bypass the API 422 guard on legacy keys, posts at most one change-log alert per evidence digest, and carries a live detection control. Pinned at landing because its findings gate record hygiene. Digest captured from the origin/main blob after a positive git cat-file -e existence check.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/lifecycle_status_normalize.py",
+      "digest": "c2332e01e3a4c42d33174de66cefe31e344302bf067fa3381a0a358628c0ccec",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1054 landed e9b56c354 (ranking item 7, ruling 89064e45 \u2014 one lifecycle status per record) with tester attestation b1ca5019 at head a9fd95a60. Pinned at landing because it rewrites every multi-status row's tags and metadata. Second landing fixed the audit channel: post_audit now passes --role, runs from the repo root, and returns (ok, detail) so a failed change-log post is reported as a WARNING instead of vanishing \u2014 found when the 7-row apply's audit was silently missing and had to be posted by hand (thread bbe25e1b). Digest captured from this PR's head blob after its 26-test suite passed.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/gate_pr_coherence_repair.py",
+      "digest": "1f012ea6292091bd0d6af3902fb486601b8f4ffd303c24b93de59f13c5366c96",
+      "provenance": "TIER-2 PIN 2026-11-23: PR #1056 landed 66065de75 (ranking item 8, ruling 086cc2d1 \u2014 gate/pr tag coherence) with tester attestation 8e87a299 at head 5412b5522. Pinned at landing because it mutates record tags: it added pr:<N> to the 14 numeric gate-only rows, wrote one canonical receipt per row (record.gate_pr_repaired), and holds named gates / mismatches / title contradictions / withdrawn rows. Post-apply: 0 numeric gate rows without pr, 0 mismatches, rerun plans 0 repairs, 11 named-gate rows held for the vocabulary decision. Digest captured from the origin/main blob after a positive git cat-file -e existence check. PIN ADVANCE 2026-11-24 (item 9, ruling 0633f18d): coherence is judged PER GATE value, so a record covering several PRs (4f19a49f: gate:835/836/837) gets every missing pr:<N> instead of only the first \u2014 the old \"row has any pr:\" test called it coherent. Digest captured from this PR's head blob after the 30-test suite passed (previous pin 01c2638c). Advanced at landing of item 10 (ruling 4963dee4): shape from bin/gate_shape.py; gate values compare numerically with their pr: mirrors so gate:0830 + pr:830 is coherent; dual-claim rows are held gate_shape_conflict and never gain pr:.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/gate_name_namespace.py",
+      "digest": "56ca1f20f573d93f31f581688231983f14d6482c5c31aa029b7d42f8e8d5d0ce",
+      "provenance": "TIER-2 PIN 2026-11-24: PR #1058 landed 87a0212e9 (ranking item 9, ruling 0633f18d \u2014 gate-name namespace) with tester attestation 7d1bbf90 at head 1a578c020. Pinned at landing because it mutates record tags: it added 13 canonical gate-name:<slug> tags to the 11 rows carrying a named gate: (keeping every legacy gate:<name>), and wrote one record.gate_name_namespaced receipt per row. Post-apply: named_without_namespace 0, numeric_gate_without_pr 0, gate: tags destroyed 0, rerun 0, metadata tripwire CLEAN. Digest captured from the origin/main blob after a positive git cat-file -e existence check. Advanced at landing of item 10 (ruling 4963dee4): NAME shape and slug from bin/gate_shape.py; empty, malformed and dual-claim rows are held with the exact reason code instead of being namespaced.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/gate_shape.py",
+      "digest": "84724f66cb0c693f6ad97c46a51663400ef0763b0bd6df3f92d29e875009d25f",
+      "provenance": "TIER-2 PIN 2026-11-24: PR #1060 landed 535faae56 (ranking item 10, ruling 4963dee4) with tester attestation 346b0fe6 at head ce2e581b. Pinned because it is now the single source of truth for whether a gate: value is a PR, a NAME, or HELD: both writers import it and refuse a held row. Read-only (no writes), audited on merged main: 82 gate rows / 87 values = PR 74, NAME 13, HELD 0; named-without-slug 0, numeric-without-pr 0, orphan 0, numeric slugs 0; audit CLEAN. Digest captured from the origin/main blob after an existence check.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/status_vocab.py",
+      "digest": "f6221bea2a447e8cc6d37449b4a1f00413ae82bf115a191807d978437b315205",
+      "provenance": "TIER-2 PIN 2026-11-24: PR #1062 landed 8e71d139e (ranking item 11, ruling 963501f2) with tester attestation 4b4991e6 at head d17bb854d. Pinned because it is the single source of truth for status: value vocabulary: 128 canonical values, 5 ratified aliases, 8 named held-ambiguous values, and require_canonical_for_write() (writers may only emit canonical; aliases/held raise StatusWriteRefused). Read-only --audit on merged main: 3,486 occurrences / 141 values = canonical 3,112 + alias 342 + held 32, unclassified 0, CLEAN. Digest captured from the origin/main blob after an existence check.",
+      "queued_prs": []
+    },
+    {
+      "path": "bin/supersession_pointers.py",
+      "digest": "4a65299956317e931a1322206f7a064a943d9e9de35cef28e6d8b1ba730be3b3",
+      "provenance": "TIER-2 PIN 2026-11-24: PR #1064 landed fe6a32823 (ranking item 12, ruling aa7d33dd) with tester attestation c6d5cf93 at head f88f88c0. Pinned because it is the single source of truth for supersession pointer integrity: it classifies superseded-by:/supersedes:/supersedes-relation: pointers by target semantics without mutating any record, and exposes require_pointer_for_write() so writers normalize on write while the read side stays a classifier. Read-only --audit on merged main: 17,568 records, 587 occurrences = 352 superseded-by (320 prefix + 32 UUID) + 76 supersedes (66 ids, 8 prose, 1 empty, 1 ambiguous) + 159 supersedes-relation (deprecated family); reasons resolved 418 / deprecated 159 / unresolved 8 / malformed 1 / ambiguous 1; 163 status:superseded (3 pointerless), 190 without status, 2 multi-pointer, 43 chains of which 17 exact-UUID, 13 free-form tags; audit CLEAN, corpus digest stable across two runs (17568 rows, md5 05bde888e3b07433fccc4524cff2d3e4). Suite: 47 tests over the control corpus (one case per defect class). Digest captured from the origin/main blob after an existence check (git cat-file -e).",
       "queued_prs": []
     }
   ]

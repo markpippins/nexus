@@ -402,6 +402,27 @@ def build_conduitkernel_list_sessions_request(  # pylint: disable=name-too-long
     return HttpRequest(method="GET", url=_url, params=_params, headers=_headers, **kwargs)
 
 
+def build_conduitkernel_list_sessions_at_prefixed_path_request(  # pylint: disable=name-too-long
+    *, running_only: Optional[bool] = None, **kwargs: Any
+) -> HttpRequest:
+    _headers = case_insensitive_dict(kwargs.pop("headers", {}) or {})
+    _params = case_insensitive_dict(kwargs.pop("params", {}) or {})
+
+    accept = _headers.pop("Accept", "application/json")
+
+    # Construct URL
+    _url = "/api/sessions"
+
+    # Construct parameters
+    if running_only is not None:
+        _params["running_only"] = _SERIALIZER.query("running_only", running_only, "bool")
+
+    # Construct headers
+    _headers["Accept"] = _SERIALIZER.header("accept", accept, "str")
+
+    return HttpRequest(method="GET", url=_url, params=_params, headers=_headers, **kwargs)
+
+
 def build_conduitkernel_get_running_sessions_request(**kwargs: Any) -> HttpRequest:  # pylint: disable=name-too-long
     _headers = case_insensitive_dict(kwargs.pop("headers", {}) or {})
 
@@ -1903,6 +1924,67 @@ class _conduitkernelClientOperationsMixin(  # pylint: disable=too-many-public-me
         cls: ClsType[Union[_models.SessionListResponse, Any]] = kwargs.pop("cls", None)
 
         _request = build_conduitkernel_list_sessions_request(
+            running_only=running_only,
+            headers=_headers,
+            params=_params,
+        )
+        path_format_arguments = {
+            "endpoint": self._serialize.url("self._config.endpoint", self._config.endpoint, "str", skip_quote=True),
+        }
+        _request.url = self._client.format_url(_request.url, **path_format_arguments)
+
+        _decompress = kwargs.pop("decompress", True)
+        _stream = kwargs.pop("stream", False)
+        pipeline_response: PipelineResponse = self._client.pipeline.run(_request, stream=_stream, **kwargs)
+
+        response = pipeline_response.http_response
+
+        if response.status_code not in [200]:
+            if _stream:
+                try:
+                    response.read()  # Load the body in memory and close the socket
+                except (StreamConsumedError, StreamClosedError):
+                    pass
+            map_error(status_code=response.status_code, response=response, error_map=error_map)
+            raise HttpResponseError(response=response)
+
+        if _stream:
+            deserialized = response.iter_bytes() if _decompress else response.iter_raw()
+        else:
+            deserialized = _deserialize(Union[_models.SessionListResponse, Any], response.json())
+
+        if cls:
+            return cls(pipeline_response, deserialized, {})  # type: ignore
+
+        return deserialized  # type: ignore
+
+    def list_sessions_at_prefixed_path(
+        self, *, running_only: Optional[bool] = None, **kwargs: Any
+    ) -> Union[_models.SessionListResponse, Any]:
+        """List all sessions at /api/sessions. Same handler as listSessions(); serves the bare path the
+        legacy router answers only with a trailing slash (issue #1112). Query param: running_only
+        (boolean).
+
+        :keyword running_only: Default value is None.
+        :paramtype running_only: bool
+        :return: SessionListResponse or any
+        :rtype: ~org.nexus.conduitkernel.models.SessionListResponse or any
+        :raises ~corehttp.exceptions.HttpResponseError:
+        """
+        error_map: MutableMapping = {
+            401: ClientAuthenticationError,
+            404: ResourceNotFoundError,
+            409: ResourceExistsError,
+            304: ResourceNotModifiedError,
+        }
+        error_map.update(kwargs.pop("error_map", {}) or {})
+
+        _headers = kwargs.pop("headers", {}) or {}
+        _params = kwargs.pop("params", {}) or {}
+
+        cls: ClsType[Union[_models.SessionListResponse, Any]] = kwargs.pop("cls", None)
+
+        _request = build_conduitkernel_list_sessions_at_prefixed_path_request(
             running_only=running_only,
             headers=_headers,
             params=_params,

@@ -1,5 +1,5 @@
 # Web Framework
-fastapi==0.104.1
+fastapi==0.115.0  # CVE-2024-24762 (multipart ReDoS) fixed in 0.109.1
 uvicorn[standard]==0.24.0
 
 # Database Drivers

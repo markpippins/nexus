@@ -210,6 +210,7 @@ proxies to `role-memory-srv` to trigger a PG → Redis sync.
 | `CONDUIT_PG_DSN` | (fallback) | `db.ts` | Fallback DSN |
 | `MEMORY_REDIS_URL` | `redis://localhost:6379` | `memory.ts` | Redis connection for the Role Memory reader |
 | `MEMORY_SRV_URL` | `http://localhost:3500` | `memory.ts` | `role-memory-srv` URL for `POST /memory/refresh` proxy |
+| `TACKLE_RESOLVE_TOKEN` | (unset) | `resolve-auth.ts` | Shared secret required by `GET /config/ai/resolve/:role` (the one read that returns a real provider `api_key`). Unset ⇒ the route answers 503. Authorized callers send it as `x-tackle-resolve-token`. |
 
 ## Rate limiting
 

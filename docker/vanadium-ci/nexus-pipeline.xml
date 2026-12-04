@@ -9,7 +9,7 @@
   <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
     <script>// Jenkinsfile — vanadium CI pipeline
 //
-// Runs on vd-ci-jenkins (vanadium, 192.168.1.209). The Jenkins container
+// Runs on vd-ci-jenkins (vanadium, 192.168.1.129 eth0). The Jenkins container
 // has Java 21 + sonar-scanner + Docker CLI (socket mounted). Node.js and
 // Python stages run in lightweight Docker containers via the mounted socket.
 //

@@ -950,15 +950,43 @@ export default class NebulaMetaController {
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
         return response.status(400).json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' })
       }
-      const { rows: [row] } = await q(
-        `INSERT INTO nebula.artifact_provenance
+      // Partial pair uniqueness (migration 073: active rows only): a write
+      // after an expiry inserts a NEW interval instead of reviving the closed
+      // row, and a live row is refreshed in place via DO NOTHING + UPDATE.
+      const params = [
+        subjectType, subjectId, sourceType, sourceId,
+        sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {}),
+      ]
+      const inserted = await q(
+        `INSERT INTO nebula.artifact_provenance_history
          (subject_type, subject_id, source_type, source_id, source_version, relationship, metadata)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT ON CONSTRAINT uq_artifact_provenance_pair
-         DO UPDATE SET metadata = EXCLUDED.metadata, source_version = EXCLUDED.source_version
+         ON CONFLICT DO NOTHING
          RETURNING *`,
-        [subjectType, subjectId, sourceType, sourceId, sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {})]
+        params
       )
+      let row = inserted.rows[0]
+      if (!row) {
+        const { rows: [active] } = await q(
+          `UPDATE nebula.artifact_provenance_history
+              SET metadata = $7,
+                  source_version = $5
+            WHERE subject_type = $1
+              AND subject_id = $2
+              AND source_type = $3
+              AND source_id = $4
+              AND relationship = $6
+              AND valid_until = '9999-12-31 00:00:00+00'::timestamptz
+            RETURNING *`,
+          params
+        )
+        row = active
+      }
+      if (!row) {
+        return response.status(409).json({
+          error: 'Provenance link is closed and no active interval exists (migration 073 not applied?)',
+        })
+      }
       return response.status(201).json(camelCaseRow(row))
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -969,8 +997,9 @@ export default class NebulaMetaController {
   async deleteArtifactProvenance({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
+      // Expires the link in its base table; the row is the lineage record.
       const { rowCount } = await q(
-        'UPDATE nebula.artifact_provenance SET valid_until = now() WHERE id = $1 AND valid_until > now()',
+        'UPDATE nebula.artifact_provenance_history SET valid_until = now() WHERE id = $1 AND valid_until > now()',
         [id]
       )
       if (rowCount === 0) return response.status(404).json({ error: 'Provenance record not found' })

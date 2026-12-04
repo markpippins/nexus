@@ -28,7 +28,7 @@ spec.loader.exec_module(mod)
 
 SERVERS = [
     {"id": 1, "hostname": "titanium", "ipAddress": "127.0.0.1"},
-    {"id": 3, "hostname": "vanadium", "ipAddress": "192.168.1.209"},
+    {"id": 3, "hostname": "vanadium", "ipAddress": "192.168.1.129"},
     {"id": 5, "hostname": "helium", "ipAddress": "192.168.1.229"},
 ]
 
@@ -90,7 +90,7 @@ def test_probe_target_prefers_healthcheckurl_host():
 def test_probe_target_falls_back_to_serverid_then_default():
     s_by_id = {s["id"]: s for s in SERVERS}
     assert mod.probe_target(svc(1, "x", 1, serverId=3), s_by_id) == \
-        ("192.168.1.209", "serverId")
+        ("192.168.1.129", "serverId")
     assert mod.probe_target(svc(1, "x", 1, serverId=None), s_by_id) == \
         ("localhost", "default(titanium)")
 
@@ -168,7 +168,7 @@ def test_inactive_and_portless_skipped(patch_census):
 
 def test_mcp_rows_probe_too(patch_census):
     probe = StubProbe({
-        "192.168.1.209:9000": False,
+        "192.168.1.129:9000": False,
     })
     patch_census(services=[], mcps=[
         svc(9, "vd-sonar", 9000, serverId=3),

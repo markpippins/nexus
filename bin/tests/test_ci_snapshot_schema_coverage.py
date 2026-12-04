@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,6 +91,32 @@ SKIP_FILE = re.compile(r"(\.test\.|_test\.|/tests/)")
 def is_runtime_source(rel: str) -> bool:
     """True when a '/'-prefixed repo-relative path is runtime code to scan."""
     return not (SKIP_PATH.search(rel) or SKIP_FILE.search(rel))
+
+
+def tracked_sources() -> set[str] | None:
+    """Repo-relative paths under SOURCE_ROOTS that THIS repository commits.
+
+    A filesystem walk is checkout-dependent: CI initialises submodules empty and
+    has no ignored scratch trees, while a developer checkout contains
+    `angular/data-explorer-ui` (a gitlink) and `angular/application-host`
+    (gitignored), whose own SQL names schemas such as `public`. Scanning those
+    makes the same commit pass in CI and fail locally -- the same inversion the
+    virtualenv exclusion prevents, and the CI bootstrap has no business creating
+    schemas an external app invented in sample data.
+
+    Returns None when REPO is not a git checkout (a unit test pointed at a temp
+    directory), where there is no "committed" set to apply and the walk stands.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO), "ls-files", "-z", "--", *SOURCE_ROOTS],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return {entry for entry in proc.stdout.split("\0") if entry}
 
 # A schema-qualified reference introduces the schema name in one of these
 # positions. `update x.` is included because UPDATE targets are tabular.
@@ -131,6 +158,7 @@ def load_schemas() -> list[str]:
 def scan_references() -> dict[str, list[str]]:
     """Return {schema: ['path:line', ...]} for schema-qualified SQL in runtime code."""
     found: dict[str, list[str]] = {}
+    tracked = tracked_sources()
     for root in SOURCE_ROOTS:
         base = REPO / root
         if not base.is_dir():
@@ -140,6 +168,8 @@ def scan_references() -> dict[str, list[str]]:
                 continue
             rel = "/" + str(path.relative_to(REPO)).replace("\\", "/")
             if not is_runtime_source(rel):
+                continue
+            if tracked is not None and rel.lstrip("/") not in tracked:
                 continue
             try:
                 lines = path.read_text(errors="ignore").splitlines()
@@ -225,6 +255,21 @@ class CiSnapshotSchemaCoverage(unittest.TestCase):
             "pattern) and would pass while checking nothing",
         )
         self.assertTrue(self.schemas, "SCHEMAS() parsed empty")
+
+    def test_scan_reads_only_committed_sources(self):
+        """Every scanned path is in the commit: no gitlink, no ignored scratch."""
+        tracked = tracked_sources()
+        self.assertIsNotNone(
+            tracked, "this guard needs a git checkout to know what is committed"
+        )
+        self.assertGreater(len(tracked), 0, "git ls-files returned nothing")
+        for schema, references in scan_references().items():
+            for where in references:
+                path = where.rsplit(":", 1)[0]
+                self.assertIn(
+                    path, tracked,
+                    f"{where} ({schema}) was scanned but is not committed here",
+                )
 
     def test_every_referenced_schema_is_in_the_snapshot(self):
         listed = set(self.schemas)

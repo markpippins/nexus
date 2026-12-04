@@ -12,7 +12,9 @@ these tests make any drift between it and a consumer surface fail CI:
   4. the stale V155 shape (uq_role_memory_active + plain tstzrange) cannot
      reappear in any surface
 
-Hermetic except test 3, which uses CONDUIT_PG_DSN (default local nexus).
+Hermetic except test 3, which uses CONDUIT_PG_DSN (default local scratch
+nexus_guards, provisioned by bin/ci/local-pg-env.sh) to create its own probe
+database; it never writes into the database the DSN names.
 """
 from __future__ import annotations
 
@@ -36,6 +38,23 @@ SURFACES = {
     "memory_procedure_registry.sql": REGISTRY,
     "test_conformance_seed_guard.py": FIXTURE,
 }
+
+
+def probe_dsn(dsn: str, dbname: str) -> str:
+    """Same server, different database, in whichever DSN syntax the caller used.
+
+    CI's guards-db job sets CONDUIT_PG_DSN in libpq keyword/value form
+    (`host=localhost port=5432 user=pguser password=... dbname=nebula`).
+    Splitting that on "/" does not produce a database name -- it produces a
+    single token, so the probe connection asked for a database called
+    `...=nebula/probe_canon_<pid>` and the shape proof died as an error rather
+    than running. bin/ci/local-pg-env.sh emits URL form, so BOTH are live and
+    both must work; this test is only meaningful where it actually connects.
+    """
+    if "://" in dsn:
+        return f"{dsn.rsplit('/', 1)[0]}/{dbname}"
+    kept = [part for part in dsn.split() if not part.startswith("dbname=")]
+    return " ".join([*kept, f"dbname={dbname}"])
 
 
 def render(schema: str, reftable: str) -> str:
@@ -111,7 +130,7 @@ class TestFragmentAppliesToRatifiedShape(unittest.TestCase):
         except ImportError:
             self.skipTest("psycopg2 unavailable")
         dsn = os.environ.get("CONDUIT_PG_DSN",
-                             "postgresql://pguser:pgpass@localhost:5432/nexus")
+                             "postgresql://pguser:pgpass@localhost:5432/nexus_guards")
         self.dbname = None
         try:
             conn = psycopg2.connect(dsn)
@@ -123,8 +142,7 @@ class TestFragmentAppliesToRatifiedShape(unittest.TestCase):
         self.dbname = f"probe_canon_{os.getpid()}"
         cur.execute(f'DROP DATABASE IF EXISTS "{self.dbname}"')
         cur.execute(f'CREATE DATABASE "{self.dbname}"')
-        dsn_parts = dsn.rsplit("/", 1)
-        self.dsn_probe = f"{dsn_parts[0]}/{self.dbname}"
+        self.dsn_probe = probe_dsn(dsn, self.dbname)
 
     def tearDown(self):
         if self.dbname:

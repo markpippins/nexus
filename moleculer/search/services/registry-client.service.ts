@@ -9,7 +9,15 @@ interface ServiceRegistration {
   metadata?: Record<string, any>;
 }
 
-export default class RegistryClientService extends Service {
+interface RegistryClientSettings {
+  registryUrl: string;
+  serviceHost: string;
+  servicePort: string | number;
+  registrationIntervalMs: number;
+  heartbeatIntervalMs: number;
+}
+
+export default class RegistryClientService extends Service<RegistryClientSettings> {
   private registryUrl: string;
   private serviceEndpoint: string;
   private registrationInterval: NodeJS.Timeout | null = null;

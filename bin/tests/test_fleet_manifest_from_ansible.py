@@ -40,7 +40,7 @@ all:
         pi4:
             hosts:
                 vanadium:
-                    ansible_host: 192.168.1.209
+                    ansible_host: 192.168.1.129
                 barium:
                     ansible_host: 192.168.1.212
         x86:
@@ -114,13 +114,31 @@ def _build(state=STATE, inventory=INVENTORY, annotations=ANNOTATIONS,
     return fma.build_manifest(inv, st, annotations, previous)
 
 
+class OsmiumTarget(unittest.TestCase):
+    """The control node must be named, never a pinned address (it moved .162 -> .161)."""
+
+    def test_default_target_is_a_name_not_a_literal(self):
+        self.assertNotRegex(fma.OSMIUM_SSH, r"\d+\.\d+\.\d+\.\d+")
+        self.assertIn("osmium", fma.OSMIUM_SSH)
+
+    def test_env_override_is_honoured_for_drills(self):
+        # A deliberate drill can still point the fetch somewhere else; the error
+        # must name the target it actually tried, not a stale literal.
+        import subprocess
+        env = dict(os.environ, OSMIUM_ANSSH="codex@osmium.invalid")
+        r = subprocess.run([sys.executable, _TOOL, "--check"], capture_output=True,
+                           text=True, timeout=60, env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("codex@osmium.invalid", r.stderr)
+
+
 class MembershipSpine(unittest.TestCase):
     def test_ansible_hosts_are_members_with_inventory_addresses(self):
         m = _build()
         hosts = {h["hostname"]: h for h in m["fleet"]}
         self.assertEqual(set(hosts), {"titanium", "vanadium", "barium",
                                       "osmium", "entropy"})
-        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.209")
+        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.129")
         self.assertEqual(hosts["titanium"]["ip_address"], "192.168.1.120")
 
     def test_sidecar_status_overrides_default(self):
@@ -134,7 +152,7 @@ class MembershipSpine(unittest.TestCase):
     def test_inventory_address_wins_over_sidecar_fabrication(self):
         m = _build(state=STATE_WITH_IP)
         hosts = {h["hostname"]: h for h in m["fleet"]}
-        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.209")
+        self.assertEqual(hosts["vanadium"]["ip_address"], "192.168.1.129")
 
     def test_ansible_host_without_address_refused(self):
         inv = INVENTORY.replace(
@@ -160,7 +178,7 @@ all:
                 pi4:
                     hosts:
                         vanadium:
-                            ansible_host: 192.168.1.209
+                            ansible_host: 192.168.1.129
         lone:
             hosts:
                 solo:
