@@ -99,8 +99,11 @@ def test_flip_script():
 
     with tempfile.TemporaryDirectory() as tmp:
         shim, log = make_fake_systemctl(tmp)
-        env = dict(os.environ, XDG_CONFIG_HOME=os.path.join(tmp, "cfg"),
-                   XDG_RUNTIME_DIR=tmp,
+        fake_home = os.path.join(tmp, "home")
+        runtime_dir = os.path.join(tmp, "runtime")
+        env = dict(os.environ, HOME=fake_home,
+                   XDG_CONFIG_HOME=os.path.join(tmp, "cfg"),
+                   XDG_RUNTIME_DIR=runtime_dir,
                    PATH=f"{tmp}:{os.environ.get('PATH', '')}")
 
         # status should not crash and should report live-target defaults
@@ -120,10 +123,15 @@ def test_flip_script():
         check("on creates drop-ins for all 4 services", all_present,
               "\n".join(f"{p}: {os.path.exists(p)}" for p in dropins))
 
-        # on also creates the launch-gate marker
-        marker = os.path.join(tmp, "nightshift-flip.active")
-        check("on creates launch-gate marker", os.path.exists(marker),
-              f"expected: {marker}")
+        # on must create the exact marker checked by the scheduler unit, even
+        # when XDG_RUNTIME_DIR points somewhere else.
+        marker = os.path.join(fake_home, ".cache", "nightshift-flip.active")
+        runtime_marker = os.path.join(runtime_dir, "nightshift-flip.active")
+        check("on creates scheduler ConditionPathExists marker",
+              os.path.exists(marker), f"expected: {marker}")
+        check("on ignores mismatched XDG_RUNTIME_DIR for scheduler marker",
+              not os.path.exists(runtime_marker),
+              f"unexpected marker: {runtime_marker}")
 
         # every drop-in must target nexus_nightshift (never live nexus)
         wrong_targets = []
@@ -178,8 +186,12 @@ def test_scheduler_units():
         check("service uses nightshift log", "/tmp/nightshift-scheduler-evaluator.log" in svc, svc)
         # Safety property: an enabled timer must NOT launch agents while the
         # MCP surface is unflipped. ConditionPathExists on the flip marker.
-        check("service gated on flip marker (ConditionPathExists)",
+        check("service gated on documented flip marker (ConditionPathExists)",
               "ConditionPathExists=%h/.cache/nightshift-flip.active" in svc,
+              svc)
+        check("service marker path agrees with flip script HOME/.cache path",
+              "/.cache/nightshift-flip.active" in svc and
+              "MARKER=\"${HOME}/.cache/nightshift-flip.active\"" in open(FLIP).read(),
               svc)
 
     if os.path.exists(TMR):

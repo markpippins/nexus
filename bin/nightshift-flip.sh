@@ -48,7 +48,9 @@ DROPIN_EXT="nightshift.conf"
 # Marker file: the scheduler SERVICE requires this to actually launch agents
 # (ConditionPathExists). `on` creates it, `off` removes it, so an enabled
 # timer is a no-op while the MCP surface is not flipped to the test DB.
-MARKER="${XDG_RUNTIME_DIR:-$HOME/.cache}/nightshift-flip.active"
+# Keep this path identical to ConditionPathExists=%h/.cache/nightshift-flip.active
+# in nexus-nightshift-scheduler.service; XDG_RUNTIME_DIR is intentionally not used.
+MARKER="${HOME}/.cache/nightshift-flip.active"
 
 log()  { printf '[nightshift-flip] %s\n' "$*"; }
 die()  { log "ERROR: $*" >&2; exit 1; }
