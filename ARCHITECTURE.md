@@ -3,7 +3,7 @@
 
 > **Date:** 2026-11-30 (refreshed from 2026-08-03 baseline; DB-projected via `tackle.projection_configs`)
 > **Status:** Canonical root architecture reference. `jvm/ARCHITECTURE.md` and `typescript/ARCHITECTURE.md` inherit from this document.
-> **Scope:** Live platform end-to-end — service topology, 27 PostgreSQL schemas, WorkRequest & governance pipeline, five-way semantic boundary, role-leased agent orchestration, and multi-tier implementation doctrine.
+> **Scope:** Live platform end-to-end — service topology, PostgreSQL schemas, WorkRequest & governance pipeline, five-way semantic boundary, role-leased agent orchestration, and multi-tier implementation doctrine.
 
 ---
 
@@ -246,3 +246,4 @@ The language segment in `typespec/v1/<service>/<language>/` records which implem
 | [`ccnf/alignment-contract.md`](ccnf/alignment-contract.md) | Cross-language CCNF canonical normalization & replay alignment contract |
 | [`schemas/projection-manifests/projection-manifest.jsonld`](schemas/projection-manifests/projection-manifest.jsonld) | Authoritative TypeSpec/JSON-LD projection emit-target manifest |
 | [`docs/archive/legacy-broker-mesh-readme.md`](docs/archive/legacy-broker-mesh-readme.md) | Archived Epoch I three-layer Service Mesh README |
+

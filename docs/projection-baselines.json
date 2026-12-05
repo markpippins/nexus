@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T19:24:43Z",
+  "generated_at": "2026-12-05T20:33:13Z",
   "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
   "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
   "projections": [
@@ -16,7 +16,7 @@
     {
       "name": "nexus-architecture",
       "path": "ARCHITECTURE.md",
-      "sha256": "2e173f22ab5ac8ddd72e41ef96d35b5e7d9fb9bddace6f3f8f0af3880b0b3d75"
+      "sha256": "454cd96b9ecaad33a908028cbaedf5575313d486712cec90ac181f12ece970e3"
     },
     {
       "name": "nexus-go-readme",
