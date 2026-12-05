@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-05T18:11:57Z",
+  "generated_at": "2026-12-05T19:24:43Z",
   "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
   "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
   "projections": [
     {
       "name": "nexus-angular-readme",
       "path": "angular/README.md",
-      "sha256": "6e7a0beb169a5d4e6a0d8f88093f622643b8bbf9a214e1f366b804ebdfcd78d5"
+      "sha256": "9db059ea9fa6da9646c1e6f60b4bfbba47778df6bd1eeec7c6d42b52323100f9"
     },
     {
       "name": "nexus-architect-doc",
@@ -41,7 +41,7 @@
     {
       "name": "nexus-readme",
       "path": "README.md",
-      "sha256": "2297fadd7323c2088725ab82335c1f6065120f6241963934d76ba4a69a2869a3"
+      "sha256": "87efb1fc8ccdae6be1da014fdc10a91ae82f5cbc56c13a86505326b22eb6660c"
     },
     {
       "name": "nexus-rust-readme",
