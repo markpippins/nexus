@@ -141,6 +141,7 @@ flowchart TD
 | | `nexus-core` *(on `thallium`)* | `8092` | JVM Spring Boot | Standalone 9-module JVM reproduction (`wrp`, `solscript`, `aegis`, `shrapnel`, `broker`, `search`) |
 | | `substance` / `voyager-srv` / `losm-host` | `3115` / `3114` / `8006` | Python / TS / Python | Transcript segment sets, NATS filesystem acquisition & Vision LOSM host |
 | | `ci-gateway` / `sonar-sync` / `jenkins-sync` | `9095`–`9097` | Ballerina | Third-party CI/QA integration moat |
+| **API Documentation** | `apidocs-srv` | `3180` | Python | OpenAPI spec index & route-drift docs server for every `*-srv` (`tools/api-docs/serve_docs.py`) |
 
 ---
 
@@ -181,7 +182,7 @@ Nexus deliberately maintains overlapping implementations across language tiers u
 Nexus runs on Linux via user-scoped `systemd` units orchestrated from `bin/` (backed by PostgreSQL `pgvector:pg17` on `:5432` and Redis on `:6379`):
 
 ```bash
-# Inspect health of all 68 managed backend/MCP/core-UI units and all 25 web UIs:
+# Inspect health of the managed backend/MCP/core-UI units and the operator web UIs:
 ./bin/start-nexus-services.sh status
 ./bin/start-nexus-uis.sh status
 
@@ -217,7 +218,7 @@ curl -s -X POST http://localhost:3101/api/projections/5fd32fb5-8ed7-4202-84da-e7
 ```
 
 ### 4. Contract, Drift & Test Verification Gates
-Every change ships from a sibling git worktree (`/home/codex/dev/nexus-worktrees/<topic>`) and is gated by **66 GitHub Actions workflows**:
+Every change ships from a sibling git worktree (`/home/codex/dev/nexus-worktrees/<topic>`) and is gated by **GitHub Actions workflows**:
 
 ```bash
 # Full 8-gate contract & ontology audit (ARL, CIR-1..5, authority, imports, projection-IR, KG, JSON-LD, OpenAPI drift):
