@@ -1,0 +1,67 @@
+{
+  "generated_at": "2026-12-01T08:09:50Z",
+  "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
+  "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
+  "projections": [
+    {
+      "name": "nexus-angular-readme",
+      "path": "angular/README.md",
+      "sha256": "6e7a0beb169a5d4e6a0d8f88093f622643b8bbf9a214e1f366b804ebdfcd78d5"
+    },
+    {
+      "name": "nexus-architect-doc",
+      "path": "docs/architect.md",
+      "sha256": "72203034e2a28504f6accd37498122924b311c0623cfbef50b80b60ac7f10b14"
+    },
+    {
+      "name": "nexus-architecture",
+      "path": "ARCHITECTURE.md",
+      "sha256": "2e173f22ab5ac8ddd72e41ef96d35b5e7d9fb9bddace6f3f8f0af3880b0b3d75"
+    },
+    {
+      "name": "nexus-go-readme",
+      "path": "go/README.md",
+      "sha256": "d7d8e77af284fb587eaa78c42ff429897be2244b650f4bad5ef4a88ef0333ddc"
+    },
+    {
+      "name": "nexus-jvm-readme",
+      "path": "jvm/README.md",
+      "sha256": "9d7b4eb42d7446f6ee0586a08b45692d4020dad3f556bfb84391befa52708284"
+    },
+    {
+      "name": "nexus-legacy-mesh-readme",
+      "path": "docs/archive/legacy-broker-mesh-readme.md",
+      "sha256": "181fa52ff536eb2cf565bd4a8e8b826c918c3b341257ae0c7fd16818c313b163"
+    },
+    {
+      "name": "nexus-python-readme",
+      "path": "python/README.md",
+      "sha256": "c9a75cd2f324a7026dcf921b8c51847db4826c5202bed7f13e01fb4cb242974e"
+    },
+    {
+      "name": "nexus-readme",
+      "path": "README.md",
+      "sha256": "2af80c5ce0a1f4442d77da3eb8efd266349a064bbafe86ad5028c3566b82f95a"
+    },
+    {
+      "name": "nexus-rust-readme",
+      "path": "rust/README.md",
+      "sha256": "ad447df09c0d07f217d872c89189f813d7090ced0d135175f56ec30f96fcf9ff"
+    },
+    {
+      "name": "nexus-typescript-readme",
+      "path": "typescript/README.md",
+      "sha256": "940bbff9f4f445ab5034769b646831d68c52dcc60dae8b7d33f95cb1dc62dd37"
+    },
+    {
+      "name": "nexus-typespec-readme",
+      "path": "typespec/README.md",
+      "sha256": "d6253fa02c255184f2d414b5a2f9c00df5f95fa38825666d5e25391c31f52bdb"
+    },
+    {
+      "name": "nexus-typespec-v1-readme",
+      "path": "typespec/v1/README.md",
+      "sha256": "cd2c79ffe4b584454fc9fbb729520233de0d35abcbaf4c628ef8bb6d1ce59201"
+    }
+  ]
+}

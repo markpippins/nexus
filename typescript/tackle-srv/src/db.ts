@@ -1003,6 +1003,43 @@ Nexus follows a database-first architecture: canonical state lives in PostgreSQL
       console.log("[tackle-migrations] v18: INTERACTIVE-hosted priority pin trigger installed");
     },
   },
+  {
+    // Numbered 22 because the live ledger already holds 19-21 (lead-engineer
+    // and Supervisor persona seeds, and the operating-model repoint, applied
+    // from branches not present in this checkout). A v19 here would be skipped
+    // by runMigrations and never run.
+    version: 22,
+    description: "Disable the five v14 workspace stub projections (agents-md, claude-md, gemini-md, codex-index, opencode-agents). Their templates are 200-450 byte placeholders with an empty source_query, so they were never rendered (last_sha256 IS NULL) and a render would replace hand-maintained workspace doctrine with a stub. While enabled they made GET /projections/drift report all 37 rows as drifted.",
+    up: async (exec) => {
+      // Guarded on last_sha256 IS NULL: a config that has actually been
+      // rendered is evidence someone adopted it, and is never disabled here.
+      const res = await exec(
+        `UPDATE ${TACKLE_SCHEMA}.projection_configs
+            SET enabled = 0, updated_at = NOW()
+          WHERE name = ANY($1::text[])
+            AND last_sha256 IS NULL`,
+        [["agents-md", "claude-md", "gemini-md", "codex-index", "opencode-agents"]],
+      );
+      console.log(
+        `[tackle-migrations] v22: disabled ${res?.rowCount ?? 0} unrendered stub projection(s)`,
+      );
+    },
+  },
+  {
+    version: 23,
+    description: "Enable the 12 nexus-* documentation projections so GET /projections/drift is a real gate over the governed repo docs (README.md, ARCHITECTURE.md, the per-language READMEs, docs/architect.md, docs/archive/legacy-broker-mesh-readme.md). v22 removed the five unrendered workspace stubs, which left nothing enabled and drift verifying nothing at all. Guarded on last_sha256 IS NOT NULL: a config that has never been rendered has no baseline and is not enabled here.",
+    up: async (exec) => {
+      const res = await exec(
+        `UPDATE ${TACKLE_SCHEMA}.projection_configs
+            SET enabled = 1, updated_at = NOW()
+          WHERE name LIKE 'nexus-%'
+            AND last_sha256 IS NOT NULL`,
+      );
+      console.log(
+        `[tackle-migrations] v23: enabled ${res?.rowCount ?? 0} rendered nexus-* projection(s)`,
+      );
+    },
+  },
 ];
 
 /**
