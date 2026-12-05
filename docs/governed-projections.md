@@ -1,8 +1,10 @@
 # Governed Projections for Downstream Consumers (W3.08)
 
-**Status:** Implementation (PR open for Architect review). Read-only,
-versioned, server-derived projections so downstream consumers never
-reconstruct governance locally.
+**Status:** Implemented (W3.08, landed in #283). Read-only, versioned,
+server-derived projections so downstream consumers never reconstruct
+governance locally. Liveness: the endpoint answers `400` without query
+params — `curl -s -o /dev/null -w '%{http_code}' \
+  "http://localhost:3110/api/execution/projections/witnessed-runs"`.
 
 ## Principles
 
