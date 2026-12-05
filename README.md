@@ -94,7 +94,7 @@ flowchart TD
     end
 
     subgraph Tiers["4. Polyglot Execution & UI Surfaces"]
-        TS["TypeScript Primary Fleet\n(58 packages on titanium)"]
+        TS["TypeScript Primary Fleet\n(on titanium)"]
         MOL["Moleculer Twin Mesh\n(20 parity-gated apps :4050–4501)"]
         JVM["JVM Spring / Quarkus / Helidon\n(Broker :8081, Terrain :8084, Registry :8085, nexus-core :8092)"]
         CCNF["Go CCNF Oracle + Rust Verifier\n(go/wrp/ccnf-ref & rust/wrp/ccnf-verifier)"]
@@ -161,14 +161,14 @@ Nexus deliberately maintains overlapping implementations across language tiers u
 | Path | Guide | Summary |
 | :--- | :--- | :--- |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Master Architecture | End-to-end service topology, 27 PostgreSQL schemas, bitemporal & port conventions, tier falsification rules |
-| [`typescript/`](typescript/README.md) | [TypeScript Guide](typescript/README.md) | 58 packages: primary REST backends (`*-srv`), MCP servers (`*-mcp`), `@nexus/solscript`, `@nexus/projection-core`, `tsp-eav-emitter` |
-| [`python/`](python/README.md) | [Python Guide](python/README.md) | 40 live packages: `conduit`, `peb-kernel`, `SOLScript`, `expression`, `aspects`, `meep`, `cascade`, `keychains`, `continuity`, `vision` |
+| [`typescript/`](typescript/README.md) | [TypeScript Guide](typescript/README.md) | TypeScript packages: primary REST backends (`*-srv`), MCP servers (`*-mcp`), `@nexus/solscript`, `@nexus/projection-core`, `tsp-eav-emitter` |
+| [`python/`](python/README.md) | [Python Guide](python/README.md) | live packages: `conduit`, `peb-kernel`, `SOLScript`, `expression`, `aspects`, `meep`, `cascade`, `keychains`, `continuity`, `vision` |
 | [`jvm/`](jvm/README.md) | [JVM Guide](jvm/README.md) | Java 21 Maven reactor: Spring Boot (`service-broker`, `terrain`, `service-registry`, `atlas`, `peb-kernel`, `nexus-core`), Quarkus, Helidon MP |
-| [`angular/`](angular/README.md) | [UI Fleet Guide](angular/README.md) | 29 frontend packages (8 Angular + 21 React 19 / Vite) powering the 25-console operator fleet (`:3002`–`:4300`) |
+| [`angular/`](angular/README.md) | [UI Fleet Guide](angular/README.md) | Angular and React 19 / Vite packages powering the 25-console operator fleet (`:3002`–`:4300`) |
 | [`moleculer/`](moleculer/README.md) | [Moleculer Guide](moleculer/README.md) | 20 broker-tier twin services (`:4050`–`:4501`) parity-gated against incumbent `openapi.yaml` contracts |
 | [`go/`](go/README.md) | [Go CCNF Guide](go/README.md) | `go/wrp/ccnf-ref`: ground-truth 8-step CCNF normalization, golden vectors & deterministic replay oracle |
 | [`rust/`](rust/README.md) | [Rust CCNF Guide](rust/README.md) | `rust/wrp/ccnf-verifier`: independent Rust bitwise hash equivalence & replay fold verifier |
-| [`typespec/`](typespec/README.md) | [TypeSpec Guide](typespec/README.md) | 52 `typespec/v1/` contract namespaces + `typespec/integrations/` (`Jenkins`, `SonarQube`) |
+| [`typespec/`](typespec/README.md) | [TypeSpec Guide](typespec/README.md) | `typespec/v1/` contract namespaces + `typespec/integrations/` (`Jenkins`, `SonarQube`) |
 | [`schemas/`](schemas/README.md) | [Schemas Guide](schemas/README.md) | JSON-LD ontologies, `projection-manifests/`, WRP protocol state machines, authority & import-boundary matrices |
 | `ballerina/` | [`ballerina/README.md`](ballerina/README.md) | 5 Ballerina Swan Lake integration-moat packages (`ci-gateway`, `sonar-sync`, `jenkins-sync`, `parity-runner`) |
 | `sql/` · `tools/` · `bin/` | [`sql/migrations/README.md`](sql/migrations/README.md) · [`tools/README.md`](tools/README.md) | Numbered SQL migrations (`V038`–`V220+`), CIR/ARL/contract linters, and ~240 fleet orchestration & guard scripts |
