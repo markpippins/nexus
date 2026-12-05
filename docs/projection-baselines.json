@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T16:44:16Z",
+  "generated_at": "2026-12-05T18:11:57Z",
   "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
   "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
   "projections": [
@@ -41,7 +41,7 @@
     {
       "name": "nexus-readme",
       "path": "README.md",
-      "sha256": "76a40b7d5d9465869517822629897be2dd100fb5cd8aa8ce9a2b2be05d90153e"
+      "sha256": "2297fadd7323c2088725ab82335c1f6065120f6241963934d76ba4a69a2869a3"
     },
     {
       "name": "nexus-rust-readme",
