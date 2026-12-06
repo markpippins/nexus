@@ -1,0 +1,32 @@
+# Source of truth for ~/.config/systemd/user/reconcile-blueprint-status.service
+#
+# Deploy (operator action, per attestation-janitor.service doctrine):
+#   cp bin/reconcile-blueprint-status.service ~/.config/systemd/user/
+#   cp bin/reconcile-blueprint-status.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now reconcile-blueprint-status.timer
+#
+# Reads the DSN from the conduit environment file (gitignored, mode 600 on the
+# host). The reconciler only calls nebula.fn_blueprint_set_status; it never
+# updates blueprint_status in place. A clean run reports 0 drift; any remaining
+# drift or a failed write exits 1 so the failure is visible in the journal.
+#
+# Journal signatures:
+#   journalctl --user -u reconcile-blueprint-status.service -n 30
+#   "v_plan_status_drift: N row(s)" / "applied N/M status version(s)"
+#   "post-apply drift: 0 row(s)"
+
+[Unit]
+Description=Reconcile blueprint_status from the receipt stream (plan 8261676)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/codex/dev/nexus
+EnvironmentFile=-/home/codex/dev/nexus/python/conduit/.env
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/reconcile-blueprint-status.py --apply
+TimeoutStartSec=300
+SyslogIdentifier=reconcile-blueprint-status
+
+[Install]
+WantedBy=default.target
