@@ -1,7 +1,9 @@
 # Which surface wins for a plan's status — and why `blueprint_status` goes stale
 
-**Written:** 2026-11-21 · **Status:** analysis + recommendation. No DDL applied, no further writes made
-beyond the two bookkeeping rows already reported (record `1eeed588`).
+**Written:** 2026-11-21 · **Updated:** 2026-12-06 · **Status:** shipped in V223
+(`sql/V223__plan_status_live_and_setter.sql`) plus `bin/reconcile-blueprint-status.py` and its
+timer. The analysis is kept as the design record; §5 now describes what actually landed, not a
+proposal.
 
 ## 1. The question
 
@@ -12,7 +14,7 @@ surface is authoritative, and why do the others drift?
 
 | Surface | Kind | Where its status comes from |
 |---|---|---|
-| `resolution.receipt` | table | The **event stream**: one row per lifecycle fact (`plan_create`, `implementation`, `review_pass`, `block`, `review_reject`, …), keyed in `payload->>'plan_id'` |
+| `resolution.receipt` | table | The **event stream**: one row per lifecycle fact (`plan_create`, `implementation`, `review_pass`, `block`, `review_reject`, …), keyed in `refs->>'plan_id'` |
 | `nebula.receipts_unified` | **view** | Projects `resolution.receipt`-family rows; column `plan_id` |
 | `nebula.plan_status` | **view** | `derived_status` = latest receipt of the plan (with `HOLD`/`CANCELLED` precedence) |
 | `nebula.blueprints_history` | **table** (canonical row store, V171 / ruling `5e6d4b02`) | `blueprint_status` — a **denormalized copy** written at row-creation time |
@@ -62,86 +64,84 @@ Two independent defects, and **neither is a live mirror trigger**:
 
 Defect 2 is the one to fix first: it makes the derived surface *wrong even when the cache is right*.
 
-## 5. Recommended fix (three parts, in this order)
+## 5. What shipped (V223, 2026-12-06)
 
-### 5.1 Resolve the identifier split (one migration, read-only to consumers)
+Plan `8261676`. The migration lands flat at `sql/V223__plan_status_live_and_setter.sql` — the plan
+named `sql/migrations/V223__…`, but the V-series lives flat in `nexus/sql/` (the V205 precedent,
+recorded in `sql/migrations/README.md`).
 
-```sql
--- Plan A (preferred): a view that resolves both key shapes, no data rewrite.
-CREATE OR REPLACE VIEW nebula.v_plan_status_live AS
-SELECT bh.plan_number,
-       bh.blueprint_status                                   AS cached_status,
-       (SELECT r.type
-          FROM nebula.receipts_unified r
-         WHERE r.plan_id IN (bh.plan_number, bh.id::text)
-           AND r.type NOT IN ('PLANNING')
-         ORDER BY r.created_at DESC
-         LIMIT 1)                                            AS receipt_status
-  FROM nebula.blueprints_history bh
- WHERE now() >= bh.recorded_on_dt AND now() < bh.recorded_until_dt;
+### 5.1 `nebula.v_plan_status_live` — the identifier split, resolved on read
 
--- Drift is now a query, not a suspicion:
-SELECT plan_number, cached_status, receipt_status
-  FROM nebula.v_plan_status_live
- WHERE receipt_status IS NOT NULL
-   AND upper(receipt_status) <> upper(cached_status);
-```
-
-Normalizing `receipts_unified` itself (rewriting 171 numeric keys to UUIDs) is the cleaner end state but
-touches a 2,301-row stream; do it only with the receipts owner's sign-off and a checksum manifest.
-
-### 5.2 A versioned status writer (replaces the retired insert-only mirror)
-
-`blueprints_history` is bitemporal: a status change is **close + insert**, never an in-place `UPDATE`,
-so the prior state stays queryable.
+One row per bitemporally-current blueprint, with its latest **plan** receipt matched on both key
+shapes:
 
 ```sql
-CREATE OR REPLACE FUNCTION nebula.fn_blueprint_set_status(
-    p_plan_number text, p_status text, p_reason text DEFAULT NULL)
-RETURNS uuid LANGUAGE plpgsql AS $$
-DECLARE v_row nebula.blueprints_history; v_new_id uuid := gen_random_uuid();
-BEGIN
-    SELECT * INTO v_row FROM nebula.blueprints_history
-     WHERE plan_number = p_plan_number
-       AND now() >= recorded_on_dt AND now() < recorded_until_dt
-     ORDER BY recorded_on_dt DESC LIMIT 1;
-
-    IF NOT FOUND THEN RAISE EXCEPTION 'no open blueprint for plan %', p_plan_number; END IF;
-    IF v_row.blueprint_status = p_status THEN RETURN v_row.id; END IF;   -- idempotent
-
-    UPDATE nebula.blueprints_history
-       SET recorded_until_dt = now(), valid_until = now()
-     WHERE id = v_row.id;
-
-    INSERT INTO nebula.blueprints_history
-        (id, plan_number, title, payload, blueprint_status, created_at, updated_at,
-         valid_from, valid_until, recorded_on_dt, recorded_until_dt, asset_id)
-    SELECT v_new_id, v_row.plan_number, v_row.title,
-           v_row.payload || jsonb_build_object('status_reason', p_reason),
-           p_status, v_row.created_at, now(), now(), 'infinity', now(), 'infinity', v_row.asset_id;
-
-    RETURN v_new_id;
-END $$;
+r.refs->>'plan_id' IN (b.plan_number, b.id::text)
+  AND lower(r.kind) <> 'planning'
+ORDER BY r.created_at DESC, r.id DESC
 ```
 
-### 5.3 Drive it from the stream, not from hope
+It reads `resolution.receipt` directly, **not** `nebula.receipts_unified`. The unified view also
+projects ticket-layer rows (execution/vision), and ticket events are not plan lifecycle facts:
+`8261650` has a later ticket-level `review_pass` while its plan stream's latest fact is `block`.
+Deriving plan status from the ticket layer would mark unfinished plans complete — the exact failure
+this plan removes.
 
-Two options; they are not exclusive.
+`receipt_status` is the mapped blueprint vocabulary, via the one mapping function
+`nebula.fn_receipt_kind_to_blueprint_status(text)`:
 
-| Option | Mechanism | Trade-off |
-|---|---|---|
-| **A. Reconciliation job (start here)** | `bin/reconcile-blueprint-status.py --dry-run\|--apply` compares `v_plan_status_live` to `cached_status` and calls `fn_blueprint_set_status` per drifted plan; timer-driven, idempotent | No trigger on an event path; a drift window of one timer period; easy to audit and to stop |
-| **B. Event-driven writer** | Trigger on the receipt insert path calling the same function | Zero drift window, but `receipts_unified` is a view (needs `INSTEAD OF` on the write side, fragile) — belongs in the receipt-issuing code path in a transaction, not as a view trigger |
-| C. Re-enable the INSERT-only mirror | V171 as-is | **Rejected.** It cannot see `UPDATE`s, which is the only event that matters, and it feeds a table that V176 freezes |
+| `resolution.receipt.kind` | `blueprint_status` |
+|---|---|
+| `plan_create`, `requeued`, `hold` | `pending` |
+| `implementation`, `review_reject` | `work_requested` |
+| `review_pass` | `completed` |
+| `block`, `plan_block` | `blocked` |
+| `cancelled`, `abandoned` | `archived` |
+| anything else (incl. `api_limit`) | `NULL` — an unrecognised kind must not invent a status |
 
-Recommendation: ship 5.1 + 5.2 + option A now (small, reversible, immediately removes phantom
-backlog), then fold option B into the next conduit change that touches receipt issuance.
+`blocked` is new to the status CHECK. The previous six values could not name a block; mapping it to
+`pending` is what created the phantom backlog.
+
+Drift is a surface, not a suspicion: `nebula.v_plan_status_drift` selects rows where `receipt_status`
+is non-NULL and differs from `cached_status`.
+
+### 5.2 `nebula.fn_blueprint_set_status(plan_number, status, reason)` — the only writer
+
+`blueprints_history` is bitemporal, so a status change is **close + insert**, never an in-place
+`UPDATE`. The function:
+
+1. takes a per-plan advisory lock (`pg_advisory_xact_lock`) so concurrent setters cannot both close
+the same row;
+2. selects the open row `FOR UPDATE`;
+3. returns the current id unchanged when the status already matches — idempotent, no write;
+4. sets `valid_until` and `recorded_until_dt = now()` on the old row;
+5. inserts a new row with a new id, `valid_from`/`recorded_on_dt = now()`, infinity sentinels, the
+same `asset_id`, the original `created_at`, and `payload || {'status_reason': reason}`.
+
+The superseded row stays queryable; the open row carries the new status. The function body contains
+no `SET blueprint_status`.
+
+The in-place writers were migrated with it: `typescript/conduit-mcp/src/db.ts` (`softDeletePlan`,
+`undeletePlan`, and `upsertPlan`'s archive branch) now call the setter instead of updating the
+column. Remaining `blueprint_status` writes are INSERTs at row creation, which are not status
+changes.
+
+### 5.3 The reconciliation job (option A, shipped)
+
+`bin/reconcile-blueprint-status.py` reads `v_plan_status_drift` and, with `--apply`, calls the setter
+once per drifted plan. `--dry-run` writes nothing. A second `--apply` reports 0 drift. The
+service/timer pair (`bin/reconcile-blueprint-status.{service,timer}`, every 15 minutes) carries it;
+the drift window is therefore at most one timer period.
+
+Option B (event-driven writer in the receipt-issuing path) remains the follow-on increment, as
+before. The INSERT-only mirror stays retired (V176) and must not be repaired.
 
 ## 6. Do not do this
 
 - Do not `UPDATE nebula.blueprints_history SET blueprint_status = …` in place as a routine repair. It
   destroys the bitemporal record of the prior state; the 2026-11-21 correction was a one-off
-  reconciliation with an explicit evidence citation, not a pattern to copy.
+  reconciliation with an explicit evidence citation, not a pattern to copy. Since V223 the supported
+  path is `fn_blueprint_set_status` (close + insert).
 - Do not derive status from `kernel.transition_event`. That is the ticket lifecycle; a plan can have
   `review_pass` receipts and no kernel ticket events at all (`8261673` is exactly that case).
 - Do not treat `nebula.implementation_plans` as a table to be corrected. It is a view over

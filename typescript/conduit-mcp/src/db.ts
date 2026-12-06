@@ -3335,11 +3335,9 @@ export async function upsertPlan(plan: UpsertPlanInput): Promise<void> {
     // reach — without it this would be the revive bug again.
     const refreshed = await qOne(
       `UPDATE nebula.blueprints_history
-          SET title           = @title,
-              payload         = payload || @payload::jsonb,
-              blueprint_status = CASE WHEN @blueprintStatus = 'archived' THEN 'archived'
-                                      ELSE blueprint_status END,
-              updated_at      = @updatedAt::timestamptz
+          SET title      = @title,
+              payload    = payload || @payload::jsonb,
+              updated_at = @updatedAt::timestamptz
         WHERE plan_number = @planNumber
           AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
         RETURNING id`,
@@ -3348,6 +3346,14 @@ export async function upsertPlan(plan: UpsertPlanInput): Promise<void> {
     if (!refreshed) {
       throw new Error(
         `blueprint ${effectivePlanNumber} has no active interval and its closed row cannot be revived (migration 074 not applied?)`,
+      );
+    }
+    // A status change is a new bitemporal version, never an in-place UPDATE
+    // (V223). The refresh above deliberately leaves blueprint_status alone.
+    if (blueprintStatus === "archived") {
+      await qRun(
+        "SELECT nebula.fn_blueprint_set_status(@planNumber, 'archived', 'upsert requested archive')",
+        { planNumber: effectivePlanNumber },
       );
     }
   }
@@ -3388,15 +3394,20 @@ export async function getPlanById(id: string): Promise<PlanRow | undefined> {
 // Maps to status field on implementation_plans.
 
 export async function softDeletePlan(planId: string): Promise<boolean> {
-  const changes = await qRun(
-    `UPDATE nebula.blueprints_history
-        SET blueprint_status = 'archived', updated_at = @now::timestamptz
+  const active = await qOne(
+    `SELECT blueprint_status FROM nebula.blueprints_history
       WHERE plan_number = @planId
-        AND blueprint_status != 'archived'
-        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)`,
-    { planId, now: new Date().toISOString() },
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+      ORDER BY recorded_on_dt DESC
+      LIMIT 1`,
+    { planId },
   );
-  return changes > 0;
+  if (!active || active.blueprint_status === 'archived') return false;
+  await qRun(
+    "SELECT nebula.fn_blueprint_set_status(@planId, 'archived', 'soft delete')",
+    { planId },
+  );
+  return true;
 }
 
 export async function undeletePlan(planId: string): Promise<boolean> {
@@ -3405,15 +3416,20 @@ export async function undeletePlan(planId: string): Promise<boolean> {
   // partial unique in place there is at most one active row per plan_number, so
   // this targets a single row; on a pre-074 database the whole-table unique
   // still guarantees the same.
-  const changes = await qRun(
-    `UPDATE nebula.blueprints_history
-        SET blueprint_status = 'pending', updated_at = @now::timestamptz
+  const active = await qOne(
+    `SELECT blueprint_status FROM nebula.blueprints_history
       WHERE plan_number = @planId
-        AND blueprint_status = 'archived'
-        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)`,
-    { planId, now: new Date().toISOString() },
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+      ORDER BY recorded_on_dt DESC
+      LIMIT 1`,
+    { planId },
   );
-  return changes > 0;
+  if (!active || active.blueprint_status !== 'archived') return false;
+  await qRun(
+    "SELECT nebula.fn_blueprint_set_status(@planId, 'pending', 'undelete')",
+    { planId },
+  );
+  return true;
 }
 
 // ── Expire (soft-delete) ────────────────────────────────────────────
