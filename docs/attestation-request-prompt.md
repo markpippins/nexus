@@ -41,6 +41,21 @@ If the card and this template disagree, the card wins and this file is wrong.
    the number of runs it happens to cite, and not from the request. A count
    the engineer supplies is a hint the tester must verify, never a substitute
    for reading the head.
+
+   `N` is exactly `.statusCheckRollup | length`: one integer, counting every
+   entry whatever its conclusion, so a SKIPPED entry is part of the total.
+   Counting successes, the rows `gh pr checks` prints, or the runs cited in
+   the body each yield a different number, and the gate rejects that number as
+   `ATT_CI_COVERAGE`. It happened on 2026-12-05 to PR #1144: the row stated 72
+   while the head had 72 SUCCESS plus 1 SKIPPED, so the total was 73. Derive
+   it with the integer command, never by tallying a list:
+
+   ```bash
+   gh pr view <N> --json statusCheckRollup --jq '.statusCheckRollup | length'
+   ```
+
+   Then re-read the body's rollup line and confirm it equals that integer
+   before preflighting with `--checks <the same integer>`.
 4. **Real CI runs at this head**, cited as `CI run <id>: <name> success`, each
    verified `conclusion == success` with `head_sha` matching the PR head.
 5. **Preflight before posting**: `bin/attestation_preflight.py` must print
@@ -71,14 +86,23 @@ message:
 Verify independently (record exact exit codes; do not edit anything):
 1. git -C <worktree> log -1 --format=%H      (must begin <sha7>)
 2. <the project's typecheck command>, then <the project's test command>
-3. cd /home/codex/dev/nexus && gh pr checks <N>
-4. gh pr view <N> --json statusCheckRollup   (count it; confirm every
-   conclusion is SUCCESS/NEUTRAL/SKIPPED)
+3. cd /home/codex/dev/nexus && gh pr view <N> --json statusCheckRollup \
+     --jq '.statusCheckRollup | length'
+   Prints ONE integer: the rollup total. It counts every entry regardless of
+   conclusion, so a SKIPPED entry is included. Call that integer <N>. Do not
+   derive it from the number of successes, from the rows `gh pr checks`
+   prints, or from the runs you cite.
+4. cd /home/codex/dev/nexus && gh pr checks <N>   (confirm every conclusion; a
+   SKIPPED live projection-drift check is not a failure but must be stated,
+   not hidden)
 
 If and only if those pass, write the body and attest:
 - Body opens with the exact line `Verdict: approved.`
 - Body contains, on its own line, the rollup you counted:
   `Rollup at <sha7>: <N> checks, all success`
+  The number in that line must be the same integer step 3 printed. Re-read the
+  line after writing it and confirm it equals step 3's output before you
+  preflight.
 - Body states the head sha, the changed files, what you actually ran with exit
   codes, and says what you did NOT run.
 - Cite CI as `CI run <id>: <name> success` for runs whose conclusion is success
@@ -88,7 +112,7 @@ Preflight the draft and iterate until it prints PASS:
   cd /home/codex/dev/nexus && python3 bin/attestation_preflight.py \
     --body <body.md> --title "<title>" \
     --tags "type:attestation,pr:<N>,policy:attestation/v2,verdict:approved,status:done,head:<sha7>" \
-    --record-type engineering_log --pr <N> --head <sha7> --checks <N>
+    --record-type engineering_log --pr <N> --head <sha7> --checks <N>  # step 3's integer
 
 Post it:
   cd /home/codex/dev && nexus/bin/post-agent-record.py -r tester \
@@ -117,6 +141,12 @@ bash bin/supersede-record.sh supersede --old <refused id> --new <corrected id> \
 Today's worked instance: refused `31bf9ad4` (`ATT_CI_COVERAGE`) → corrected
 `952a8493` (stating `Rollup at b9a819bd: 66 checks, all success`) → superseded,
 archive `1b907ea5` → gate passed all three conditions and PR #901 merged.
+
+Worked instance for a wrong count (2026-12-05, PR #1144): the first row stated
+72 checks, the head had 73 (one SKIPPED), and independent preflight refused it
+before the gate ever ran. A second tester run derived the integer with
+`.statusCheckRollup | length`, stated 73, and passed. The exact-count command
+in item 3 is the fix for that class of miss.
 
 ## Related
 
