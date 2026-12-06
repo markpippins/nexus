@@ -318,8 +318,22 @@ def test_ac3_apply_mode_actually_reconciles_through_the_script(db):
     )
     assert status_row(db, PLAN_SCRIPT) == ("pending", "completed", "review_pass")
 
+    # `--dsn` explicitly: the script prefers CONDUIT_PG_DSN / NEXUS_PG_DSN /
+    # PG_DSN from the environment, which on CI points at the seeded bootstrap
+    # database where V223 is not applied. Relying on PGDATABASE alone made the
+    # guard pass locally and fail on CI.
+    dsn = (
+        f"host={ENV['PGHOST']} port={ENV['PGPORT']} "
+        f"user={ENV['PGUSER']} dbname={db}"
+    )
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "bin" / "reconcile-blueprint-status.py"), "--apply"],
+        [
+            sys.executable,
+            str(REPO_ROOT / "bin" / "reconcile-blueprint-status.py"),
+            "--apply",
+            "--dsn",
+            dsn,
+        ],
         env={**ENV, "PGDATABASE": db},
         capture_output=True,
         text=True,
