@@ -11,6 +11,21 @@
 # updates blueprint_status in place. A clean run reports 0 drift; any remaining
 # drift or a failed write exits 1 so the failure is visible in the journal.
 #
+# ── Why the dedicated deploy checkout ───────────────────────────────────────
+#
+# This unit used to point ExecStart at /home/codex/dev/nexus — the primary
+# checkout, which is also a scratch branch workspace. On 2026-12-06 that
+# checkout was on `projection-drift-gate`, where bin/reconcile-blueprint-status.py
+# does not exist at all, so the timer would have failed every 15 minutes. This
+# is the same failure attestation-janitor.service documents at length: a
+# deploy target and a scratch workspace cannot be the same directory.
+#
+# The checkout is dedicated, so `reset --hard` is safe: nothing else writes to
+# it and in-progress work cannot be perturbed. ExecStartPre makes
+# "deployed == origin/main" a precondition of every tick instead of a claim in
+# a comment; ExecCondition skips the tick cleanly if the checkout predates the
+# migration that adds the script.
+#
 # Journal signatures:
 #   journalctl --user -u reconcile-blueprint-status.service -n 30
 #   "v_plan_status_drift: N row(s)" / "applied N/M status version(s)"
@@ -22,9 +37,17 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/codex/dev/nexus
+WorkingDirectory=/home/codex/dev/nexus-reconcile
 EnvironmentFile=-/home/codex/dev/nexus/python/conduit/.env
-ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/reconcile-blueprint-status.py --apply
+# Self-heal to origin/main before every tick. A stale checkout silently
+# reconciling nothing is the failure mode this guards, not a hypothetical:
+# the first live --apply ran the broken `psql -c` path and wrote 0 of 11 rows.
+ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-reconcile fetch --quiet origin main
+ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-reconcile reset --hard --quiet origin/main
+# A checkout that predates the script is skipped, not failed (unit result
+# = skipped), matching attestation-janitor.service.
+ExecCondition=/usr/bin/test -f /home/codex/dev/nexus-reconcile/bin/reconcile-blueprint-status.py
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus-reconcile/bin/reconcile-blueprint-status.py --apply
 TimeoutStartSec=300
 SyslogIdentifier=reconcile-blueprint-status
 

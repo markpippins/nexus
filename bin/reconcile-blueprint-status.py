@@ -56,13 +56,17 @@ def run_psql(cmd: list[str], sql: str, variables: dict[str, str] | None = None) 
         full += ["-v", f"{key}={value}"]
     env = dict(os.environ)
     env.setdefault("PGCONNECT_TIMEOUT", "10")
+    # The statement goes in on stdin rather than via `-c`: psql performs
+    # `:'var'` interpolation only for input it reads as a script. With `-c`
+    # the placeholders reach the server verbatim and every setter call fails
+    # on syntax, which made --apply a silent 0/11 no-op.
     result = subprocess.run(
-        full + ["-A", "-t", "-F", "\t", "-c", sql],
+        full + ["-A", "-t", "-F", "\t"],
+        input=sql,
         capture_output=True,
         text=True,
         env=env,
         timeout=PSQL_TIMEOUT,
-        stdin=subprocess.DEVNULL,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[:800] or "psql failed")
