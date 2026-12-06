@@ -42,7 +42,13 @@ If the card and this template disagree, the card wins and this file is wrong.
    the engineer supplies is a hint the tester must verify, never a substitute
    for reading the head.
 4. **Real CI runs at this head**, cited as `CI run <id>: <name> success`, each
-   verified `conclusion == success` with `head_sha` matching the PR head.
+   verified `conclusion == success` with `head_sha` matching the PR head. The id
+   is a **workflow run** id from `gh run list --commit <sha>`, proved with
+   `gh api .../actions/runs/<id>` — a job id copied out of a `/job/<id>` URL
+   (CodeQL links them that way) 404s and the gate refuses it as
+   `ATT_NO_CI_EVIDENCE`, which reads like "no evidence" but means "wrong kind
+   of id". Instance: PR #1145 cited job id `145863161637` and was refused; the
+   corrected row used run ids `47580091406`, `47580091325`, `47580091694`.
 5. **Preflight before posting**: `bin/attestation_preflight.py` must print
    `PASS` (it parses exactly what gate 3 parses). Iterate on the draft until it
    does; do not post a row that has only been eyeballed.
@@ -82,7 +88,9 @@ If and only if those pass, write the body and attest:
 - Body states the head sha, the changed files, what you actually ran with exit
   codes, and says what you did NOT run.
 - Cite CI as `CI run <id>: <name> success` for runs whose conclusion is success
-  and whose head_sha is this head.
+  and whose head_sha is this head. Ids come from `gh run list --commit <sha>`,
+  never from a `/job/<id>` URL; prove each with
+  `gh api repos/markpippins/nexus/actions/runs/<id>`.
 
 Preflight the draft and iterate until it prints PASS:
   cd /home/codex/dev/nexus && python3 bin/attestation_preflight.py \
