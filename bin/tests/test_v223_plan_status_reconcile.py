@@ -53,6 +53,7 @@ PLAN_NUMBER = "8269001"
 PLAN_UUID_KEY = "8269002"
 PLAN_BLOCKED = "8269003"
 PLAN_UNKNOWN = "8269004"
+PLAN_SCRIPT = "8269005"
 BLUEPRINT_UUID = str(uuid.uuid4())
 
 SKELETON = f"""
@@ -296,3 +297,36 @@ def test_ac2_setter_rejects_unknown_status(db):
 def test_ac4_no_in_place_status_writer_in_the_migration():
     sql = V223.read_text(encoding="utf-8")
     assert re.search(r"set\s+blueprint_status", sql, re.IGNORECASE) is None
+
+
+def test_ac3_apply_mode_actually_reconciles_through_the_script(db):
+    """`--apply` must write, not report a clean-looking no-op.
+
+    Regression guard: the first version handed the statement to `psql -c`,
+    which does not interpolate `:'var'` placeholders. Every setter call died
+    on syntax while the script reported "applied 0/11" and exited 1 — the SQL
+    guards below all passed because they call the function directly.
+    """
+    psql(
+        db,
+        f"""
+        INSERT INTO nebula.blueprints_history (id, plan_number, title, payload, blueprint_status)
+        VALUES (gen_random_uuid(), '{PLAN_SCRIPT}', 'script-apply plan', '{{}}'::jsonb, 'pending');
+        INSERT INTO resolution.receipt (kind, refs, created_at)
+        VALUES ('review_pass', '{{"plan_id":"{PLAN_SCRIPT}"}}'::jsonb, now());
+        """,
+    )
+    assert status_row(db, PLAN_SCRIPT) == ("pending", "completed", "review_pass")
+
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "bin" / "reconcile-blueprint-status.py"), "--apply"],
+        env={**ENV, "PGDATABASE": db},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "applied 1/1 status version(s)" in result.stdout
+    assert "post-apply drift: 0 row(s)" in result.stdout
+    assert status_row(db, PLAN_SCRIPT) == ("completed", "completed", "review_pass")
