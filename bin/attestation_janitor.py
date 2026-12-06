@@ -1108,6 +1108,18 @@ def _refusal_post_text(num: int, head: str, codes: List[str], fails: str):
                 "precisely the approval this code refuses. TESTER action: re-attest at "
                 "the same head stating the rollup it inspected ('Rollup at <head>: "
                 "N checks, all success').")
+    elif gate_codes.ATT_CI_WRONG_ID in codes:
+        # The evidence is real but of the wrong kind: the row cites a workflow
+        # JOB id from a /job/<id> URL. The runs API 404s on it, which is why
+        # this used to read as "no evidence". Tester action, like
+        # ATT_NO_CI_EVIDENCE - re-attest citing the run the job belongs to.
+        title = (f"attestation-janitor: WRONG ID KIND — PR #{num} refused "
+                 f"({code_str})")
+        lead = ("The attestation cites a workflow JOB id (the number in a /job/<id> "
+                "URL) where the gate needs a workflow RUN id; the runs API 404s on "
+                "a job id. TESTER action: re-attest at the same head citing run ids "
+                "from `gh run list --commit <head>`, each proved with "
+                "`gh api .../actions/runs/<id>`.")
     elif gate_codes.ATT_NO_CI_EVIDENCE in codes:
         # Routing-table alignment (gate_codes spec d7989f31 family): this code
         # is documented as queue-a-re-attestation but previously fell through

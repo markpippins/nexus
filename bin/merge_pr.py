@@ -197,6 +197,8 @@ def fetch_agent_records(
 # detect an attestation for a superseded head.
 _CI_RUN_RE = re.compile(r"\bCI runs?\s+((?:#?\d{6,}[^,;.)\n]*(?:,\s*)?)+)", re.IGNORECASE)
 _RUN_ID_RE = re.compile(r"\d{8,}")
+# A workflow JOB id as it appears in a GitHub job URL (.../job/<id>).
+_JOB_URL_RE = re.compile(r"/job/(\d{6,})\b")
 _SHA_RE = re.compile(r"\bhead(?:\s+SHA)?\s+([0-9a-f]{7,40})\b", re.IGNORECASE)
 # The rollup figure a policy-v2 row states it inspected ("76 checks",
 # "(76 checks)", "76 check-runs"). Deliberately narrow: a bare number is not
@@ -218,6 +220,18 @@ def extract_ci_run_ids(text: str) -> List[str]:
             if raw not in ids:
                 ids.append(raw)
     return ids
+
+
+def job_id_references(text: str, run_ids: List[str]) -> List[str]:
+    """Cited run ids that the same text also shows inside a `/job/<id>` URL.
+
+    An id lifted from a job link is a workflow JOB id, not a run id, and the
+    runs API 404s on it. This textual half is what the offline preflight can
+    check; the gate also proves the kind with the API when the run lookup
+    404s, so an id copied without its URL is still caught there.
+    """
+    urls = set(_JOB_URL_RE.findall(text or ""))
+    return [rid for rid in run_ids if rid in urls]
 
 
 def extract_head_shas(text: str) -> List[str]:
@@ -264,11 +278,34 @@ def _is_definitive_absent(exc: Exception) -> bool:
     return "404" in combined and "not found" in combined
 
 
+def _lookup_job(
+    job_id: str,
+    run_json: Callable[..., Any],
+) -> Optional[Dict[str, Any]]:
+    """The GitHub job object for an id, or None when there is none.
+
+    Called only after the RUNS lookup 404'd, so a hit proves the number names
+    a job. Any failure (absence, rate limit, network) answers None and leaves
+    the run-level diagnosis unchanged: this probe refines a refusal, it never
+    creates one.
+    """
+    try:
+        job = run_json(
+            "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}",
+            "--jq", "{name: .name, run_id: .run_id}",
+        )
+    except Exception:
+        return None
+    if isinstance(job, dict) and (job.get("run_id") or job.get("name")):
+        return job
+    return None
+
+
 def verify_ci_runs(
     run_ids: List[str],
     head_sha: Optional[str],
     run_json: Callable[..., Any] = _gh_json,
-) -> Tuple[bool, str, bool]:
+) -> Tuple[bool, str, bool, bool]:
     """Every cited CI run must exist, be SUCCESS, and — when the run exposes
     a head SHA — belong to the PR's current head.
 
@@ -289,11 +326,16 @@ def verify_ci_runs(
     return element is True and the caller routes the failure to the
     retryable channel (gate_codes.ATT_CI_LOOKUP_FAILED) so the janitor
     retries silently instead of nagging the tester. A definitive 404 (run
-    genuinely absent) returns False there and routes ATT_NO_CI_EVIDENCE as
+    genuinely     absent) returns False there and routes ATT_NO_CI_EVIDENCE as
     before. See _is_definitive_absent.
+
+    Wrong-kind split (2026-12-06, PR #1145): a number that names a workflow
+    JOB rather than a run also 404s on the runs API, but it is not missing
+    evidence - the fourth return element is True and the caller refuses it as
+    ATT_CI_WRONG_ID with the run the job belongs to.
     """
     if not run_ids:
-        return False, "no CI run references", False
+        return False, "no CI run references", False, False
     ok_shas: List[str] = []
     for rid in run_ids:
         try:
@@ -301,11 +343,26 @@ def verify_ci_runs(
                            "--jq", "{c: .conclusion, s: .head_sha}")
         except Exception as exc:
             if _is_definitive_absent(exc):
-                return False, f"CI run {rid} lookup failed: {_exc_brief(exc)} (fail closed)", False
+                job = _lookup_job(rid, run_json)
+                if job is not None:
+                    run_of = str(job.get("run_id") or "").strip()
+                    name = str(job.get("name") or "").strip()
+                    where = f" (job {name}" if name else " (a job"
+                    where += f" of workflow run {run_of})" if run_of else ")"
+                    return (
+                        False,
+                        f"CI run {rid} is a workflow JOB id{where}, not a run "
+                        f"id — /job/{rid} points at a job; cite the workflow run "
+                        "id (…/actions/runs/<id>, from `gh run list --commit "
+                        "<head>`)",
+                        False,
+                        True,
+                    )
+                return False, f"CI run {rid} lookup failed: {_exc_brief(exc)} (fail closed)", False, False
             return False, (
                 f"CI run {rid} lookup failed: {_exc_brief(exc)} "
                 "(transient — gate cannot reach GitHub; retry next cycle)"
-            ), True
+            ), True, False
         conclusion = str((run or {}).get("c") or "").strip().lower()
         if conclusion != "success":
             return (
@@ -313,6 +370,7 @@ def verify_ci_runs(
                 f"CI run {rid} conclusion is '{conclusion or 'unknown'}' "
                 "(not success; success-only per Decision 10 — skipped/neutral "
                 "runs execute no tests and prove nothing)",
+                False,
                 False,
             )
         run_sha = str((run or {}).get("s") or "").strip().lower()
@@ -322,6 +380,7 @@ def verify_ci_runs(
                 f"CI run {rid} omits head_sha — no code binding possible; "
                 "every accepted run must bind to the PR head (fail closed)",
                 False,
+                False,
             )
         if head_sha:
             if not head_sha.lower().startswith(run_sha[:7]) and not run_sha.startswith(head_sha.lower()[:7]):
@@ -330,10 +389,11 @@ def verify_ci_runs(
                     f"CI run {rid} tested head {run_sha[:8]}, not this PR's head "
                     f"{str(head_sha)[:8]} — attested evidence is for superseded code",
                     False,
+                    False,
                 )
             ok_shas.append(run_sha[:7])
     sha_note = f"; head SHA verified ({', '.join(ok_shas)})" if ok_shas else ""
-    return True, f"{len(run_ids)} CI run(s) verified success{sha_note}", False
+    return True, f"{len(run_ids)} CI run(s) verified success{sha_note}", False, False
 
 
 def fetch_attestations(
@@ -1088,7 +1148,8 @@ def evaluate_attestation(
     must satisfy :func:`is_attestation_record` — a tester record that merely
     mentions the PR (e.g. an intent row) does not count.    Returns (ok, detail, code) — code is a gate_codes value on failure
     (ATT_MISSING / ATT_SHAPE_UNSEEN / HEAD_DATE_UNKNOWN / ATT_STALE_HEAD /
-    ATT_NO_CI_EVIDENCE / ATT_CI_LOOKUP_FAILED / ATT_POLICY_UNSUPPORTED /
+    ATT_NO_CI_EVIDENCE / ATT_CI_WRONG_ID / ATT_CI_LOOKUP_FAILED /
+    ATT_POLICY_UNSUPPORTED /
     ATT_VERDICT_MISSING / ATT_VERDICT_INVALID / ATT_VERDICT_HOLD /
     ATT_VERDICT_REJECTED / ATT_VENDOR_RULE_UNVERIFIED / ATT_CI_COVERAGE),
     None on pass.
@@ -1290,8 +1351,21 @@ def evaluate_attestation(
             "conclusion + head SHA the gate can check against GitHub",
             gate_codes.ATT_NO_CI_EVIDENCE,
         )
+    job_ids = job_id_references(att_text, run_ids)
+    if job_ids:
+        return (
+            False,
+            f"tester attestation {created_iso} (record {str(newest.get('id'))[:8]}) "
+            f"cites {', '.join(job_ids)} as CI run id(s), but the row links "
+            f"/job/{job_ids[0]} — a workflow JOB id is not a run id. Cite the "
+            "workflow run id (the number in …/actions/runs/<id>, from `gh run "
+            "list --commit <head>`): a job id 404s against the runs API and "
+            "proves no workflow result",
+            gate_codes.ATT_CI_WRONG_ID,
+        )
     cited_shas = extract_head_shas(att_text)
-    runs_ok, runs_detail, runs_transient = verify_ci_runs(run_ids, head_sha, run_json)
+    runs_ok, runs_detail, runs_transient, runs_wrong_id = verify_ci_runs(
+        run_ids, head_sha, run_json)
     if not runs_ok:
         detail = (f"tester attestation {created_iso} (record {str(newest.get('id'))[:8]}) "
                   f"cites run(s) {', '.join(run_ids)}: {runs_detail}")
@@ -1300,12 +1374,13 @@ def evaluate_attestation(
         ):
             detail += (f" — attestation cites head {cited_shas[0][:8]}, "
                        f"PR head is {str(head_sha)[:8]}")
-        if not runs_transient:
+        if not runs_transient and not runs_wrong_id:
             # Measured 2026-11-04 (record 9309bea5, PR #863): the row cited
             # 41914723987, which 404s — CI was fully green at the head, so the
             # number was not a workflow run of this repo at all. Without this
             # hint that reads as "CI hasn't finished", and the tester waits
-            # for a run that will never appear under that id.
+            # for a run that will never appear under that id. (A job id gets
+            # its own, more precise refusal — ATT_CI_WRONG_ID — above.)
             detail += (
                 " — cite ids from `gh run list --commit <head>`; a 404 usually "
                 "means the number is not a workflow run in this repository "
@@ -1313,6 +1388,7 @@ def evaluate_attestation(
                 "still in progress")
         return (False, detail,
                 gate_codes.ATT_CI_LOOKUP_FAILED if runs_transient
+                else gate_codes.ATT_CI_WRONG_ID if runs_wrong_id
                 else gate_codes.ATT_NO_CI_EVIDENCE)
     # Coverage of the head the row claims to have inspected (policy v2). The
     # run-ID rule above proves the runs a row CITES really passed; it cannot
