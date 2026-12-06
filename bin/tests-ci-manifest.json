@@ -17,6 +17,7 @@
       "test_v221_ac11_cutover.py",
       "test_v222_requirements_port.py",
       "test_v223_plan_status_reconcile.py",
+      "test_v224_plan_status_drift_time.py",
       "test_roles_registry_parity.py",
       "test_verify_roles_transitional.py"
     ],

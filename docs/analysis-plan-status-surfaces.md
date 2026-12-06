@@ -103,7 +103,8 @@ this plan removes.
 `pending` is what created the phantom backlog.
 
 Drift is a surface, not a suspicion: `nebula.v_plan_status_drift` selects rows where `receipt_status`
-is non-NULL and differs from `cached_status`.
+is non-NULL, differs from `cached_status`, and the receipt is **newer** than the status version
+(V224; see §5.4).
 
 ### 5.2 `nebula.fn_blueprint_set_status(plan_number, status, reason)` — the only writer
 
@@ -135,6 +136,30 @@ the drift window is therefore at most one timer period.
 
 Option B (event-driven writer in the receipt-issuing path) remains the follow-on increment, as
 before. The INSERT-only mirror stays retired (V176) and must not be repaired.
+
+### 5.4 V224 — a status version newer than the last receipt wins (`sql/V224__plan_status_drift_newer_fact.sql`)
+
+V223's drift predicate had no time bound, so it also flagged the opposite case: a cache changed
+deliberately *after* the last receipt. The first live reconciliation showed how common that is — 7 of
+11 rows were terminal states reached by recorded decisions the receipt stream never learned about:
+
+| plans | terminal state | why the receipts stop earlier |
+|---|---|---|
+| `8261646`, `8261660`, `8261662`, `8261664` | `completed` | closed `already-delivered` with merged PRs (#366; #624/#632/#645; #826; #824) and no `REVIEW_PASS` receipt |
+| `8261639`, `8261652` | `archived` | umbrella archived at decomposition into children (records `3301fe48`, `51760ccf`) |
+| `8261655` | `archived` | W-C duplicate retired in favour of delivered `8261665` (records `430f8fb1`, `b0afcb94`) |
+
+A bitemporal status version is itself a recorded lifecycle fact, so the reconciler must not replace a
+newer fact with an older one. V224 adds `status_version_from` (the open version's `valid_from`, which
+`fn_blueprint_set_status` sets on every write) to `v_plan_status_live`, and requires
+`receipt_at > status_version_from` for drift. Consequences:
+
+- a terminal state restored through the setter carries `valid_from = now()`, so it stops drifting
+  immediately instead of being reverted on the next tick;
+- a genuinely stale cache (receipt newer than the cache — the `8261676` case) still reconciles;
+- equal timestamps are agreement, because the comparison is strict.
+
+This does not weaken the receipt stream's authority; it orders the two recorded fact sources by time.
 
 ## 6. Do not do this
 
