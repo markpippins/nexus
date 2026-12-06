@@ -532,7 +532,7 @@ def attest_pr(
         )
         return "refused"
 
-    evidence_ok, evidence_detail, transient = merge_pr.verify_ci_runs(
+    evidence_ok, evidence_detail, transient, _wrong_id_kind = merge_pr.verify_ci_runs(
         run_ids, head_sha, run_json
     )
     if not evidence_ok:

@@ -118,6 +118,16 @@ ATT_TIMESTAMP_MISSING = "ATT_TIMESTAMP_MISSING"
 # references (spec: agent record d7989f31 follow-up family).
 ATT_NO_CI_EVIDENCE = "ATT_NO_CI_EVIDENCE"
 
+# A cited "CI run <id>" is actually a workflow JOB id - the number in a
+# `/job/<id>` URL (CodeQL job links are the common source). The runs API
+# 404s on it, so before this code the gate reported ATT_NO_CI_EVIDENCE,
+# which reads as "you cited nothing" and sends the tester to wait for a
+# workflow run that will never exist under that id (PR #1145 checked a real
+# green job, then cited job id 145863161637). The evidence is real; the
+# object kind is wrong. Tester action: re-attest citing the run id from
+# `gh run list --commit <head>`.
+ATT_CI_WRONG_ID = "ATT_CI_WRONG_ID"
+
 # A cited CI run could not be LOOKED UP transiently (gh 429/5xx/network/
 # timeout; anything unparseable short of a definitive 404). The attestation
 # itself is fine - re-running the gate next cycle likely verifies it, so
@@ -191,6 +201,7 @@ ALL_CODES = frozenset({
     CI_NO_CHECKS, CI_PENDING, CI_FAIL,
     ATT_MISSING, ATT_SHAPE_UNSEEN, ATT_STALE_HEAD,
     ATT_LOOKUP_FAILED, ATT_BYPASSED, ATT_NO_CI_EVIDENCE,
+    ATT_CI_WRONG_ID,
     ATT_CI_LOOKUP_FAILED, ATT_TIMESTAMP_MISSING, ATT_VERDICT_REJECTED,
     ATT_VERDICT_MISSING, ATT_VERDICT_INVALID, ATT_VERDICT_HOLD,
     ATT_POLICY_UNSUPPORTED, ATT_VENDOR_RULE_UNVERIFIED, ATT_CI_COVERAGE,

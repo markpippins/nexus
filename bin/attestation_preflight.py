@@ -199,6 +199,23 @@ def build_report(
             "you actually read: `CI run <id>`."
         ))
 
+    # 5b. Wrong id kind — an id this row also shows in a `/job/<id>` URL is a
+    # workflow job id, not a run id. The gate proves the kind with the jobs API
+    # when the runs lookup 404s; offline we can only read the URL the author
+    # pasted, which is enough for the common case (a job link as the source).
+    if run_ids:
+        job_ids = merge_pr.job_id_references(text, run_ids)
+        if job_ids:
+            add(FAIL, "ci-id-kind", (
+                f"cites {', '.join(job_ids)} as CI run id(s), but the draft also "
+                f"links `/job/{job_ids[0]}`: that number is a workflow JOB id, "
+                "not a run id (ATT_CI_WRONG_ID at the gate, not "
+                "ATT_NO_CI_EVIDENCE). Cite the run id from `gh run list "
+                "--commit <head>` (the number in …/actions/runs/<id>)."
+            ))
+        else:
+            add(PASS, "ci-id-kind", "cited ids are not `/job/<id>` references")
+
     # 6. Rollup figure — v2 requires the number the row claims to have read.
     if policy in merge_pr._SUPPORTED_POLICIES:
         stated = merge_pr.extract_check_count(text)

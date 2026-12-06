@@ -1119,7 +1119,7 @@ def test_evidence_run_lookup_failure_fails_closed():
     # The fixture raises RuntimeError (no 404/not-found markers) -> transient
     # channel: gate still fails, but the failure is RETRYABLE, not "no
     # evidence" (Decision 15 item D).
-    ok, detail, transient = merge_pr.verify_ci_runs(
+    ok, detail, transient, _wrong = merge_pr.verify_ci_runs(
         ["36000000999"], "a8b1dfc6", run_json=evidence_run_json)
     assert not ok and transient and "transient" in detail
 
@@ -1132,7 +1132,7 @@ def test_evidence_run_404_is_genuinely_absent():
     def not_found_run(*args):
         raise RuntimeError("gh: HTTP 404: Not Found")
 
-    ok, detail, transient = merge_pr.verify_ci_runs(
+    ok, detail, transient, _wrong = merge_pr.verify_ci_runs(
         ["36000000999"], "a8b1dfc6", run_json=not_found_run)
     assert not ok and not transient
 
@@ -1145,6 +1145,59 @@ def test_evidence_run_404_is_genuinely_absent():
     assert "fail closed" in detail
 
 
+def test_cited_job_id_is_wrong_kind_not_missing_evidence():
+    """The #1145 shape: the row cites the number from a `/job/<id>` URL.
+
+    The runs API 404s on a job id, and before this code the gate answered
+    ATT_NO_CI_EVIDENCE — "cite a run" — which reads as "you cited nothing"
+    and sends the tester looking for a run that will never appear under that
+    number. The id names a real job, so say so: ATT_CI_WRONG_ID, with the run
+    the job belongs to. Both detection paths are pinned here: the textual
+    `/job/<id>` link, and the jobs-API probe when the row cites the number
+    without its URL.
+    """
+    def job_id_lookup(*args):
+        q = " ".join(str(a) for a in args if not str(a).startswith("--jq"))
+        if "/actions/jobs/145863161637" in q:
+            return {"name": "Analyze (javascript)", "run_id": 47580091406}
+        raise RuntimeError("gh: HTTP 404: Not Found")
+
+    ok, detail, transient, wrong_id = merge_pr.verify_ci_runs(
+        ["145863161637"], "a52961f2", run_json=job_id_lookup)
+    assert not ok and not transient and wrong_id
+    assert "JOB id" in detail
+    assert "47580091406" in detail  # the run the tester should cite instead
+
+    head = "a52961f2eb28f93a44688bb03178976c183e0a51"
+    rollup3 = [check(f"job-{i}") for i in range(3)]
+
+    with_url = _v2(
+        "verdict: approved\n"
+        "https://github.com/markpippins/nexus/actions/runs/47580091406/job/145863161637\n"
+        "CI run 145863161637: Analyze (javascript) success\n"
+        "Rollup at a52961f2: 3 checks, all success",
+        title="Tester attestation: PR #487")
+    ok, detail, code = merge_pr.evaluate_attestation(
+        [with_url], 487, NOW_MS - 7200_000, head_sha=head,
+        run_json=job_id_lookup, pr_state={"statusCheckRollup": rollup3})
+    assert not ok
+    assert code == "ATT_CI_WRONG_ID"
+    assert "JOB id" in detail
+    assert "no evidence" not in detail.lower()
+
+    without_url = _v2(
+        "verdict: approved\n"
+        "CI run 145863161637: Analyze (javascript) success\n"
+        "Rollup at a52961f2: 3 checks, all success",
+        title="Tester attestation: PR #487")
+    ok, detail, code = merge_pr.evaluate_attestation(
+        [without_url], 487, NOW_MS - 7200_000, head_sha=head,
+        run_json=job_id_lookup, pr_state={"statusCheckRollup": rollup3})
+    assert not ok
+    assert code == "ATT_CI_WRONG_ID"
+    assert "47580091406" in detail
+
+
 def test_evidence_run_transient_lookup_routes_no_post():
     """[D] A transient gh failure (429/network) must NOT surface as
     ATT_NO_CI_EVIDENCE (janitor would nag the tester to re-attest on every
@@ -1152,7 +1205,7 @@ def test_evidence_run_transient_lookup_routes_no_post():
     def rate_limited_run(*args):
         raise RuntimeError("gh: API rate limit exceeded (HTTP 429)")
 
-    ok, detail, transient = merge_pr.verify_ci_runs(
+    ok, detail, transient, _wrong = merge_pr.verify_ci_runs(
         ["36000000001"], "a8b1dfc6", run_json=rate_limited_run)
     assert not ok and transient
 
