@@ -1149,7 +1149,7 @@ Access control follows the existing pattern: the Assembly user's role determines
 
 ### Nexus Architecture Files
 - `nexus/CLAUDE.md` — Agent identity and database-first architecture
-- `nexus/AGENTS.md` — Full routing specification (at `/home/codex/dev/AGENTS.md`)
+- `/home/codex/dev/AGENTS.md` — Full routing specification (workspace-scoped, outside this repo; there is no `nexus/AGENTS.md`)
 - `nexus/README.md` — Service mesh architecture and ports
 - `nexus/.agents/OPERATING_MODEL.md` — WorkRequest pipeline operating model
 - `nexus/docs/architect.md` — Architect status briefing
