@@ -5,7 +5,7 @@ uvicorn[standard]==0.24.0
 # Database Drivers
 motor==3.7.1  # Async MongoDB
 redis==5.0.1
-sqlalchemy>=2.0.36
+sqlalchemy[asyncio]>=2.0.36  # async engine needs greenlet; the extra makes a clean install bootable
 aiomysql==0.3.0
 
 # Data Validation & Serialization
