@@ -1,4 +1,4 @@
-fastapi==0.115.0
+fastapi==0.165.2  # forces starlette>=1.6.0, clearing the starlette advisory set (0.115.0 pinned starlette<0.39.0)
 uvicorn[standard]==0.34.0
 httpx==0.27.2
 pydantic==2.10.3

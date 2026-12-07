@@ -1,13 +1,16 @@
 # Nexus dev/test requirements.
 #
-# Pinned to a single known-good pytest minor line. The pin encodes
-# what has actually been exercised in the mesh-register probe pytest
-# matrix (Python 3.10 / 3.11 / 3.13) — bump both the upper bound and
-# the comment below in lockstep when you re-test on a newer 8.x.
+# Pinned to a single known-good pytest version. The pin encodes what has
+# actually been exercised in the mesh-register probe pytest matrix
+# (Python 3.10 / 3.11 / 3.13) — bump the pin and this comment in lockstep
+# when you re-test on a newer line.
 #
-# Local sanity: `python3 -m pytest --version` reports pytest-8.4.x.
+# 9.0.3 is the fix for GHSA-6w46-j5rx-g56g / CVE-2025-71176 (tmpdir
+# handling), which affected the whole 8.4 line this file used to pin.
+#
+# Local sanity: `python3 -m pytest --version` reports pytest-9.0.x.
 
-pytest>=8.4,<8.5
+pytest==9.0.3
 
 # Coverage for SonarQube (plan 8261643): pytest-cov produces lcov reports
 # consumed via sonar.python.coverage.reportPaths. Pinned to the pytest-cov
