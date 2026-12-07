@@ -201,6 +201,11 @@ etc/
 # tree, and its Adonis runtime deps are floating devDependencies, so an untracked
 # lockfile meant production resolved whatever ^ resolved to on install day.
 !adonisjs/nexus-control-edge/package-lock.json
+# Census rev 45 unit 1 (adonis). The package had no lock, so its faker/minimatch
+# resolutions floated and its @adonisjs/auth 9 -> core 7 peer conflict was
+# papered over with --legacy-peer-deps. The committed lock pins the auth-10 /
+# lucid-22 / faker-10 stack and reproduces the resolution with a plain install.
+!adonisjs/broker-gateway-proxy/package-lock.json
 # 38M priority 1a — deployed TypeScript services. Both are live (wind-srv :3300,
 # conduit-srv :3104, systemd-managed) and both had entirely floating ranges with
 # untracked lockfiles in the working tree. heartbeat-client is tracked because it
