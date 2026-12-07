@@ -12,5 +12,8 @@
     "@typespec/openapi": "latest",
     "@typespec/openapi3": "latest",
     "@typespec/http-client-java": "latest"
+  },
+  "overrides": {
+    "js-yaml": "4.3.2"
   }
 }
