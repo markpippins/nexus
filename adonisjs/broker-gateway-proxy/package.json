@@ -32,14 +32,15 @@
     "#config/*": "./config/*.js"
   },
   "devDependencies": {
-    "@adonisjs/assembler": "^7.8.2",
+    "@adonisjs/assembler": "^8.6.2",
     "@adonisjs/eslint-config": "^2.0.0",
     "@adonisjs/prettier-config": "^1.4.4",
-    "@adonisjs/tsconfig": "^1.4.0",
-    "@japa/api-client": "^3.1.0",
+    "@adonisjs/tsconfig": "^2.0.0",
+    "@japa/api-client": "^3.1.1",
     "@japa/assert": "^4.0.1",
-    "@japa/plugin-adonisjs": "^4.0.0",
+    "@japa/plugin-adonisjs": "^5.2.0",
     "@japa/runner": "^4.2.0",
+    "@poppinss/ts-exec": "^1.5.2",
     "@swc/core": "1.11.24",
     "@types/luxon": "^3.7.1",
     "@types/node": "^22.15.18",
@@ -51,12 +52,12 @@
     "typescript": "~5.8"
   },
   "dependencies": {
-    "@adonisjs/auth": "^9.4.0",
+    "@adonisjs/auth": "^10.1.1",
     "@adonisjs/core": "^7.5.2",
-    "@adonisjs/cors": "^2.2.1",
-    "@adonisjs/lucid": "^21.6.1",
-    "@adonisjs/session": "^7.7.1",
-    "@vinejs/vine": "^3.0.1",
+    "@adonisjs/cors": "^3.0.1",
+    "@adonisjs/lucid": "^22.5.1",
+    "@adonisjs/session": "^8.4.0",
+    "@vinejs/vine": "^4.4.0",
     "better-sqlite3": "^12.6.2",
     "luxon": "^3.7.2",
     "reflect-metadata": "^0.2.2"
@@ -67,5 +68,8 @@
       "./app/middleware/*.ts"
     ]
   },
-  "prettier": "@adonisjs/prettier-config"
+  "prettier": "@adonisjs/prettier-config",
+  "overrides": {
+    "minimatch": "11.0.10"
+  }
 }
