@@ -179,6 +179,24 @@ etc/
 !moleculer/nexus-broker/package-lock.json
 !moleculer/search/package-lock.json
 !moleculer/substance/package-lock.json
+# 2026-12-07 — census unit 1 (moleculer-web). These 13 services were the only
+# moleculer manifests with no lockfile, so every install resolved
+# moleculer-web 0.10.8 -> @fastify/busboy 1.2.1 (2 advisories) and glob 7.2.3.
+# Committing their lock makes the busboy-3 resolution reproducible and puts the
+# manifests in Dependabot's graph at last.
+!moleculer/assembly/package-lock.json
+!moleculer/cascade/package-lock.json
+!moleculer/draft/package-lock.json
+!moleculer/kernel/package-lock.json
+!moleculer/knowledge/package-lock.json
+!moleculer/nebula/package-lock.json
+!moleculer/prompt-sync/package-lock.json
+!moleculer/resolution/package-lock.json
+!moleculer/role-memory/package-lock.json
+!moleculer/semantics/package-lock.json
+!moleculer/solscript/package-lock.json
+!moleculer/voyager/package-lock.json
+!moleculer/wind/package-lock.json
 # 38L priority 1 (deployed-first): nexus-control-edge runs live on :8082 from this
 # tree, and its Adonis runtime deps are floating devDependencies, so an untracked
 # lockfile meant production resolved whatever ^ resolved to on install day.
