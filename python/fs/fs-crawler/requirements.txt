@@ -1,5 +1,5 @@
 # Web Framework
-fastapi==0.115.0  # CVE-2024-24762 (multipart ReDoS) fixed in 0.109.1
+fastapi==0.165.2  # forces starlette>=1.6.0, clearing GHSA-f96h/2c2j/86qp/wqp7/x746/jp82/82w8 (0.115.0 pinned starlette<0.39.0)
 uvicorn[standard]==0.24.0
 
 # Database Drivers
@@ -11,7 +11,7 @@ aiomysql==0.3.0
 cryptography==50.0.0  # MySQL auth (caching_sha2_password non-SSL RSA path); verified empirically 2026-09-24
 
 # Data Validation & Serialization
-pydantic==2.8.2
+pydantic==2.14.4  # fastapi 0.165.2 requires >=2.9.0; matches the conduit CI pin
 pydantic-settings==2.4.0
 
 # Media Processing Libraries
