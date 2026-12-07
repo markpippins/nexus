@@ -207,6 +207,10 @@ etc/
 # is a file: build dependency BOTH images compile in -- it is the shared leaf.
 !typescript/wind-srv/package-lock.json
 !typescript/conduit-srv/package-lock.json
+# Census rev 43 unit 1 (fs-crawler UI). The package had no lock, so its
+# react-router/minimatch/glob resolutions floated; the committed lock pins
+# react-router-dom 7 + the override resolutions and puts it in Dependabot's graph.
+!python/fs/fs-crawler/ui/package-lock.json
 
 # In-repo worktree scratch — must never live here (AGENTS.md R8.0).
 # Canonical worktree root is the SIBLING directory /home/codex/dev/nexus-worktrees,

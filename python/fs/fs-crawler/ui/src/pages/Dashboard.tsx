@@ -12,7 +12,6 @@ import {
   CardHeader,
   Avatar,
   IconButton,
-  Tooltip,
 } from '@mui/material'
 import {
   PlayArrow as PlayIcon,
@@ -42,13 +41,6 @@ const Dashboard: React.FC = () => {
 
   const formatNumber = (num: number) => {
     return new Intl.NumberFormat().format(num)
-  }
-
-  const formatBytes = (bytes: number) => {
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    if (bytes === 0) return '0 Bytes'
-    const i = Math.floor(Math.log(bytes) / Math.log(1024))
-    return Math.round(bytes / Math.pow(1024, i) * 100) / 100 + ' ' + sizes[i]
   }
 
   const getUptimeString = (seconds: number) => {
@@ -335,7 +327,7 @@ const Dashboard: React.FC = () => {
                               sx={{ borderRadius: 16 }}
                             />
                             <Typography variant="caption" color="text.secondary">
-                              {formatNumber(parseInt(scan.files_processed))} files
+                              {formatNumber(scan.files_processed)} files
                             </Typography>
                           </Box>
                         </Box>
@@ -455,7 +447,7 @@ const Dashboard: React.FC = () => {
                   </Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Typography variant="body2" color="text.secondary">
-                      {formatNumber(parseInt(scan.files_processed))} files
+                      {formatNumber(scan.files_processed)} files
                     </Typography>
                     <Chip
                       label={scan.status}
