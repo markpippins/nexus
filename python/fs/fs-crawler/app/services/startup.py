@@ -9,7 +9,13 @@ import structlog
 
 # Handle imports differently when run as a script vs module
 try:
-    from ..database import get_redis, get_mongodb, get_mysql_session, safe_redis_op
+    from ..database import (
+        ensure_redis_healthy,
+        get_redis,
+        get_mongodb,
+        get_mysql_session,
+        safe_redis_op,
+    )
     from .scanner import ScannerService  # Same directory
     from ..config import settings
 except ImportError:
@@ -18,7 +24,13 @@ except ImportError:
     from pathlib import Path
     sys.path.append(str(Path(__file__).parents[2]))  # Go up two levels to app/
 
-    from database import get_redis, get_mongodb, get_mysql_session, safe_redis_op
+    from database import (
+        ensure_redis_healthy,
+        get_redis,
+        get_mongodb,
+        get_mysql_session,
+        safe_redis_op,
+    )
     from services.scanner import ScannerService
     from config import settings
 
@@ -70,13 +82,11 @@ class StartupService:
     
     async def _validate_connections(self):
         """Validate that all database connections are working"""
-        # Test Redis
-        try:
-            redis_client = get_redis()
-            await redis_client.ping()
+        # Test Redis — heal the client first if the connection was lost
+        if await ensure_redis_healthy():
             logger.info("Redis connection validated")
-        except Exception as e:
-            logger.warning("Redis connection failed", error=str(e))
+        else:
+            logger.warning("Redis connection failed")
         
         # Test MongoDB
         try:

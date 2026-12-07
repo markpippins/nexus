@@ -6,7 +6,7 @@ uvicorn[standard]==0.24.0
 motor==3.7.1  # Async MongoDB
 pymongo==4.18.3  # Compatible version for motor 3.7.1 (requires >=4.9,<5)
 redis==5.0.1
-sqlalchemy>=2.0.36
+sqlalchemy[asyncio]>=2.0.36  # async engine needs greenlet; the extra makes a clean install bootable
 aiomysql==0.3.0
 cryptography==50.0.0  # MySQL auth (caching_sha2_password non-SSL RSA path); verified empirically 2026-09-24
 
