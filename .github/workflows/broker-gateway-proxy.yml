@@ -10,6 +10,12 @@
 # directions, the hop-by-hop/encoding header set, plus the 502/504 mapping
 # when the upstream is unreachable or times out).
 #
+# The registry side is covered by unit specs: the registration payload, the
+# register/heartbeat/re-register state machine, the heartbeat interval and
+# deregistration on ServiceRegistryClient, plus the preload's ready/terminating
+# wiring, so a client that silently stops heartbeating fails here rather than in
+# a live registry.
+#
 # ─── Why there is no `env:` block ──────────────────────────────────────────
 #
 # The identical job in adonis-control-edge.yml supplies env vars from the
@@ -49,7 +55,7 @@ permissions:
 
 jobs:
   test:
-    name: broker-gateway-proxy suite (lint, health, forwarding, byte fidelity)
+    name: broker-gateway-proxy suite (lint, health, forwarding, bytes, registry)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -78,10 +84,11 @@ jobs:
         # which `ace serve` writes and nobody edits.
         run: npm run lint
 
-      - name: Functional suite
+      - name: Test suite (unit + functional)
         working-directory: adonisjs/broker-gateway-proxy
         # THE ASSERTION. bin/test.ts sets NODE_ENV=test, so the committed
-        # .env.test supplies every variable start/env.ts requires.
+        # .env.test supplies every variable start/env.ts requires. Both suites
+        # run: route/byte specs in tests/functional, registry in tests/unit.
         run: npm test
 
       - name: Typecheck
