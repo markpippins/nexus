@@ -15,15 +15,10 @@ export default class ProxyController {
      * Handle any incoming request and proxy it to broker-gateway
      */
     async handle(ctx: HttpContext) {
-        const result = await this.proxyService.forward(ctx)
-
-        // If the result is a ServiceResponse (JSON), return it
-        if (result && typeof result === 'object' && 'ok' in result) {
-            return result
-        }
-
-        // Otherwise, the response was already sent by the proxy service
-        return
+        // The service either returns a ServiceResponse for Adonis to serialise,
+        // or writes the upstream response itself (including non-JSON bodies)
+        // and returns undefined.
+        return this.proxyService.forward(ctx)
     }
 
     /**
