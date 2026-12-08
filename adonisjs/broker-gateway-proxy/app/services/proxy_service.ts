@@ -1,5 +1,6 @@
 import proxyConfig from '#config/proxy'
 import type { HttpContext } from '@adonisjs/core/http'
+import type { IncomingMessage } from 'node:http'
 
 /**
  * ServiceResponse type matching the Spring broker-gateway response format
@@ -14,6 +15,46 @@ export interface ServiceResponse<T = unknown> {
     service?: string
     operation?: string
     encrypt: boolean
+}
+
+/**
+ * Headers that describe a single connection rather than the message, plus the
+ * length of a request body that is recomputed from the bytes actually sent.
+ * Forwarding them describes the wrong hop, so they are dropped in both
+ * directions.
+ */
+const HOP_BY_HOP_HEADERS = [
+    'connection',
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+]
+
+/**
+ * Request-side drops: hop-by-hop headers plus `content-length`, which fetch
+ * derives from the body buffer we hand it.
+ */
+const STRIPPED_REQUEST_HEADERS = new Set([...HOP_BY_HOP_HEADERS, 'content-length'])
+
+/**
+ * Response-side drops: hop-by-hop headers, `content-length` (the body is
+ * re-encoded here) and `content-encoding` — `fetch` has already decompressed
+ * the body, so repeating the upstream encoding would make clients decompress
+ * plain bytes.
+ */
+const STRIPPED_RESPONSE_HEADERS = new Set([
+    ...HOP_BY_HOP_HEADERS,
+    'content-length',
+    'content-encoding',
+])
+
+function isStripped(name: string, stripped: Set<string>) {
+    const lowerName = name.toLowerCase()
+    return stripped.has(lowerName) || lowerName.startsWith('proxy-')
 }
 
 /**
@@ -41,7 +82,7 @@ export default class ProxyService {
         const headers = new Headers()
         for (const [key, value] of Object.entries(request.headers())) {
             const lowerKey = key.toLowerCase()
-            if (!proxyConfig.stripRequestHeaders.includes(lowerKey) && value) {
+            if (!proxyConfig.stripRequestHeaders.includes(lowerKey) && value && !isStripped(key, STRIPPED_REQUEST_HEADERS)) {
                 headers.set(key, Array.isArray(value) ? value.join(', ') : value)
             }
         }
@@ -64,30 +105,25 @@ export default class ProxyService {
                 signal: AbortSignal.timeout(this.timeout),
             }
 
-            // Add body for non-GET/HEAD requests
+            // Forward the request body as the exact bytes the client sent. The
+            // body parser is disabled for this app, so nothing has decoded or
+            // consumed the stream; reading it as text would replace every byte
+            // >= 0x80 and break binary and multipart uploads.
             if (!['GET', 'HEAD'].includes(method)) {
-                const contentType = request.header('content-type') || ''
-
-                if (contentType.includes('application/json')) {
-                    fetchOptions.body = JSON.stringify(request.body())
-                } else if (contentType.includes('application/x-www-form-urlencoded')) {
-                    fetchOptions.body = new URLSearchParams(request.body() as Record<string, string>)
-                } else {
-                    // Raw body for other content types
-                    fetchOptions.body = request.raw() as string
+                const body = await this.readBody(request.request)
+                if (body.length > 0) {
+                    fetchOptions.body = body
                 }
             }
 
             // Make the request to broker-gateway
             const upstreamResponse = await fetch(targetUrl, fetchOptions)
 
-            // Copy response headers. `transfer-encoding` is hop-by-hop, and
-            // `content-length` is recomputed from the body actually written:
-            // JSON is re-serialised and non-JSON bodies are re-encoded, so the
-            // upstream length is not guaranteed to be the length sent.
+            // Copy end-to-end response headers. Hop-by-hop headers and anything
+            // describing the upstream body's length/encoding are dropped: the
+            // body written below is ours, not the upstream's bytes on the wire.
             for (const [key, value] of upstreamResponse.headers.entries()) {
-                const lowerKey = key.toLowerCase()
-                if (lowerKey !== 'transfer-encoding' && lowerKey !== 'content-length') {
+                if (!isStripped(key, STRIPPED_RESPONSE_HEADERS)) {
                     response.header(key, value)
                 }
             }
@@ -119,6 +155,17 @@ export default class ProxyService {
             response.status(error instanceof Error && error.name === 'TimeoutError' ? 504 : 502)
             return errorResponse
         }
+    }
+
+    /**
+     * Collect the client's request body as raw bytes.
+     */
+    private async readBody(request: IncomingMessage): Promise<Buffer> {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        }
+        return Buffer.concat(chunks)
     }
 
     /**

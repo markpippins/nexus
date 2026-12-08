@@ -6,8 +6,9 @@
 # functional specs added with this workflow pin the surface the service
 # actually offers: GET /health (the registry's healthCheck target) and the
 # catch-all forwarding path (path/query/headers/body pass-through, JSON and
-# non-JSON — text, error bodies and raw bytes — plus the 502/504 mapping when
-# the upstream is unreachable or times out).
+# non-JSON — text, error bodies and raw bytes — byte-exact uploads in both
+# directions, the hop-by-hop/encoding header set, plus the 502/504 mapping
+# when the upstream is unreachable or times out).
 #
 # ─── Why there is no `env:` block ──────────────────────────────────────────
 #
@@ -46,7 +47,7 @@ permissions:
 
 jobs:
   test:
-    name: broker-gateway-proxy suite (health + proxy forwarding, JSON and non-JSON)
+    name: broker-gateway-proxy suite (health, forwarding, byte fidelity)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
