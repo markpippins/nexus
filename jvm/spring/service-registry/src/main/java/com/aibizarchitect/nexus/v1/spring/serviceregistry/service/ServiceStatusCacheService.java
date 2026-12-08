@@ -174,8 +174,13 @@ public class ServiceStatusCacheService {
                 }
                 updateServiceStatus(status);
             } else {
-                // Create initial status
+                // Create initial status. A heartbeat is proof of life, so the
+                // entry is HEALTHY from the first one: createInitial's UNKNOWN
+                // placeholder published a live service as unknown until its
+                // next heartbeat (the existing-status branch below already
+                // treats a heartbeat as HEALTHY).
                 ServiceStatus newStatus = ServiceStatus.createInitial(serviceId, serviceName, null);
+                newStatus.setHealthState(HealthState.HEALTHY);
                 if (metrics != null) {
                     newStatus.setMetrics(metrics);
                 }
