@@ -79,6 +79,16 @@ public class ExternalServiceRegistrationService {
                 registration.getVersion(), registration.getEndpoint(), registration.getPort(),
                 registration.getHealthCheck());
 
+        // A service that restarts, or a second replica of it, registers the same
+        // name at nearly the same moment. The find-then-insert below is a
+        // check-then-act pair: two first registrations of a new name both read
+        // nothing, both insert, and the loser fails UNIQUE(name) with a 500.
+        // Serialize same-name registrations on the database before the read; a
+        // concurrent caller waits here, then updates the row this transaction
+        // commits. The lock is scoped to this transaction, so it needs no
+        // cleanup and no schema change.
+        serviceRepository.lockRegistrationName(registration.getServiceName());
+
         com.aibizarchitect.nexus.v1.spring.serviceregistry.entity.Service service = serviceRepository
                 .findByName(registration.getServiceName())
                 .orElse(new com.aibizarchitect.nexus.v1.spring.serviceregistry.entity.Service());
