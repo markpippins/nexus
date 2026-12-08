@@ -16,12 +16,12 @@ const serviceRegistryClient = new ServiceRegistryClient()
 
 // Start registration and heartbeat when the app is ready
 app.ready(async () => {
-    logger.info('Starting service-registry registration...')
-    serviceRegistryClient.startHeartbeat()
+  logger.info('Starting service-registry registration...')
+  serviceRegistryClient.startHeartbeat()
 })
 
 // Graceful shutdown - deregister from service-registry
 app.terminating(async () => {
-    logger.info('Application shutting down, deregistering from service-registry...')
-    await serviceRegistryClient.deregister()
+  logger.info('Application shutting down, deregistering from service-registry...')
+  await serviceRegistryClient.deregister()
 })
