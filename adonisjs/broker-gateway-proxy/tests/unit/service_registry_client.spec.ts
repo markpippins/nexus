@@ -26,7 +26,8 @@ const servicePort = env.get('SERVICE_PORT')
 
 const registerUrl = `${registryUrl}/api/v1/registry/register`
 const heartbeatUrl = `${registryUrl}/api/v1/registry/heartbeat/${serviceName}`
-const deregisterUrl = `${registryUrl}/api/v1/registry/deregister/${serviceName}`
+const deregisterUrl = `${registryUrl}/api/v1/registry/deregister/${serviceName}/graceful`
+const plainDeregisterUrl = `${registryUrl}/api/v1/registry/deregister/${serviceName}`
 
 /** Exactly what the registry needs to route to this proxy. */
 const expectedRegistration = {
@@ -35,7 +36,7 @@ const expectedRegistration = {
   port: servicePort,
   framework: 'AdonisJS',
   version: '1.0.0',
-  operations: ['proxy', 'rate-limit'],
+  operations: ['proxy'],
   healthCheck: `http://${serviceHost}:${servicePort}/health`,
 }
 
@@ -269,6 +270,20 @@ test.group('ServiceRegistryClient: heartbeat interval and shutdown', (group) => 
     const seen = calls.length
     await wait(70)
     assert.equal(calls.length, seen)
+  })
+
+  test('deregisters through the graceful path, not the plain one', async ({ assert }) => {
+    await client.register()
+    calls = []
+
+    await client.deregister()
+
+    // Same endpoint and method, one segment more: the plain path leaves the
+    // cached entry UP for the stale timeout, so a shutdown would keep
+    // attracting requests.
+    assert.equal(calls[0].url, deregisterUrl)
+    assert.notEqual(calls[0].url, plainDeregisterUrl)
+    assert.isTrue(calls[0].url.endsWith(`/deregister/${serviceName}/graceful`))
   })
 
   test('deregister is a no-op when it never registered', async ({ assert }) => {
