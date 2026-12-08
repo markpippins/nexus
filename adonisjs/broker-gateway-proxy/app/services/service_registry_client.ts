@@ -33,7 +33,10 @@ export default class ServiceRegistryClient {
       port: this.servicePort,
       framework: 'AdonisJS',
       version: '1.0.0',
-      operations: ['proxy', 'rate-limit'],
+      // Only what this service actually does. The registry routes on these
+      // claims, so advertising an operation with no implementation in this
+      // package would send traffic here for something it cannot serve.
+      operations: ['proxy'],
       healthCheck: `http://${this.serviceHost}:${this.servicePort}/health`,
     }
 
@@ -132,6 +135,11 @@ export default class ServiceRegistryClient {
 
   /**
    * Deregister from service-registry (call on shutdown)
+   *
+   * Uses the graceful path: the plain one only deletes the registration row,
+   * so the cached entry stays UP for the stale timeout (90s) and requests keep
+   * arriving at a proxy that is shutting down. The graceful path also marks the
+   * service OFFLINE in the cache and publishes the goodbye event.
    */
   async deregister(): Promise<void> {
     this.stopHeartbeat()
@@ -140,7 +148,7 @@ export default class ServiceRegistryClient {
       return
     }
 
-    const deregisterUrl = `${this.serviceRegistryUrl}/api/v1/registry/deregister/${this.serviceName}`
+    const deregisterUrl = `${this.serviceRegistryUrl}/api/v1/registry/deregister/${this.serviceName}/graceful`
 
     try {
       await fetch(deregisterUrl, {
