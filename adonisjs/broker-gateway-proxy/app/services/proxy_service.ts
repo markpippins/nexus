@@ -31,7 +31,7 @@ export default class ProxyService {
     /**
      * Forward an HTTP request to the broker-gateway and return the response
      */
-    async forward(ctx: HttpContext): Promise<Response | ServiceResponse> {
+    async forward(ctx: HttpContext): Promise<ServiceResponse | undefined> {
         const { request, response } = ctx
         const method = request.method()
         const path = request.url(true) // Include query string
@@ -81,9 +81,13 @@ export default class ProxyService {
             // Make the request to broker-gateway
             const upstreamResponse = await fetch(targetUrl, fetchOptions)
 
-            // Copy response headers
+            // Copy response headers. `transfer-encoding` is hop-by-hop, and
+            // `content-length` is recomputed from the body actually written:
+            // JSON is re-serialised and non-JSON bodies are re-encoded, so the
+            // upstream length is not guaranteed to be the length sent.
             for (const [key, value] of upstreamResponse.headers.entries()) {
-                if (key.toLowerCase() !== 'transfer-encoding') {
+                const lowerKey = key.toLowerCase()
+                if (lowerKey !== 'transfer-encoding' && lowerKey !== 'content-length') {
                     response.header(key, value)
                 }
             }
@@ -97,10 +101,12 @@ export default class ProxyService {
                 return (await upstreamResponse.json()) as ServiceResponse
             }
 
-            // For non-JSON responses, stream the body
-            const body = await upstreamResponse.text()
+            // For non-JSON responses, pass the bytes through untouched:
+            // `text()` would decode as UTF-8 and turn every non-UTF-8 byte
+            // into U+FFFD, corrupting images and other binary downloads.
+            const body = Buffer.from(await upstreamResponse.arrayBuffer())
             response.send(body)
-            return upstreamResponse
+            return
 
         } catch (error) {
             // Return error in ServiceResponse format (matching broker-gateway)

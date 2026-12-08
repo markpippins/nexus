@@ -1,0 +1,79 @@
+# Broker gateway proxy — the only job that runs its Japa suite.
+#
+# adonisjs/broker-gateway-proxy had no test files until the Adonis 7 / auth 10 /
+# lucid 22 bump landed (PR #1164): `node ace test` booted and ran zero specs,
+# so the stack could regress without a single assertion noticing. The two
+# functional specs added with this workflow pin the surface the service
+# actually offers: GET /health (the registry's healthCheck target) and the
+# catch-all forwarding path (path/query/headers/body pass-through, JSON and
+# non-JSON — text, error bodies and raw bytes — plus the 502/504 mapping when
+# the upstream is unreachable or times out).
+#
+# ─── Why there is no `env:` block ──────────────────────────────────────────
+#
+# The identical job in adonis-control-edge.yml supplies env vars from the
+# workflow because that app has no `.env.test` and is gitignored-only. This
+# package commits `.env.test` (test-only values, no secrets): AdonisJS loads
+# `.env.test` before `.env` when NODE_ENV=test, so `npm test` boots in a fresh
+# clone with nothing else present. Keeping the values in the repo means a
+# reviewer running the exact same commands locally and this job cannot drift.
+#
+# ─── Commands ──────────────────────────────────────────────────────────────
+#
+# `npm ci`, `npm test` and `npm run typecheck` are the package's own scripts —
+# no bespoke test invocation, so the workflow tracks package.json rather than
+# re-encoding how to run the suite.
+#
+# `pull_request` carries NO `branches:` filter on purpose (same ruling as
+# adonis-control-edge.yml and the other PR workflows): a PR based on another
+# PR's branch must still run its own checks.
+name: Broker gateway proxy
+
+on:
+  push:
+    branches: [main, master, feature/*, dev]
+    paths:
+      - 'adonisjs/broker-gateway-proxy/**'
+      - '.github/workflows/broker-gateway-proxy.yml'
+  pull_request:
+    paths:
+      - 'adonisjs/broker-gateway-proxy/**'
+      - '.github/workflows/broker-gateway-proxy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: broker-gateway-proxy suite (health + proxy forwarding, JSON and non-JSON)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # @adonisjs/core 7.x, @adonisjs/assembler 8.x and @poppinss/ts-exec
+          # all declare engines.node >=24.0.0, so the suite cannot boot on 22.
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: adonisjs/broker-gateway-proxy/package-lock.json
+
+      - name: Install dependencies
+        working-directory: adonisjs/broker-gateway-proxy
+        # ci, not install: the committed lockfile is the artifact under test.
+        run: npm ci
+
+      - name: Functional suite
+        working-directory: adonisjs/broker-gateway-proxy
+        # THE ASSERTION. bin/test.ts sets NODE_ENV=test, so the committed
+        # .env.test supplies every variable start/env.ts requires.
+        run: npm test
+
+      - name: Typecheck
+        working-directory: adonisjs/broker-gateway-proxy
+        # Separate from the suite: the suite transpiles via ts-exec and would
+        # not fail on a type error, so `tsc --noEmit` is its own gate.
+        run: npm run typecheck
