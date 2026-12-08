@@ -12,16 +12,45 @@ import ServiceRegistryClient from '#services/service_registry_client'
 import app from '@adonisjs/core/services/app'
 import logger from '@adonisjs/core/services/logger'
 
-const serviceRegistryClient = new ServiceRegistryClient()
+/**
+ * The part of the client this preload drives. Narrower than the class so the
+ * wiring can be exercised without a live registry (see the unit spec).
+ */
+type RegistryLifecycleClient = Pick<ServiceRegistryClient, 'startHeartbeat' | 'deregister'>
 
-// Start registration and heartbeat when the app is ready
-app.ready(async () => {
-  logger.info('Starting service-registry registration...')
-  serviceRegistryClient.startHeartbeat()
-})
+/**
+ * Handler shape shared by the two lifecycle hooks. Structural on purpose: the
+ * preload only needs "register a callback", which keeps the wiring testable.
+ */
+export type LifecycleHandler = (application: unknown) => unknown
 
-// Graceful shutdown - deregister from service-registry
-app.terminating(async () => {
-  logger.info('Application shutting down, deregistering from service-registry...')
-  await serviceRegistryClient.deregister()
-})
+/**
+ * Register the client with the application lifecycle:
+ *
+ *  - app ready     -> start heartbeating (which registers immediately)
+ *  - app terminating -> deregister and stop the heartbeat
+ *
+ * Exported so the specs can drive both hooks with a fake application and a
+ * fake client. Production wiring is the two calls at the bottom of this file.
+ */
+export function bindServiceRegistryLifecycle(
+  application: {
+    ready(handler: LifecycleHandler): unknown
+    terminating(handler: LifecycleHandler): unknown
+  },
+  client: RegistryLifecycleClient
+): void {
+  application.ready(() => {
+    logger.info('Starting service-registry registration...')
+    client.startHeartbeat()
+  })
+
+  application.terminating(async () => {
+    logger.info('Application shutting down, deregistering from service-registry...')
+    await client.deregister()
+  })
+}
+
+export const serviceRegistryClient = new ServiceRegistryClient()
+
+bindServiceRegistryLifecycle(app, serviceRegistryClient)
