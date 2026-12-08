@@ -73,7 +73,9 @@ jobs:
         working-directory: adonisjs/broker-gateway-proxy
         # `eslint .` — the package's own config, prettier/prettier included,
         # over every source file it owns. Fails on any new finding; there is no
-        # baseline, suppression list or ignore entry for production code.
+        # baseline, suppression list or ignore entry for production code. The
+        # one ignore entry is the framework's generated `.adonisjs` dev cache,
+        # which `ace serve` writes and nobody edits.
         run: npm run lint
 
       - name: Functional suite

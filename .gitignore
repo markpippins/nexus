@@ -16,6 +16,8 @@ build/
 target/
 *.pyc
 __pycache__/
+# AdonisJS dev-time cache (ace serve emits route types here)
+.adonisjs/
 
 # IDE / editor
 .vscode/
