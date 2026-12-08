@@ -21,9 +21,11 @@
 #
 # ─── Commands ──────────────────────────────────────────────────────────────
 #
-# `npm ci`, `npm test` and `npm run typecheck` are the package's own scripts —
-# no bespoke test invocation, so the workflow tracks package.json rather than
-# re-encoding how to run the suite.
+# `npm ci`, `npm run lint`, `npm test` and `npm run typecheck` are the
+# package's own scripts — no bespoke invocation, so the workflow tracks
+# package.json rather than re-encoding how to run the suite. Lint runs over the
+# whole package for the same reason the repo's wf-lint runs over the whole
+# repo: a baseline nobody gates can only grow.
 #
 # `pull_request` carries NO `branches:` filter on purpose (same ruling as
 # adonis-control-edge.yml and the other PR workflows): a PR based on another
@@ -47,7 +49,7 @@ permissions:
 
 jobs:
   test:
-    name: broker-gateway-proxy suite (health, forwarding, byte fidelity)
+    name: broker-gateway-proxy suite (lint, health, forwarding, byte fidelity)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -66,6 +68,13 @@ jobs:
         working-directory: adonisjs/broker-gateway-proxy
         # ci, not install: the committed lockfile is the artifact under test.
         run: npm ci
+
+      - name: Lint
+        working-directory: adonisjs/broker-gateway-proxy
+        # `eslint .` — the package's own config, prettier/prettier included,
+        # over every source file it owns. Fails on any new finding; there is no
+        # baseline, suppression list or ignore entry for production code.
+        run: npm run lint
 
       - name: Functional suite
         working-directory: adonisjs/broker-gateway-proxy
