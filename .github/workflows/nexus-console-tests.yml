@@ -1,0 +1,51 @@
+# nexus-console browser tests
+#
+# The in-browser shell runs just-bash against a `node:zlib` shim. A shim that
+# is byte-identical to Node can still be absent from the browser bundle, and
+# just-bash itself needs a `Buffer` global for its gzip output path — neither
+# failure shows up in a type check or the production build. This job runs the
+# specs in real Chrome, through the package.json `browser` map the app uses.
+#
+# Karma cannot run these: Karma 6 reads `new Glob(...).found`, removed in glob
+# 9, and the UI pins glob 14 through package.json `overrides`. The test script
+# bundles with esbuild and drives the Chrome on the runner instead.
+name: nexus-console browser tests
+
+on:
+  push:
+    branches: [main, master, feature/*, dev]
+    paths:
+      - 'angular/nexus-console/**'
+      - '.github/workflows/nexus-console-tests.yml'
+  pull_request:
+    branches: ['**']
+    paths:
+      - 'angular/nexus-console/**'
+      - '.github/workflows/nexus-console-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-tests:
+    name: node:zlib shim in Chrome
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: angular/nexus-console
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # Angular 20 accepts Node >= 22.12; 24 is the current LTS and the
+          # runtime the build and test were verified on.
+          node-version: '24'
+      - name: Install dependencies
+        # No lockfile is committed for the Angular UIs, so `npm ci` cannot run.
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Browser tests
+        # CHROME_BIN is optional: the runner finds the runner image's Chrome.
+        run: npm test

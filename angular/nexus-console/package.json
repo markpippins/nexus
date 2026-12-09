@@ -6,7 +6,7 @@
     "start": "./node_modules/@angular/cli/bin/ng.js serve",
     "build": "./node_modules/@angular/cli/bin/ng.js build && node ../tools/check-fetched-assets.mjs && node ../tools/check-local-script-refs.mjs",
     "watch": "./node_modules/@angular/cli/bin/ng.js build --watch --configuration development",
-    "test": "./node_modules/@angular/cli/bin/ng.js test"
+    "test": "node scripts/browser-tests.mjs"
   },
   "prettier": {
     "printWidth": 100,
@@ -51,6 +51,7 @@
     "@types/bun": "latest",
     "@types/jasmine": "~5.1.0",
     "concurrently": "^9.1.0",
+    "esbuild": "^0.28.1",
     "jasmine-core": "~5.9.0",
     "karma": "~6.4.0",
     "karma-chrome-launcher": "~3.2.0",
