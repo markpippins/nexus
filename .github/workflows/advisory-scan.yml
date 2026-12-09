@@ -13,16 +13,26 @@
 # allowlist stops being re-checked on its review dates, so a closure that was
 # true in December keeps being cited as if it still were.
 #
-# Coverage is declared, not implied: `bin/check_advisories.py` scans every
-# Maven `<dependency>` in `jvm/**/pom.xml` that carries a literal version, and
-# reports how many versions it could not resolve. Direct npm dependencies are
-# behind `--npm` and are NOT enabled here: a 2026-12 probe of the locked tree
-# found 133 advisories, which is a fleet upgrade programme, not a nightly gate.
-# Turning it on is a follow-up with its own triage, not a flag flip in this
-# file — do not flip it to make the job "cover more".
+# Coverage is declared, not implied. `bin/check_advisories.py` scans two sets:
 #
-# Read-only: it fetches public advisory data and reads manifests. No merge, no
-# deploy, no write. Network access is to `api.osv.dev` only, unauthenticated.
+#   * Maven — every `<dependency>` in `jvm/**/pom.xml` with a literal version
+#     (53 today). Versions inherited from a BOM cannot be resolved without a
+#     build and are reported as unscanned, not dropped.
+#   * npm — every package pinned by a *tracked* `package-lock.json` (38 files,
+#     1520 name@version pairs today), dev included. Tracked, not globbed: the
+#     Angular UIs have no committed lock (the gitignore opt-in list decides),
+#     so a glob would scan a developer's install and CI would scan nothing.
+#     The run prints how many `package.json` files have no committed lock.
+#
+# Two waiver files, on purpose. `docs/security/advisory-allowlist.json` holds
+# decisions (the jasypt closure lives there). `docs/security/advisory-baseline-npm.json`
+# holds the npm tree as it stood when coverage was switched on: version-exact
+# pairs, a reason that says why the fix is deferred, and a re-review date. A new
+# package or version picking up an old advisory is NOT covered by the baseline.
+#
+# Read-only: it fetches public advisory data and reads manifests and lockfiles.
+# No merge, no deploy, no write. Network access is to `api.osv.dev` only,
+# unauthenticated. No model calls — the verdict is an exit code.
 name: Advisory Scan (OSV)
 
 on:
@@ -46,8 +56,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      # No flags: npm coverage is on by default, so this is the full scan.
       # Exit 1 = a new advisory, an expired waiver, or a stale waiver. Exit 2 =
-      # the scan did not happen (no components, a short OSV answer, a broken
-      # allowlist, an unreachable API) and must never read as "clean".
-      - name: Scan dependencies and apply the allowlist
+      # the scan did not happen (no components, a short OSV answer, an empty or
+      # unreadable lockfile, a broken waiver file, an unreachable API) and must
+      # never read as "clean".
+      - name: Scan Maven and npm dependencies, apply the waivers
         run: python3 bin/check_advisories.py
