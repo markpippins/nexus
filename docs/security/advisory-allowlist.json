@@ -1,0 +1,24 @@
+{
+  "why": "Dependency advisories this repository has looked at and judged. This file is the triage that used to happen by hand in a campaign session: each entry is a decision, not a silence, and it carries an owner and a date by which the decision must be looked at again. bin/check_advisories.py turns any advisory that is NOT matched here into a failure of the nightly scan, so a new advisory cannot sit unseen and an old judgment cannot quietly outlive its reason.",
+  "rules": [
+    "A closure that follows from reachability is written in `reason` with the evidence, and cites the agent record that holds the full argument.",
+    "A closure that is a risk acceptance says so in `reason` and still cites a record; do not describe an acceptance as 'not applicable'.",
+    "`review_by` is the date the reason stops being trustworthy on its own: an upgrade of the package, a change to the deployment, or a fixed release. The scan fails on that date, on purpose.",
+    "A waiver whose advisory no longer appears in the scan fails as STALE. Delete it in the PR that removes the dependency or lands the fix."
+  ],
+  "entries": [
+    {
+      "id": "GHSA-jgj7-c8vj-w563",
+      "ecosystem": "Maven",
+      "package": "com.github.ulisesbocchio:jasypt-spring-boot-starter",
+      "aliases": [
+        "CVE-2026-9370"
+      ],
+      "reason": "Closed as not applicable, not as accepted risk. The advisory is the predictable salt returned by getSecretKeySaltGenerator in jasypt-spring-boot's SimpleGCMConfig (a GCM sample configuration); severity low, affected >=3.0.0 <=4.0.4, no fixed release. That path is not reachable here: SimpleGCMConfig and getSecretKeySaltGenerator are referenced nowhere in the tree, no Java file under jvm/ configures a salt generator (so the default RandomSaltGenerator is in force), the one JasyptConfig uses PooledPBEStringEncryptor with PBEWithHmacSHA256AndAES_256, and no ENC(...) value exists in any properties/yml/xml under jvm/. Re-check when either starter is upgraded or the encryptor configuration changes.",
+      "owner": "engineer",
+      "review_by": "2027-03-31",
+      "record": "9720e9bb",
+      "census": "f74d5903-43e1-4093-b44b-07dfcd14f686"
+    }
+  ]
+}

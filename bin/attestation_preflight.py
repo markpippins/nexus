@@ -24,11 +24,23 @@ Usage:
     python3 bin/attestation_preflight.py --draft draft.json --pr 873 --head 8b6fc65 [--checks 76]
     python3 bin/attestation_preflight.py --body body.md --title "..." --tags a,b,c --pr 873
     python3 bin/attestation_preflight.py --draft draft.json --json
+    python3 bin/attestation_preflight.py --selftest
+
+`--selftest` runs the fixture matrix in bin/fixtures/attestation-preflight/:
+each fixture is a draft plus the result this tool is expected to reach (PASS,
+WARN or FAIL). It exists because the pairing with gate 3 is an import, not a
+promise — a gate-side vocabulary change can make this tool pass a row the gate
+then refuses, or (worse) agree with a gate that has become permissive. A daily
+systemd timer runs it (bin/attestation-preflight.timer), so that drift is found
+on the next morning rather than during the next attestation cycle, when the row
+cannot be edited after posting (Decision 24).
 
 Exit codes:
-    0  PASS or PASS-with-warnings (nothing the gate would refuse offline)
-    1  FAIL — the gate would refuse this row on the evidence checked here
-    2  usage / unreadable input
+    0  PASS or PASS-with-warnings (nothing the gate would refuse offline);
+       or every --selftest fixture reached its expected result
+    1  FAIL — the gate would refuse this row on the evidence checked here;
+       or a --selftest fixture reached a different result
+    2  usage / unreadable input / missing or unreadable fixtures
 """
 
 from __future__ import annotations
@@ -42,6 +54,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 BIN = Path(__file__).resolve().parent
+FIXTURES = BIN / "fixtures" / "attestation-preflight"
 
 # The gate's verdict vocabulary, imported from the gate itself. If the gate adds
 # a token, the preflight inherits it instead of silently disagreeing.
@@ -289,6 +302,53 @@ def render(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def selftest(fixture_dir: Optional[Path] = None) -> Tuple[int, List[str]]:
+    """Run every fixture draft and compare the result with `expect`.
+
+    Returns (exit code, lines). 0 only when every fixture matched; 2 when the
+    matrix cannot be read at all (an empty matrix is not a pass — the same
+    vacuous-pass direction as bin/check_advisories.py).
+    """
+    where = Path(fixture_dir) if fixture_dir else FIXTURES
+    if not where.is_dir():
+        return 2, [f"no fixture directory at {where}"]
+    files = sorted(where.glob("*.json"))
+    if not files:
+        return 2, [f"no fixtures in {where} — an empty matrix is not a pass"]
+
+    lines: List[str] = []
+    bad = 0
+    for path in files:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            bad += 1
+            lines.append(f"UNREADABLE {path.name}: {exc}")
+            continue
+        expect = doc.get("expect")
+        if expect not in (PASS, WARN, FAIL):
+            bad += 1
+            lines.append(f"BAD-FIXTURE {path.name}: `expect` must be PASS, WARN or FAIL")
+            continue
+        spec = doc.get("args") or {}
+        report = build_report(
+            doc.get("draft") or {},
+            pr_number=spec.get("pr"),
+            head=spec.get("head"),
+            checks=spec.get("checks"),
+        )
+        got = report["result"]
+        if got == expect:
+            lines.append(f"ok   {path.name}: {got}")
+            continue
+        bad += 1
+        lines.append(f"FAIL {path.name}: expected {expect}, tool reached {got}")
+        for finding in report["findings"]:
+            if finding["level"] != PASS:
+                lines.append(f"       [{finding['level']}] {finding['check']}: {finding['message']}")
+    return (0 if bad == 0 else 1), lines
+
+
 def _load_row(args: argparse.Namespace) -> Dict[str, Any]:
     if args.draft:
         return json.loads(Path(args.draft).read_text(encoding="utf-8"))
@@ -313,7 +373,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--head", help="PR head sha (enables the head-binding check)")
     ap.add_argument("--checks", type=int, help="real check-run count at the head")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--selftest", action="store_true",
+                    help="run the fixture matrix and compare each result with its `expect`")
     args = ap.parse_args(argv)
+
+    if args.selftest:
+        code, lines = selftest()
+        print("attestation preflight self-check: " + (PASS if code == 0 else "FAIL"))
+        for line in lines:
+            print("  " + line)
+        return code
 
     try:
         row = _load_row(args)

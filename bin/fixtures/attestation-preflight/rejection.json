@@ -1,0 +1,22 @@
+{
+  "why": "A rejection must never be read as mergeable. This fixture pins the direction that matters most: if a gate-side change ever let `rejected` through as an approval, the self-check goes red instead of the merge gate going permissive.",
+  "expect": "FAIL",
+  "args": {
+    "pr": 1181,
+    "head": "8b6fc6566be5f24c0b916c85de6031cf52930dbf",
+    "checks": 76
+  },
+  "draft": {
+    "recordType": "engineering_log",
+    "title": "REJECTED: #1181 failing assertion hides a real regression",
+    "content": "Verdict: rejected.\n\n`bin/tests/test_x.py` fails at the head; do not merge.\n\n- `CI run 42023046321`\n- `Rollup at 8b6fc6566: 76 checks, 1 failure`\n",
+    "tags": [
+      "type:attestation",
+      "pr:1181",
+      "policy:attestation/v2",
+      "verdict:rejected",
+      "status:done",
+      "head:8b6fc6566"
+    ]
+  }
+}

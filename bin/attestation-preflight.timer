@@ -1,0 +1,32 @@
+# Source of truth for ~/.config/systemd/user/attestation-preflight.timer
+#
+# Daily at 07:05 UTC. The morning drift cluster already runs 06:10–06:50
+# (sdk-drift-stamp 06:10, users-bcrypt-drift 06:20, record-durability 06:30,
+# role-surface-verify 06:40, transition-attestation 06:50); this check reads
+# files and imports a module, so it needs no distance from them for its own
+# sake — it is placed after them so the first attestation of the day sees every
+# drift result together, and before nexus-todo-lifecycle at 07:15 so it does not
+# overlap the day's first DB sweep.
+#
+# Persistent=true catches up if the machine was off at the slot. A missed tick
+# matters here: the check protects every attestation written that day, so a
+# skipped morning should not mean a skipped day. RandomizedDelaySec keeps it off
+# the :00/:05 boundary the other timers share.
+#
+# What goes unseen if this timer dies (or is never installed): the service
+# beside it never runs, so nothing re-proves that the preflight still reads
+# drafts the way gate 3 does. The failure model is written out in full at the top
+# of bin/attestation-preflight.service — the short version is that a posted
+# attestation row cannot be edited afterwards (Decision 24).
+
+[Unit]
+Description=Run the attestation preflight self-check daily at 07:05 UTC
+
+[Timer]
+OnCalendar=*-*-* 07:05:00 UTC
+Persistent=true
+RandomizedDelaySec=90
+Unit=attestation-preflight.service
+
+[Install]
+WantedBy=timers.target
