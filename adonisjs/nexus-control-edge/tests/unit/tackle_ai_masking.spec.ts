@@ -27,8 +27,8 @@ test.group('tackle ai provider masking — control edge', () => {
   })
 
   test('maskProvider leaves a provider with no key alone', ({ assert }) => {
-    for (const api_key of [null, '', undefined]) {
-      const row = { id: 'ollama', api_key }
+    for (const apiKey of [null, '', undefined]) {
+      const row = { id: 'ollama', api_key: apiKey }
       assert.deepEqual(maskProvider(row), row)
     }
   })

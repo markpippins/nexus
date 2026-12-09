@@ -69,9 +69,9 @@ function renderFilename(role: string): string {
   const mapping: Record<string, string> = {
     'big-pickle': 'BP',
     'Big Pickle': 'BP',
-    big_pickle: 'BP',
-    dba: 'dba',
-    DBA: 'dba',
+    'big_pickle': 'BP',
+    'dba': 'dba',
+    'DBA': 'dba',
   }
   return mapping[role] || mapping[role.toLowerCase()] || role.toLowerCase().replace(/\s+/g, '-')
 }
@@ -132,12 +132,22 @@ export default class TackleProjectionController {
 
   // POST /projections — create new projection config
   async createProjection({ request, response }: HttpContext) {
-    const { name, description, type, source_query, template, parameter_schema, target_path, schedule, enabled } = request.all()
-    if (!name || !template || !target_path) {
+    const {
+      name,
+      description,
+      type,
+      source_query: sourceQuery,
+      template,
+      parameter_schema: parameterSchema,
+      target_path: targetPath,
+      schedule,
+      enabled,
+    } = request.all()
+    if (!name || !template || !targetPath) {
       return response.status(400).json({ error: 'name, template, and target_path are required' })
     }
     const placeholders = (template.match(/\{\{(\w+)\}\}/g) || []).map((m: string) => m.slice(2, -2))
-    const schema = parameter_schema || {}
+    const schema = parameterSchema || {}
     const builtins = ['role', 'role_description', 'persona_body', 'procedures_list', 'name']
     const unknown = placeholders.filter((ph: string) => !builtins.includes(ph) && !(ph in schema))
     if (unknown.length > 0) {
@@ -152,8 +162,17 @@ export default class TackleProjectionController {
          (name, description, type, source_query, template, parameter_schema, target_path, schedule, enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING *`,
-        [name, description || '', type || 'deterministic', source_query || '', template,
-         JSON.stringify(schema), target_path, schedule || '', enabled !== undefined ? enabled : 1],
+        [
+          name,
+          description || '',
+          type || 'deterministic',
+          sourceQuery || '',
+          template,
+          JSON.stringify(schema),
+          targetPath,
+          schedule || '',
+          enabled !== undefined ? enabled : 1,
+        ],
         CONN
       )
       return response.status(201).json({ created: true, ...r.rows[0] })
@@ -167,12 +186,27 @@ export default class TackleProjectionController {
 
   // PUT /projections/:id — update projection config
   async updateProjection({ params, request, response }: HttpContext) {
-    const existing = await q('SELECT * FROM tackle.projection_configs WHERE id = $1', [params.id], CONN)
-    if (existing.rows.length === 0) return response.status(404).json({ error: 'Projection not found' })
+    const existing = await q(
+      'SELECT * FROM tackle.projection_configs WHERE id = $1',
+      [params.id],
+      CONN
+    )
+    if (existing.rows.length === 0)
+      return response.status(404).json({ error: 'Projection not found' })
 
     const body = request.all()
     const updates: Record<string, any> = {}
-    for (const field of ['name', 'description', 'type', 'source_query', 'template', 'parameter_schema', 'target_path', 'schedule', 'enabled']) {
+    for (const field of [
+      'name',
+      'description',
+      'type',
+      'source_query',
+      'template',
+      'parameter_schema',
+      'target_path',
+      'schedule',
+      'enabled',
+    ]) {
       if (body[field] !== undefined) updates[field] = body[field]
     }
     if (Object.keys(updates).length === 0) {
@@ -253,13 +287,19 @@ export default class TackleProjectionController {
     let targetPath = projection.target_path
     for (const [k, v] of Object.entries(row)) {
       if (v !== null && v !== undefined) {
-        targetPath = targetPath.replace(new RegExp(`\\{\\{${k}\\}\\}`, 'g'), renderFilename(String(v)))
+        targetPath = targetPath.replace(
+          new RegExp(`\\{\\{${k}\\}\\}`, 'g'),
+          renderFilename(String(v))
+        )
       }
     }
     return targetPath
   }
 
-  private async buildContext(projection: any, queryRow: Record<string, any>): Promise<Record<string, string>> {
+  private async buildContext(
+    projection: any,
+    queryRow: Record<string, any>
+  ): Promise<Record<string, string>> {
     const ctx: Record<string, string> = {}
     for (const [k, v] of Object.entries(queryRow)) {
       if (v !== null && v !== undefined) ctx[k] = String(v)
@@ -271,7 +311,9 @@ export default class TackleProjectionController {
         [role],
         CONN
       )
-      ctx.persona_body = r.rows[0]?.body_md || `Activate as: ${role}.\n\nYou are the ${role}. Respond to user requests directly.`
+      ctx.persona_body =
+        r.rows[0]?.body_md ||
+        `Activate as: ${role}.\n\nYou are the ${role}. Respond to user requests directly.`
     }
     if (role && projection.template.includes('{{procedures_list}}')) {
       const r = await q(
@@ -280,7 +322,8 @@ export default class TackleProjectionController {
         [role],
         CONN
       )
-      ctx.procedures_list = r.rows.map((x: any) => `- ${x.title}`).join('\n') || '(no procedures available)'
+      ctx.procedures_list =
+        r.rows.map((x: any) => `- ${x.title}`).join('\n') || '(no procedures available)'
     }
     return ctx
   }
@@ -304,7 +347,8 @@ export default class TackleProjectionController {
             target_path: targetPath,
             written: false,
             skipped: true,
-            reason: 'first-render clobber guard: existing file differs from template (hand-authored?)',
+            reason:
+              'first-render clobber guard: existing file differs from template (hand-authored?)',
             role: row.role || row.name || null,
           })
           continue

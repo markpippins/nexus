@@ -96,3 +96,12 @@ jobs:
         # Separate from the suite: the suite transpiles via ts-exec and would
         # not fail on a type error, so `tsc --noEmit` is its own gate.
         run: npm run typecheck
+
+      - name: Production build
+        working-directory: adonisjs/broker-gateway-proxy
+        # `node ace build` is the artifact that ships: the assembler copies
+        # meta files, writes build/ace.js and compiles with its own tsconfig.
+        # Nothing else here runs it — the suite goes through ts-exec — so a
+        # build-only break (meta file missing, assembler hook, emit path)
+        # reached main green. This step makes the shipped artifact a gate.
+        run: npm run build

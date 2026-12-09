@@ -113,7 +113,7 @@ const originalConnection = (db as any).connection
  * The delete actions must transact on the `nebula` connection (search_path
  * nebula,public) — the default `pg` connection carries search_path
  * knowledge,public, where `requirements`/`systems`/`features` do not resolve.
- * The integration suite (tests/functional/requirement-delete-guard.spec.ts)
+ * The integration suite (tests/functional/requirement_delete_guard.spec.ts)
  * proves that against Postgres; this stub records the connection the action
  * asked for so the mistake cannot come back unnoticed here.
  */
@@ -130,7 +130,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
   })
 
   test('refuses a referenced requirement with 409 + blockers (never 500)', async ({ assert }) => {
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state, { blocked: [BLOCKED] })
     const { ctx, response } = fakeContext(BLOCKED)
 
@@ -148,7 +154,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
   })
 
   test('reports what a successful requirement delete removed', async ({ assert }) => {
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state)
     const { ctx, response } = fakeContext(REQ)
 
@@ -162,7 +174,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
   })
 
   test('refuses the whole feature cascade and deletes nothing', async ({ assert }) => {
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state, { blocked: [BLOCKED] })
     const { ctx, response } = fakeContext(FEAT)
 
@@ -176,8 +194,14 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
     assert.isFalse(state.committed)
   })
 
-  test('cascades a system\'s requirements before the system row', async ({ assert }) => {
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+  test("cascades a system's requirements before the system row", async ({ assert }) => {
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state)
     const { ctx, response } = fakeContext(SYS)
 
@@ -195,7 +219,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
     const err: any = new Error('P4A-DELETE-BLOCKED: requirement x still has dependants')
     err.code = 'P4A01'
     err.detail = JSON.stringify({ requirementId: REQ, blockers: { specifications: [SPEC] } })
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state, { throwOnDelete: err })
     const { ctx, response } = fakeContext(REQ)
 
@@ -211,7 +241,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
   test('maps a residual FK violation (23503) to 409, not 500', async ({ assert }) => {
     const err: any = new Error('update or delete violates foreign key constraint')
     err.code = '23503'
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state, { throwOnDelete: err })
     const { ctx, response } = fakeContext(REQ)
 
@@ -222,7 +258,13 @@ test.group('requirement delete guard (P4a) — control edge contract', (group) =
   })
 
   test('still deletes through the transition view before V222 is applied', async ({ assert }) => {
-    const state: State = { statements: [], deleted: [], parents: [], committed: false, rolledBack: false }
+    const state: State = {
+      statements: [],
+      deleted: [],
+      parents: [],
+      committed: false,
+      rolledBack: false,
+    }
     stubDb(state, { guardInstalled: false })
     const { ctx, response } = fakeContext(REQ)
 

@@ -14,13 +14,18 @@ import { q } from '#services/nebula_helpers'
 export default class WindOrgController {
   // List all offices
   async listOffices({ response }: HttpContext) {
-    const result = await q('SELECT id, name, description, created_at FROM wind.offices ORDER BY name')
+    const result = await q(
+      'SELECT id, name, description, created_at FROM wind.offices ORDER BY name'
+    )
     return response.json(result.rows)
   }
 
   // Get office by ID
   async getOffice({ params, response }: HttpContext) {
-    const result = await q('SELECT id, name, description, created_at FROM wind.offices WHERE id = $1', [params.id])
+    const result = await q(
+      'SELECT id, name, description, created_at FROM wind.offices WHERE id = $1',
+      [params.id]
+    )
     if (result.rows.length === 0) return response.status(404).json({ error: 'Office not found' })
     return response.json(result.rows[0])
   }
@@ -44,10 +49,19 @@ export default class WindOrgController {
     const sets: string[] = []
     const vals: any[] = []
     let idx = 1
-    if (name !== undefined) { sets.push(`name = $${idx++}`); vals.push(name) }
-    if (description !== undefined) { sets.push(`description = $${idx++}`); vals.push(description) }
+    if (name !== undefined) {
+      sets.push(`name = $${idx++}`)
+      vals.push(name)
+    }
+    if (description !== undefined) {
+      sets.push(`description = $${idx++}`)
+      vals.push(description)
+    }
     if (sets.length === 0) {
-      const r = await q('SELECT id, name, description, created_at FROM wind.offices WHERE id = $1', [params.id])
+      const r = await q(
+        'SELECT id, name, description, created_at FROM wind.offices WHERE id = $1',
+        [params.id]
+      )
       if (r.rows.length === 0) return response.status(404).json({ error: 'Office not found' })
       return response.json(r.rows[0])
     }
@@ -71,7 +85,7 @@ export default class WindOrgController {
 
   // List titles (optionally filter by office)
   async listTitles({ request, response }: HttpContext) {
-    const { office_id } = request.qs()
+    const { office_id: officeId } = request.qs()
     let sql = `
       SELECT t.id, t.office_id, t.role_id, t.display_name, t.created_at,
              o.name AS office_name, r.name AS role_name
@@ -80,9 +94,9 @@ export default class WindOrgController {
       JOIN nebula.roles r ON t.role_id = r.id
     `
     const vals: any[] = []
-    if (office_id) {
+    if (officeId) {
       sql += ' WHERE t.office_id = $1'
-      vals.push(office_id)
+      vals.push(officeId)
     }
     sql += ' ORDER BY o.name, t.display_name'
     const result = await q(sql, vals)
@@ -106,32 +120,43 @@ export default class WindOrgController {
 
   // Create title
   async createTitle({ request, response }: HttpContext) {
-    const { office_id, role_id, display_name } = request.all()
-    if (!office_id || !role_id || !display_name) {
-      return response.status(400).json({ error: 'office_id, role_id, and display_name are required' })
+    const { office_id: officeId, role_id: roleId, display_name: displayName } = request.all()
+    if (!officeId || !roleId || !displayName) {
+      return response
+        .status(400)
+        .json({ error: 'office_id, role_id, and display_name are required' })
     }
-    const office = await q('SELECT id FROM wind.offices WHERE id = $1', [office_id])
+    const office = await q('SELECT id FROM wind.offices WHERE id = $1', [officeId])
     if (office.rows.length === 0) return response.status(404).json({ error: 'Office not found' })
-    const role = await q('SELECT id FROM nebula.roles WHERE id = $1', [role_id])
+    const role = await q('SELECT id FROM nebula.roles WHERE id = $1', [roleId])
     if (role.rows.length === 0) return response.status(404).json({ error: 'Role not found' })
 
     const result = await q(
       'INSERT INTO wind.titles (office_id, role_id, display_name) VALUES ($1, $2, $3) RETURNING id, office_id, role_id, display_name, created_at',
-      [office_id, role_id, display_name]
+      [officeId, roleId, displayName]
     )
     return response.status(201).json(result.rows[0])
   }
 
   // Update title
   async updateTitle({ params, request, response }: HttpContext) {
-    const { role_id, display_name } = request.all()
+    const { role_id: roleId, display_name: displayName } = request.all()
     const sets: string[] = []
     const vals: any[] = []
     let idx = 1
-    if (role_id !== undefined) { sets.push(`role_id = $${idx++}`); vals.push(role_id) }
-    if (display_name !== undefined) { sets.push(`display_name = $${idx++}`); vals.push(display_name) }
+    if (roleId !== undefined) {
+      sets.push(`role_id = $${idx++}`)
+      vals.push(roleId)
+    }
+    if (displayName !== undefined) {
+      sets.push(`display_name = $${idx++}`)
+      vals.push(displayName)
+    }
     if (sets.length === 0) {
-      const r = await q('SELECT id, office_id, role_id, display_name, created_at FROM wind.titles WHERE id = $1', [params.id])
+      const r = await q(
+        'SELECT id, office_id, role_id, display_name, created_at FROM wind.titles WHERE id = $1',
+        [params.id]
+      )
       if (r.rows.length === 0) return response.status(404).json({ error: 'Title not found' })
       return response.json(r.rows[0])
     }
@@ -146,9 +171,15 @@ export default class WindOrgController {
 
   // Delete title
   async deleteTitle({ params, response }: HttpContext) {
-    const result = await q('DELETE FROM wind.titles WHERE id = $1 RETURNING id, display_name', [params.id])
+    const result = await q('DELETE FROM wind.titles WHERE id = $1 RETURNING id, display_name', [
+      params.id,
+    ])
     if (result.rows.length === 0) return response.status(404).json({ error: 'Title not found' })
-    return response.json({ deleted: true, id: result.rows[0].id, display_name: result.rows[0].display_name })
+    return response.json({
+      deleted: true,
+      id: result.rows[0].id,
+      display_name: result.rows[0].display_name,
+    })
   }
 
   // ── v-roles ───────────────────────────────────────────────────────────

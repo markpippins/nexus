@@ -23,9 +23,9 @@ This guard pins the parts that must not drift:
 Behavioural coverage lives with each service: nebula-srv's vitest suite
 (`requirement-delete-and-plan-refs.test.ts`), moleculer's jest suite
 (`test/nebula.test.ts`), the control edge's japa unit suite
-(`tests/unit/requirement-delete-guard.spec.ts`) and — because a stubbed Lucid
+(`tests/unit/requirement_delete_guard.spec.ts`) and — because a stubbed Lucid
 transaction cannot prove rollback — its Postgres-backed functional suite
-(`tests/functional/requirement-delete-guard.spec.ts`), which drives the four
+(`tests/functional/requirement_delete_guard.spec.ts`), which drives the four
 HTTP routes against a throwaway database with V220 + V222 applied.
 """
 from __future__ import annotations
@@ -195,7 +195,7 @@ def test_every_delete_surface_has_behavioural_tests(service: str):
         / "nexus-control-edge"
         / "tests"
         / "unit"
-        / "requirement-delete-guard.spec.ts",
+        / "requirement_delete_guard.spec.ts",
     }
     text = _read(tests[service])
     assert "requirement_delete_blocked" in text, f"{service}: no refusal assertion"
@@ -212,7 +212,7 @@ ADONIS_INTEGRATION = (
     / "nexus-control-edge"
     / "tests"
     / "functional"
-    / "requirement-delete-guard.spec.ts"
+    / "requirement_delete_guard.spec.ts"
 )
 
 ADONIS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "adonis-control-edge.yml"

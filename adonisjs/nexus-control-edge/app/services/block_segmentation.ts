@@ -104,7 +104,9 @@ const CREATED_AT_CAST = `to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS cr
 
 // ── 1. List snapshots for a conversation ─────────────────────────────
 
-export async function listSnapshots(conversationId: string): Promise<{ snapshots: SnapshotEntry[] }> {
+export async function listSnapshots(
+  conversationId: string
+): Promise<{ snapshots: SnapshotEntry[] }> {
   const { rows } = await q(
     `SELECT id, conversation_id, snapshot_index, source_hash, capture_mode,
             block_count, created_by,
@@ -121,7 +123,7 @@ export async function listSnapshots(conversationId: string): Promise<{ snapshots
 
 export async function listBlocks(
   snapshotId: string,
-  diffFrom?: string,
+  diffFrom?: string
 ): Promise<{
   blocks: BlockEntry[]
   segments: SegmentEntry[]
@@ -219,9 +221,11 @@ export async function createSnapshot(
       firstLineNo?: number
       lastLineNo?: number
     }>
-  },
+  }
 ): Promise<{ snapshot: SnapshotEntry; blockCount: number }> {
-  const { rows: [snapshot] } = await qT(
+  const {
+    rows: [snapshot],
+  } = await qT(
     trx,
     `INSERT INTO nebula.conversation_snapshots
      (conversation_id, snapshot_index, source_hash, capture_mode,
@@ -288,40 +292,44 @@ function looksLikeUuid(s: string): boolean {
 
 // ── 4. Commit a segment ──────────────────────────────────────────────
 
-export async function createSegment(
-  params: {
-    conversationId: string
-    snapshotId: string
-    startBlockId: string
-    endBlockId: string
-    startBlockIndex: number
-    endBlockIndex: number
-    segmentType?: string
-    source?: string
-    title?: string
-    notesMd?: string
-    createdBy?: string
-  },
-): Promise<SegmentEntry> {
+export async function createSegment(params: {
+  conversationId: string
+  snapshotId: string
+  startBlockId: string
+  endBlockId: string
+  startBlockIndex: number
+  endBlockIndex: number
+  segmentType?: string
+  source?: string
+  title?: string
+  notesMd?: string
+  createdBy?: string
+}): Promise<SegmentEntry> {
   let startBlockId = params.startBlockId
   let endBlockId = params.endBlockId
 
   if (!looksLikeUuid(startBlockId)) {
     const resolved = await resolveBlockId(params.snapshotId, params.startBlockIndex)
     if (!resolved) {
-      throw new Error(`No block found at index ${params.startBlockIndex} in snapshot ${params.snapshotId}`)
+      throw new Error(
+        `No block found at index ${params.startBlockIndex} in snapshot ${params.snapshotId}`
+      )
     }
     startBlockId = resolved
   }
   if (!looksLikeUuid(endBlockId)) {
     const resolved = await resolveBlockId(params.snapshotId, params.endBlockIndex)
     if (!resolved) {
-      throw new Error(`No block found at index ${params.endBlockIndex} in snapshot ${params.snapshotId}`)
+      throw new Error(
+        `No block found at index ${params.endBlockIndex} in snapshot ${params.snapshotId}`
+      )
     }
     endBlockId = resolved
   }
 
-  const { rows: [segment] } = await q(
+  const {
+    rows: [segment],
+  } = await q(
     `INSERT INTO nebula.segments
      (conversation_id, snapshot_id, start_block_id, end_block_id,
       start_block_index, end_block_index, segment_type, state, source,
@@ -357,14 +365,26 @@ export async function updateSegment(
     state?: string
     title?: string
     notesMd?: string
-  },
+  }
 ): Promise<SegmentEntry | null> {
   const sets: string[] = []
   const vals: any[] = []
-  if (updates.segmentType !== undefined) { sets.push('segment_type = ?'); vals.push(updates.segmentType) }
-  if (updates.state !== undefined) { sets.push('state = ?'); vals.push(updates.state) }
-  if (updates.title !== undefined) { sets.push('title = ?'); vals.push(updates.title) }
-  if (updates.notesMd !== undefined) { sets.push('notes_md = ?'); vals.push(updates.notesMd) }
+  if (updates.segmentType !== undefined) {
+    sets.push('segment_type = ?')
+    vals.push(updates.segmentType)
+  }
+  if (updates.state !== undefined) {
+    sets.push('state = ?')
+    vals.push(updates.state)
+  }
+  if (updates.title !== undefined) {
+    sets.push('title = ?')
+    vals.push(updates.title)
+  }
+  if (updates.notesMd !== undefined) {
+    sets.push('notes_md = ?')
+    vals.push(updates.notesMd)
+  }
 
   if (sets.length === 0) return null
 
@@ -383,10 +403,14 @@ export async function updateSegment(
                ${CREATED_AT_CAST}`,
     vals
   )
-  const { rows: [segment] } = await q(sql, values)
+  const {
+    rows: [segment],
+  } = await q(sql, values)
   if (segment) return segment
 
-  const { rows: [historical] } = await q(
+  const {
+    rows: [historical],
+  } = await q(
     `SELECT expiration_dt
        FROM nebula.segments_history
       WHERE id = ?
@@ -425,21 +449,21 @@ export async function supersedeSegment(segmentId: string): Promise<{ ok: boolean
 
 // ── 7. Add a projection override ─────────────────────────────────────
 
-export async function createProjectionOverride(
-  params: {
-    conversationId: string
-    snapshotId: string
-    targetType: string
-    targetId: string
-    projectionTarget?: string
-    overrideType?: string
-    reasonCode?: string
-    notesMd?: string
-    source?: string
-    createdBy?: string
-  },
-): Promise<ProjectionOverrideEntry> {
-  const { rows: [override] } = await q(
+export async function createProjectionOverride(params: {
+  conversationId: string
+  snapshotId: string
+  targetType: string
+  targetId: string
+  projectionTarget?: string
+  overrideType?: string
+  reasonCode?: string
+  notesMd?: string
+  source?: string
+  createdBy?: string
+}): Promise<ProjectionOverrideEntry> {
+  const {
+    rows: [override],
+  } = await q(
     `INSERT INTO nebula.projection_overrides
      (conversation_id, snapshot_id, target_type, target_id,
       projection_target, override_type, reason_code, notes_md,
@@ -480,7 +504,7 @@ export async function removeProjectionOverride(overrideId: string): Promise<{ ok
 
 export async function getProjection(
   snapshotId: string,
-  projectionTarget: string = 'BP',
+  projectionTarget: string = 'BP'
 ): Promise<{
   blocks: BlockEntry[]
   segments: SegmentEntry[]
@@ -528,13 +552,22 @@ export async function listReferences(
     state?: string
     edgeType?: string
     minConfidence?: number
-  },
+  }
 ): Promise<{ references: HarvestReferenceEntry[] }> {
   const clauses: string[] = ['snapshot_id = ?']
   const vals: any[] = [snapshotId]
-  if (filters?.state) { clauses.push('state = ?'); vals.push(filters.state) }
-  if (filters?.edgeType) { clauses.push('edge_type = ?'); vals.push(filters.edgeType) }
-  if (filters?.minConfidence !== undefined) { clauses.push('confidence >= ?'); vals.push(filters.minConfidence) }
+  if (filters?.state) {
+    clauses.push('state = ?')
+    vals.push(filters.state)
+  }
+  if (filters?.edgeType) {
+    clauses.push('edge_type = ?')
+    vals.push(filters.edgeType)
+  }
+  if (filters?.minConfidence !== undefined) {
+    clauses.push('confidence >= ?')
+    vals.push(filters.minConfidence)
+  }
 
   const where = clauses.join(' AND ')
 

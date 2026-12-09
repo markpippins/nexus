@@ -75,7 +75,7 @@ function buildUpdateCall(t: TableMeta, body: Record<string, any>): { sql: string
 }
 
 function intParam(v: any, dflt: number, min = 0, max = 500): number {
-  const n = v === undefined ? dflt : parseInt(String(v), 10)
+  const n = v === undefined ? dflt : Number.parseInt(String(v), 10)
   if (Number.isNaN(n)) return dflt
   return Math.max(min, Math.min(max, n))
 }
@@ -88,7 +88,7 @@ async function resolveAsset(id: string): Promise<any | null> {
   const { rows } = await db.rawQuery(
     `SELECT * FROM semantics.canonical_asset
      WHERE (id::text = ? OR canonical_asset_id = ?) AND expired_at IS NULL LIMIT 1`,
-    [id, id],
+    [id, id]
   )
   return rows[0] || null
 }
@@ -102,9 +102,15 @@ export default class SemanticsController {
         const r = await db.rawQuery(
           `SELECT
              (SELECT count(*)::int FROM semantics.${t.table} WHERE expired_at IS NULL) AS active,
-             (SELECT count(*)::int FROM semantics.${t.table}) AS total`,
+             (SELECT count(*)::int FROM semantics.${t.table}) AS total`
         )
-        items.push({ table: t.table, label: t.label, idType: t.idType, idAuto: t.idAuto, ...r.rows[0] })
+        items.push({
+          table: t.table,
+          label: t.label,
+          idType: t.idType,
+          idAuto: t.idAuto,
+          ...r.rows[0],
+        })
       }
       const { rows: procRows } = await db.rawQuery(`
         SELECT count(*)::int AS procs
@@ -117,7 +123,9 @@ export default class SemanticsController {
         schema: 'semantics',
         tables: items,
         procs: procRows[0]?.procs ?? 0,
-        writableParams: Object.fromEntries(TABLES.map((t) => [t.table, ['p_id', ...t.writable.map((c) => `p_${c}`)]])),
+        writableParams: Object.fromEntries(
+          TABLES.map((t) => [t.table, ['p_id', ...t.writable.map((c) => `p_${c}`)]])
+        ),
       })
     } catch (err: any) {
       return errResponse(response, 500, 'meta_failed', err.message)
@@ -128,10 +136,12 @@ export default class SemanticsController {
   async assetEnvelope({ params, response }: HttpContext) {
     try {
       const assetId = params.id
-      const { rows: [asset] } = await db.rawQuery(
+      const {
+        rows: [asset],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.canonical_asset
          WHERE (id::text = ? OR canonical_asset_id = ?) AND expired_at IS NULL LIMIT 1`,
-        [assetId, assetId],
+        [assetId, assetId]
       )
       if (!asset) {
         return errResponse(response, 404, 'not_found', `canonical_asset ${assetId} not found`)
@@ -156,7 +166,7 @@ export default class SemanticsController {
            WHERE ar.asset_id = ? AND ar.expired_at IS NULL
            GROUP BY ar.id, parent.revision_id
            ORDER BY ar.recording_start DESC NULLS LAST, ar.created_at DESC`,
-          [asset.id],
+          [asset.id]
         ),
         db.rawQuery(
           `SELECT aic.*,
@@ -168,7 +178,7 @@ export default class SemanticsController {
            LEFT JOIN semantics.canonical_asset ca ON ca.id = aic.candidate_asset_id AND ca.expired_at IS NULL
            WHERE aic.asset_id = ? AND aic.expired_at IS NULL
            ORDER BY aic.created_at DESC`,
-          [asset.id],
+          [asset.id]
         ),
         db.rawQuery(
           `SELECT ar.*,
@@ -184,7 +194,7 @@ export default class SemanticsController {
            WHERE (ar.from_asset_id = ? OR ar.to_asset_id = ?)
              AND ar.expired_at IS NULL
            ORDER BY ar.effective_at DESC`,
-          [asset.id, asset.id, asset.id, asset.id],
+          [asset.id, asset.id, asset.id, asset.id]
         ),
       ])
 
@@ -202,7 +212,7 @@ export default class SemanticsController {
            WHERE ar.to_asset_id = ?
              AND ar.expired_at IS NULL
            ORDER BY ar.effective_at DESC`,
-          [asset.id],
+          [asset.id]
         )
         extRows = rows
       } catch {
@@ -267,22 +277,35 @@ export default class SemanticsController {
   /** GET /api/asset_revision/:id — expanded envelope. */
   async revisionEnvelope({ params, response }: HttpContext) {
     try {
-      const { rows: [rev] } = await db.rawQuery(
+      const {
+        rows: [rev],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.asset_revision
          WHERE (id::text = ? OR revision_id = ?) AND expired_at IS NULL LIMIT 1`,
-        [params.id, params.id],
+        [params.id, params.id]
       )
       if (!rev) {
         return errResponse(response, 404, 'not_found', `asset_revision ${params.id} not found`)
       }
 
       const [assetResult, soResult, parentResult, childResult] = await Promise.all([
-        db.rawQuery('SELECT * FROM semantics.canonical_asset WHERE id = ? AND expired_at IS NULL', [rev.asset_id]),
-        db.rawQuery('SELECT * FROM semantics.source_observation WHERE revision_id = ? AND expired_at IS NULL ORDER BY observed_at DESC', [rev.id]),
+        db.rawQuery('SELECT * FROM semantics.canonical_asset WHERE id = ? AND expired_at IS NULL', [
+          rev.asset_id,
+        ]),
+        db.rawQuery(
+          'SELECT * FROM semantics.source_observation WHERE revision_id = ? AND expired_at IS NULL ORDER BY observed_at DESC',
+          [rev.id]
+        ),
         rev.parent_revision_id
-          ? db.rawQuery('SELECT id, revision_id, content_hash, created_at FROM semantics.asset_revision WHERE id = ?', [rev.parent_revision_id])
+          ? db.rawQuery(
+              'SELECT id, revision_id, content_hash, created_at FROM semantics.asset_revision WHERE id = ?',
+              [rev.parent_revision_id]
+            )
           : Promise.resolve({ rows: [] }),
-        db.rawQuery('SELECT id, revision_id, content_hash, created_at FROM semantics.asset_revision WHERE parent_revision_id = ? AND expired_at IS NULL ORDER BY created_at DESC', [rev.id]),
+        db.rawQuery(
+          'SELECT id, revision_id, content_hash, created_at FROM semantics.asset_revision WHERE parent_revision_id = ? AND expired_at IS NULL ORDER BY created_at DESC',
+          [rev.id]
+        ),
       ])
 
       return response.json({
@@ -315,10 +338,22 @@ export default class SemanticsController {
       const clauses: string[] = includeExpired ? [] : ['ei.expired_at IS NULL']
       const values: any[] = []
 
-      if (q.evidenceType) { clauses.push('et.name = ?'); values.push(q.evidenceType) }
-      if (q.origin) { clauses.push('ei.origin = ?'); values.push(q.origin) }
-      if (q.uri) { clauses.push('ei.uri LIKE ?'); values.push(`${q.uri}%`) }
-      if (q.sourceHash) { clauses.push('ei.source_hash = ?'); values.push(q.sourceHash) }
+      if (q.evidenceType) {
+        clauses.push('et.name = ?')
+        values.push(q.evidenceType)
+      }
+      if (q.origin) {
+        clauses.push('ei.origin = ?')
+        values.push(q.origin)
+      }
+      if (q.uri) {
+        clauses.push('ei.uri LIKE ?')
+        values.push(`${q.uri}%`)
+      }
+      if (q.sourceHash) {
+        clauses.push('ei.source_hash = ?')
+        values.push(q.sourceHash)
+      }
 
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
@@ -330,14 +365,14 @@ export default class SemanticsController {
            ${where}
            ORDER BY ei.captured_at DESC NULLS LAST
            LIMIT ? OFFSET ?`,
-          [...values, limit, offset],
+          [...values, limit, offset]
         ),
         db.rawQuery(
           `SELECT count(*)::int AS total
            FROM semantics.evidence_item ei
            JOIN semantics.evidence_type et ON et.id = ei.evidence_type_id
            ${where}`,
-          values,
+          values
         ),
       ])
 
@@ -363,9 +398,18 @@ export default class SemanticsController {
       const clauses: string[] = includeExpired ? [] : ['se.expired_at IS NULL']
       const values: any[] = []
 
-      if (q.statementType) { clauses.push('se.statement_type = ?'); values.push(q.statementType) }
-      if (q.statementId) { clauses.push('se.statement_id = ?'); values.push(q.statementId) }
-      if (q.role) { clauses.push('se.role = ?'); values.push(q.role) }
+      if (q.statementType) {
+        clauses.push('se.statement_type = ?')
+        values.push(q.statementType)
+      }
+      if (q.statementId) {
+        clauses.push('se.statement_id = ?')
+        values.push(q.statementId)
+      }
+      if (q.role) {
+        clauses.push('se.role = ?')
+        values.push(q.role)
+      }
 
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
@@ -378,13 +422,13 @@ export default class SemanticsController {
            ${where}
            ORDER BY se.effective_at DESC
            LIMIT ? OFFSET ?`,
-          [...values, limit, offset],
+          [...values, limit, offset]
         ),
         db.rawQuery(
           `SELECT count(*)::int AS total
            FROM semantics.statement_evidence se
            ${where}`,
-          values,
+          values
         ),
       ])
 
@@ -404,7 +448,8 @@ export default class SemanticsController {
   /** GET /api/:table — list (active by default). */
   async listTable({ params, request, response }: HttpContext) {
     const t = getTable(params.table)
-    if (!t) return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
+    if (!t)
+      return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
     try {
       const q = request.qs()
       const includeExpired = q.includeExpired === 'true' || q.includeExpired === '1'
@@ -413,7 +458,7 @@ export default class SemanticsController {
       const where = includeExpired ? '' : 'WHERE expired_at IS NULL'
       const { rows } = await db.rawQuery(
         `SELECT * FROM semantics.${t.table} ${where} ORDER BY id LIMIT ? OFFSET ?`,
-        [limit, offset],
+        [limit, offset]
       )
       return response.json({ table: t.table, count: rows.length, items: rows })
     } catch (err: any) {
@@ -424,14 +469,15 @@ export default class SemanticsController {
   /** GET /api/:table/:id — get by id (includes expired rows). */
   async getTableRow({ params, response }: HttpContext) {
     const t = getTable(params.table)
-    if (!t) return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
+    if (!t)
+      return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
     try {
       const idCol = t.idCol ?? 'id'
       const match = idCol === 'id' ? 'id = ?' : 'id::text = ? OR ' + idCol + ' = ?'
       const bindings = idCol === 'id' ? [params.id] : [params.id, params.id]
       const { rows } = await db.rawQuery(
         `SELECT * FROM semantics.${t.table} WHERE ${match} LIMIT 1`,
-        bindings,
+        bindings
       )
       if (!rows.length) {
         return errResponse(response, 404, 'not_found', `${t.table} ${params.id} not found`)
@@ -445,7 +491,8 @@ export default class SemanticsController {
   /** POST /api/:table — add via add_<table> proc. */
   async addTableRow({ params, request, response }: HttpContext) {
     const t = getTable(params.table)
-    if (!t) return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
+    if (!t)
+      return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
     try {
       const { sql, values } = buildAddCall(t, request.body() || {})
       const { rows } = await db.rawQuery(sql, values)
@@ -459,7 +506,8 @@ export default class SemanticsController {
   /** PATCH /api/:table/:id — append-only replace via update_<table> proc. */
   async updateTableRow({ params, request, response }: HttpContext) {
     const t = getTable(params.table)
-    if (!t) return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
+    if (!t)
+      return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
     if (t.table === 'evidence_item') {
       return errResponse(response, 404, 'immutable', 'evidence_item is immutable — no PATCH route')
     }
@@ -483,11 +531,12 @@ export default class SemanticsController {
   /** DELETE /api/:table/:id — soft-delete (expire-not-delete, idempotent). */
   async softDeleteTableRow({ params, response }: HttpContext) {
     const t = getTable(params.table)
-    if (!t) return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
+    if (!t)
+      return errResponse(response, 404, 'unknown_table', `No semantics table '${params.table}'`)
     try {
       const { rows } = await db.rawQuery(
         `SELECT semantics.soft_delete_${t.table}(${t.idParam ?? 'p_id'} => ?) AS deleted`,
-        [params.id],
+        [params.id]
       )
       return response.json({ table: t.table, id: params.id, deleted: rows[0].deleted })
     } catch (err: any) {
@@ -500,10 +549,11 @@ export default class SemanticsController {
   /** GET /api/concept_relationship/:id/evidence */
   async conceptRelationshipEvidence({ params, response }: HttpContext) {
     try {
-      const { rows: [rel] } = await db.rawQuery(
-        'SELECT * FROM semantics.concept_relationship WHERE id = ?',
-        [params.id],
-      )
+      const {
+        rows: [rel],
+      } = await db.rawQuery('SELECT * FROM semantics.concept_relationship WHERE id = ?', [
+        params.id,
+      ])
       if (!rel) return errResponse(response, 404, 'not_found', 'Concept relationship not found')
 
       const { rows: evidence } = await db.rawQuery(
@@ -519,7 +569,7 @@ export default class SemanticsController {
            AND se.statement_id = ?
            AND se.expired_at IS NULL
          ORDER BY se.effective_at DESC`,
-        [params.id],
+        [params.id]
       )
 
       return response.json({
@@ -548,11 +598,13 @@ export default class SemanticsController {
   /** GET /api/representation_relationship/:id/evidence */
   async representationRelationshipEvidence({ params, response }: HttpContext) {
     try {
-      const { rows: [rel] } = await db.rawQuery(
-        'SELECT * FROM semantics.representation_relationship WHERE id = ?',
-        [params.id],
-      )
-      if (!rel) return errResponse(response, 404, 'not_found', 'Representation relationship not found')
+      const {
+        rows: [rel],
+      } = await db.rawQuery('SELECT * FROM semantics.representation_relationship WHERE id = ?', [
+        params.id,
+      ])
+      if (!rel)
+        return errResponse(response, 404, 'not_found', 'Representation relationship not found')
 
       const { rows: evidence } = await db.rawQuery(
         `SELECT se.id AS "statementEvidenceId", se.role, se.strength, se.comment,
@@ -567,7 +619,7 @@ export default class SemanticsController {
            AND se.statement_id = ?
            AND se.expired_at IS NULL
          ORDER BY se.effective_at DESC`,
-        [params.id],
+        [params.id]
       )
 
       return response.json({
@@ -626,16 +678,22 @@ export default class SemanticsController {
          GROUP BY ar.id, parent.revision_id
          ORDER BY ar.recording_start DESC NULLS LAST, ar.created_at DESC
          LIMIT ? OFFSET ?`,
-        [asset.id, limit, offset],
+        [asset.id, limit, offset]
       )
 
-      const { rows: [{ count }] } = await db.rawQuery(
+      const {
+        rows: [{ count }],
+      } = await db.rawQuery(
         'SELECT count(*)::int FROM semantics.asset_revision WHERE asset_id = ? AND expired_at IS NULL',
-        [asset.id],
+        [asset.id]
       )
 
       return response.json({
-        asset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
+        asset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
         revisions: (revisions || []).map((r: any) => ({
           id: r.id,
           revisionId: r.revision_id,
@@ -666,7 +724,10 @@ export default class SemanticsController {
       const body = request.body() || {}
       const parts: string[] = []
       const values: any[] = []
-      const push = (name: string, val: any) => { values.push(val); parts.push(`${name} => ?`) }
+      const push = (name: string, val: any) => {
+        values.push(val)
+        parts.push(`${name} => ?`)
+      }
 
       push('p_asset_id', asset.id)
       if (body.revisionId !== undefined) push('p_revision_id', body.revisionId)
@@ -677,14 +738,21 @@ export default class SemanticsController {
       if (body.recordingEnd !== undefined) push('p_recording_end', body.recordingEnd)
       if (body.createdBy !== undefined) push('p_created_by', body.createdBy)
 
-      const { rows: [revision] } = await db.rawQuery(
+      const {
+        rows: [revision],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.add_asset_revision(${parts.join(', ')})`,
-        values,
+        values
       )
       return response.status(201).json(revision)
     } catch (err: any) {
       const isDup = err?.code === '23505'
-      return errResponse(response, isDup ? 400 : 500, isDup ? 'duplicate_active_key' : 'add_revision_failed', err.message)
+      return errResponse(
+        response,
+        isDup ? 400 : 500,
+        isDup ? 'duplicate_active_key' : 'add_revision_failed',
+        err.message
+      )
     }
   }
 
@@ -706,11 +774,15 @@ export default class SemanticsController {
          LEFT JOIN semantics.canonical_asset ca ON ca.id = aic.candidate_asset_id AND ca.expired_at IS NULL
          WHERE aic.asset_id = ? AND aic.expired_at IS NULL
          ORDER BY aic.created_at DESC`,
-        [asset.id],
+        [asset.id]
       )
 
       return response.json({
-        asset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
+        asset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
         claims: (claims || []).map((c: any) => ({
           id: c.id,
           claimType: c.claim_type,
@@ -740,7 +812,10 @@ export default class SemanticsController {
       const body = request.body() || {}
       const parts: string[] = []
       const values: any[] = []
-      const push = (name: string, val: any) => { values.push(val); parts.push(`${name} => ?`) }
+      const push = (name: string, val: any) => {
+        values.push(val)
+        parts.push(`${name} => ?`)
+      }
 
       push('p_asset_id', asset.id)
       if (body.candidateAssetId !== undefined) push('p_candidate_asset_id', body.candidateAssetId)
@@ -750,14 +825,21 @@ export default class SemanticsController {
       if (body.status !== undefined) push('p_status', body.status)
       if (body.decidedBy !== undefined) push('p_decided_by', body.decidedBy)
 
-      const { rows: [claim] } = await db.rawQuery(
+      const {
+        rows: [claim],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.add_asset_identity_claim(${parts.join(', ')})`,
-        values,
+        values
       )
       return response.status(201).json(claim)
     } catch (err: any) {
       const isDup = err?.code === '23505'
-      return errResponse(response, isDup ? 400 : 500, isDup ? 'duplicate_active_key' : 'add_claim_failed', err.message)
+      return errResponse(
+        response,
+        isDup ? 400 : 500,
+        isDup ? 'duplicate_active_key' : 'add_claim_failed',
+        err.message
+      )
     }
   }
 
@@ -783,11 +865,15 @@ export default class SemanticsController {
          WHERE (ar.from_asset_id = ? OR ar.to_asset_id = ?)
            AND ar.expired_at IS NULL
          ORDER BY ar.effective_at DESC`,
-        [asset.id, asset.id, asset.id, asset.id],
+        [asset.id, asset.id, asset.id, asset.id]
       )
 
       return response.json({
-        asset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
+        asset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
         relations: (relations || []).map((r: any) => ({
           id: r.id,
           relationType: r.relation_type,
@@ -822,7 +908,12 @@ export default class SemanticsController {
 
       const related = await resolveAsset(body.relatedAssetId)
       if (!related) {
-        return errResponse(response, 404, 'not_found', `related asset ${body.relatedAssetId} not found`)
+        return errResponse(
+          response,
+          404,
+          'not_found',
+          `related asset ${body.relatedAssetId} not found`
+        )
       }
       if (asset.id === related.id) {
         return errResponse(response, 400, 'self_relation', 'Cannot relate an asset to itself')
@@ -830,7 +921,10 @@ export default class SemanticsController {
 
       const parts: string[] = []
       const values: any[] = []
-      const push = (name: string, val: any) => { values.push(val); parts.push(`${name} => ?`) }
+      const push = (name: string, val: any) => {
+        values.push(val)
+        parts.push(`${name} => ?`)
+      }
 
       push('p_from_asset_id', asset.id)
       push('p_to_asset_id', related.id)
@@ -838,19 +932,34 @@ export default class SemanticsController {
       if (body.decidedBy !== undefined) push('p_decided_by', body.decidedBy)
       if (body.effectiveAt !== undefined) push('p_effective_at', body.effectiveAt)
 
-      const { rows: [relation] } = await db.rawQuery(
+      const {
+        rows: [relation],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.add_asset_relation(${parts.join(', ')})`,
-        values,
+        values
       )
 
       return response.status(201).json({
         ...relation,
-        fromAsset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
-        toAsset: { id: related.id, canonicalAssetId: related.canonical_asset_id, assetKind: related.asset_kind },
+        fromAsset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
+        toAsset: {
+          id: related.id,
+          canonicalAssetId: related.canonical_asset_id,
+          assetKind: related.asset_kind,
+        },
       })
     } catch (err: any) {
       const isDup = err?.code === '23505'
-      return errResponse(response, isDup ? 400 : 500, isDup ? 'duplicate_active_key' : 'add_relation_failed', err.message)
+      return errResponse(
+        response,
+        isDup ? 400 : 500,
+        isDup ? 'duplicate_active_key' : 'add_relation_failed',
+        err.message
+      )
     }
   }
 
@@ -860,21 +969,35 @@ export default class SemanticsController {
       const body = request.body() || {}
       const status = body.status
       if (!status || !['resolved', 'rejected'].includes(status)) {
-        return errResponse(response, 400, 'invalid_status', "status must be 'resolved' or 'rejected'")
+        return errResponse(
+          response,
+          400,
+          'invalid_status',
+          "status must be 'resolved' or 'rejected'"
+        )
       }
 
-      const { rows: [claim] } = await db.rawQuery(
+      const {
+        rows: [claim],
+      } = await db.rawQuery(
         'SELECT * FROM semantics.asset_identity_claim WHERE id = ? AND expired_at IS NULL',
-        [params.id],
+        [params.id]
       )
       if (!claim) {
         return errResponse(response, 404, 'not_found', `claim ${params.id} not found`)
       }
       if (claim.status !== 'open') {
-        return errResponse(response, 400, 'invalid_transition', `Claim is already ${claim.status} — only 'open' claims can be resolved`)
+        return errResponse(
+          response,
+          400,
+          'invalid_transition',
+          `Claim is already ${claim.status} — only 'open' claims can be resolved`
+        )
       }
 
-      const { rows: [updated] } = await db.rawQuery(
+      const {
+        rows: [updated],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.update_asset_identity_claim(
            p_id => ?, p_asset_id => ?, p_candidate_asset_id => ?,
            p_claim_type => ?, p_confidence => ?, p_basis => ?,
@@ -890,7 +1013,7 @@ export default class SemanticsController {
           status,
           body.decidedBy || claim.decided_by || null,
           new Date().toISOString(),
-        ],
+        ]
       )
 
       return response.json({
@@ -925,7 +1048,7 @@ export default class SemanticsController {
            WHERE ar.to_asset_id = ?
              AND ar.expired_at IS NULL
            ORDER BY ar.effective_at DESC`,
-          [asset.id],
+          [asset.id]
         )
         externalIds = rows
       } catch {
@@ -933,7 +1056,11 @@ export default class SemanticsController {
       }
 
       return response.json({
-        asset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
+        asset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
         externalIds,
         count: externalIds.length,
       })
@@ -955,22 +1082,36 @@ export default class SemanticsController {
         return errResponse(response, 400, 'missing_field', 'nebulaSystemId is required')
       }
 
-      const { rows: [sys] } = await db.rawQuery(
+      const {
+        rows: [sys],
+      } = await db.rawQuery(
         'SELECT id, name, description, asset_id FROM nebula.systems WHERE id = ?',
-        [body.nebulaSystemId],
+        [body.nebulaSystemId]
       )
       if (!sys) {
-        return errResponse(response, 404, 'not_found', `nebula system ${body.nebulaSystemId} not found`)
+        return errResponse(
+          response,
+          404,
+          'not_found',
+          `nebula system ${body.nebulaSystemId} not found`
+        )
       }
       if (!sys.asset_id) {
-        return errResponse(response, 400, 'no_asset', `nebula system ${body.nebulaSystemId} has no asset_id — run V075 first`)
+        return errResponse(
+          response,
+          400,
+          'no_asset',
+          `nebula system ${body.nebulaSystemId} has no asset_id — run V075 first`
+        )
       }
 
-      const { rows: [existing] } = await db.rawQuery(
+      const {
+        rows: [existing],
+      } = await db.rawQuery(
         `SELECT id FROM semantics.asset_relation
          WHERE from_asset_id = ? AND to_asset_id = ?
            AND relation_type = ? AND expired_at IS NULL`,
-        [sys.asset_id, asset.id, body.relationType || 'owns'],
+        [sys.asset_id, asset.id, body.relationType || 'owns']
       )
       if (existing) {
         return response.status(409).json({
@@ -980,22 +1121,33 @@ export default class SemanticsController {
         })
       }
 
-      const { rows: [relation] } = await db.rawQuery(
+      const {
+        rows: [relation],
+      } = await db.rawQuery(
         `SELECT * FROM semantics.add_asset_relation(
            p_from_asset_id => ?, p_to_asset_id => ?,
            p_relation_type => ?, p_decided_by => ?
          )`,
-        [sys.asset_id, asset.id, body.relationType || 'owns', body.decidedBy || null],
+        [sys.asset_id, asset.id, body.relationType || 'owns', body.decidedBy || null]
       )
 
       return response.status(201).json({
         ...relation,
         nebulaSystem: { id: sys.id, name: sys.name, description: sys.description },
-        canonicalAsset: { id: asset.id, canonicalAssetId: asset.canonical_asset_id, assetKind: asset.asset_kind },
+        canonicalAsset: {
+          id: asset.id,
+          canonicalAssetId: asset.canonical_asset_id,
+          assetKind: asset.asset_kind,
+        },
       })
     } catch (err: any) {
       const isDup = err?.code === '23505'
-      return errResponse(response, isDup ? 409 : 500, isDup ? 'duplicate_active_key' : 'link_failed', err.message)
+      return errResponse(
+        response,
+        isDup ? 409 : 500,
+        isDup ? 'duplicate_active_key' : 'link_failed',
+        err.message
+      )
     }
   }
 
@@ -1007,18 +1159,25 @@ export default class SemanticsController {
         return errResponse(response, 404, 'not_found', `canonical_asset ${params.id} not found`)
       }
 
-      const { rows: [result] } = await db.rawQuery(
+      const {
+        rows: [result],
+      } = await db.rawQuery(
         `UPDATE semantics.asset_relation
          SET expired_at = now()
          WHERE id = ?
            AND to_asset_id = ?
            AND expired_at IS NULL
          RETURNING id`,
-        [params.eid, asset.id],
+        [params.eid, asset.id]
       )
 
       if (!result) {
-        return errResponse(response, 404, 'not_found', `Relation ${params.eid} not found or already expired for this asset`)
+        return errResponse(
+          response,
+          404,
+          'not_found',
+          `Relation ${params.eid} not found or already expired for this asset`
+        )
       }
 
       return response.json({ id: params.eid, deleted: true })
@@ -1033,7 +1192,7 @@ export default class SemanticsController {
       const resolvedAt = (request.body() || {}).p_resolved_at ?? null
       const { rows } = await db.rawQuery(
         'SELECT semantics.resolve_drift_finding(?, ?) AS resolved',
-        [params.id, resolvedAt],
+        [params.id, resolvedAt]
       )
       return response.json({ id: params.id, resolved: rows[0].resolved })
     } catch (err: any) {

@@ -56,7 +56,10 @@ export default class VoyagerController {
 
       const [countResult, { rows }] = await Promise.all([
         db.rawQuery('SELECT COUNT(*)::int AS total FROM voyager.scan_epoch'),
-        db.rawQuery('SELECT * FROM voyager.scan_epoch ORDER BY started_at DESC LIMIT ? OFFSET ?', [pageSize, offset]),
+        db.rawQuery('SELECT * FROM voyager.scan_epoch ORDER BY started_at DESC LIMIT ? OFFSET ?', [
+          pageSize,
+          offset,
+        ]),
       ])
 
       return response.json({
@@ -73,7 +76,9 @@ export default class VoyagerController {
   /** GET /api/scan-epochs/:id */
   async scanEpoch({ params, response }: HttpContext) {
     try {
-      const { rows: [epoch] } = await db.rawQuery('SELECT * FROM voyager.scan_epoch WHERE id = ?', [params.id])
+      const {
+        rows: [epoch],
+      } = await db.rawQuery('SELECT * FROM voyager.scan_epoch WHERE id = ?', [params.id])
       if (!epoch) return errResponse(response, 404, 'Scan epoch not found', '')
       return response.json(camelCaseRow(epoch))
     } catch (err: any) {
@@ -91,17 +96,29 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.scanEpochId) { clauses.push('scan_epoch_id = ?'); vals.push(q.scanEpochId) }
-      if (q.path) { clauses.push('path ILIKE ?'); vals.push(`%${q.path}%`) }
-      if (q.deviceId) { clauses.push('device_id = ?'); vals.push(q.deviceId) }
-      if (q.inode) { clauses.push('inode = ?'); vals.push(q.inode) }
+      if (q.scanEpochId) {
+        clauses.push('scan_epoch_id = ?')
+        vals.push(q.scanEpochId)
+      }
+      if (q.path) {
+        clauses.push('path ILIKE ?')
+        vals.push(`%${q.path}%`)
+      }
+      if (q.deviceId) {
+        clauses.push('device_id = ?')
+        vals.push(q.deviceId)
+      }
+      if (q.inode) {
+        clauses.push('inode = ?')
+        vals.push(q.inode)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
         db.rawQuery(`SELECT COUNT(*)::int AS total FROM voyager.file_observation ${where}`, vals),
         db.rawQuery(
           `SELECT * FROM voyager.file_observation ${where} ORDER BY discovered_at DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -119,10 +136,11 @@ export default class VoyagerController {
   /** GET /api/observations/files/by-id/:observationId */
   async fileObservationByObsId({ params, response }: HttpContext) {
     try {
-      const { rows: [obs] } = await db.rawQuery(
-        'SELECT * FROM voyager.file_observation WHERE observation_id = ?',
-        [params.observationId],
-      )
+      const {
+        rows: [obs],
+      } = await db.rawQuery('SELECT * FROM voyager.file_observation WHERE observation_id = ?', [
+        params.observationId,
+      ])
       if (!obs) return errResponse(response, 404, 'File observation not found', '')
       return response.json(camelCaseRow(obs))
     } catch (err: any) {
@@ -133,7 +151,9 @@ export default class VoyagerController {
   /** GET /api/observations/files/:id */
   async fileObservation({ params, response }: HttpContext) {
     try {
-      const { rows: [obs] } = await db.rawQuery('SELECT * FROM voyager.file_observation WHERE id = ?', [params.id])
+      const {
+        rows: [obs],
+      } = await db.rawQuery('SELECT * FROM voyager.file_observation WHERE id = ?', [params.id])
       if (!obs) return errResponse(response, 404, 'File observation not found', '')
       return response.json(camelCaseRow(obs))
     } catch (err: any) {
@@ -151,15 +171,24 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.scanEpochId) { clauses.push('scan_epoch_id = ?'); vals.push(q.scanEpochId) }
-      if (q.path) { clauses.push('path ILIKE ?'); vals.push(`%${q.path}%`) }
+      if (q.scanEpochId) {
+        clauses.push('scan_epoch_id = ?')
+        vals.push(q.scanEpochId)
+      }
+      if (q.path) {
+        clauses.push('path ILIKE ?')
+        vals.push(`%${q.path}%`)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
-        db.rawQuery(`SELECT COUNT(*)::int AS total FROM voyager.directory_observation ${where}`, vals),
+        db.rawQuery(
+          `SELECT COUNT(*)::int AS total FROM voyager.directory_observation ${where}`,
+          vals
+        ),
         db.rawQuery(
           `SELECT * FROM voyager.directory_observation ${where} ORDER BY discovered_at DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -184,15 +213,21 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.scanEpochId) { clauses.push('scan_epoch_id = ?'); vals.push(q.scanEpochId) }
-      if (q.structureType) { clauses.push("structure->>'type' = ?"); vals.push(q.structureType) }
+      if (q.scanEpochId) {
+        clauses.push('scan_epoch_id = ?')
+        vals.push(q.scanEpochId)
+      }
+      if (q.structureType) {
+        clauses.push("structure->>'type' = ?")
+        vals.push(q.structureType)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
         db.rawQuery(`SELECT COUNT(*)::int AS total FROM voyager.topology_signal ${where}`, vals),
         db.rawQuery(
           `SELECT * FROM voyager.topology_signal ${where} ORDER BY discovered_at DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -210,7 +245,9 @@ export default class VoyagerController {
   /** GET /api/topology/signals/:id */
   async topologySignal({ params, response }: HttpContext) {
     try {
-      const { rows: [sig] } = await db.rawQuery('SELECT * FROM voyager.topology_signal WHERE id = ?', [params.id])
+      const {
+        rows: [sig],
+      } = await db.rawQuery('SELECT * FROM voyager.topology_signal WHERE id = ?', [params.id])
       if (!sig) return errResponse(response, 404, 'Topology signal not found', '')
       return response.json(camelCaseRow(sig))
     } catch (err: any) {
@@ -228,15 +265,24 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.evidenceType) { clauses.push("evidence->>'type' = ?"); vals.push(q.evidenceType) }
-      if (q.minConfidence) { clauses.push('confidence >= ?'); vals.push(q.minConfidence) }
+      if (q.evidenceType) {
+        clauses.push("evidence->>'type' = ?")
+        vals.push(q.evidenceType)
+      }
+      if (q.minConfidence) {
+        clauses.push('confidence >= ?')
+        vals.push(q.minConfidence)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
-        db.rawQuery(`SELECT COUNT(*)::int AS total FROM voyager.observation_edge_hint ${where}`, vals),
+        db.rawQuery(
+          `SELECT COUNT(*)::int AS total FROM voyager.observation_edge_hint ${where}`,
+          vals
+        ),
         db.rawQuery(
           `SELECT * FROM voyager.observation_edge_hint ${where} ORDER BY discovered_at DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -261,15 +307,21 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.minStability) { clauses.push('stability_score >= ?'); vals.push(q.minStability) }
-      if (q.canonicalPath) { clauses.push("state->>'canonical_path' ILIKE ?"); vals.push(`%${q.canonicalPath}%`) }
+      if (q.minStability) {
+        clauses.push('stability_score >= ?')
+        vals.push(q.minStability)
+      }
+      if (q.canonicalPath) {
+        clauses.push("state->>'canonical_path' ILIKE ?")
+        vals.push(`%${q.canonicalPath}%`)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
         db.rawQuery(`SELECT COUNT(*)::int AS total FROM voyager.entity ${where}`, vals),
         db.rawQuery(
           `SELECT * FROM voyager.entity ${where} ORDER BY stability_score DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -287,15 +339,14 @@ export default class VoyagerController {
   /** GET /api/entities/by-id/:entityId */
   async entityByEntityId({ params, response }: HttpContext) {
     try {
-      const { rows: [ent] } = await db.rawQuery(
-        'SELECT * FROM voyager.entity WHERE entity_id = ?',
-        [params.entityId],
-      )
+      const {
+        rows: [ent],
+      } = await db.rawQuery('SELECT * FROM voyager.entity WHERE entity_id = ?', [params.entityId])
       if (!ent) return errResponse(response, 404, 'Entity not found', '')
 
       const { rows: drifts } = await db.rawQuery(
         'SELECT * FROM voyager.entity_drift WHERE entity_id = ? ORDER BY discovered_at DESC',
-        [ent.id],
+        [ent.id]
       )
 
       return response.json({
@@ -310,12 +361,14 @@ export default class VoyagerController {
   /** GET /api/entities/:id */
   async entity({ params, response }: HttpContext) {
     try {
-      const { rows: [ent] } = await db.rawQuery('SELECT * FROM voyager.entity WHERE id = ?', [params.id])
+      const {
+        rows: [ent],
+      } = await db.rawQuery('SELECT * FROM voyager.entity WHERE id = ?', [params.id])
       if (!ent) return errResponse(response, 404, 'Entity not found', '')
 
       const { rows: drifts } = await db.rawQuery(
         'SELECT * FROM voyager.entity_drift WHERE entity_id = ? ORDER BY discovered_at DESC',
-        [params.id],
+        [params.id]
       )
 
       return response.json({
@@ -337,10 +390,22 @@ export default class VoyagerController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (q.spanType) { clauses.push('span_type = ?'); vals.push(q.spanType) }
-      if (q.markdownRole) { clauses.push('markdown_role = ?'); vals.push(q.markdownRole) }
-      if (q.minConfidence) { clauses.push('confidence >= ?'); vals.push(q.minConfidence) }
-      if (q.observationId) { clauses.push('observation_id = ?'); vals.push(q.observationId) }
+      if (q.spanType) {
+        clauses.push('span_type = ?')
+        vals.push(q.spanType)
+      }
+      if (q.markdownRole) {
+        clauses.push('markdown_role = ?')
+        vals.push(q.markdownRole)
+      }
+      if (q.minConfidence) {
+        clauses.push('confidence >= ?')
+        vals.push(q.minConfidence)
+      }
+      if (q.observationId) {
+        clauses.push('observation_id = ?')
+        vals.push(q.observationId)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [countResult, { rows }] = await Promise.all([
@@ -351,7 +416,7 @@ export default class VoyagerController {
                   provenance, created_at
            FROM voyager.metadata_span ${where}
            ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-          [...vals, pageSize, offset],
+          [...vals, pageSize, offset]
         ),
       ])
 
@@ -369,12 +434,14 @@ export default class VoyagerController {
   /** GET /api/spans/:id */
   async span({ params, response }: HttpContext) {
     try {
-      const { rows: [span] } = await db.rawQuery(
+      const {
+        rows: [span],
+      } = await db.rawQuery(
         `SELECT id, span_id, observation_id, span_type, text, start_pos, end_pos,
                 confidence, markdown_role, discourse_role, event_candidate,
                 provenance, created_at
          FROM voyager.metadata_span WHERE id = ?`,
-        [params.id],
+        [params.id]
       )
       if (!span) return errResponse(response, 404, 'Metadata span not found', '')
       return response.json(camelCaseRow(span))
@@ -393,8 +460,14 @@ export default class VoyagerController {
         ['edge_hints', 'SELECT COUNT(*)::int FROM voyager.observation_edge_hint'],
         ['metadata_spans', 'SELECT COUNT(*)::int FROM voyager.metadata_span'],
         ['scan_epochs', 'SELECT COUNT(*)::int FROM voyager.scan_epoch'],
-        ['latest_epoch', 'SELECT id, status, started_at FROM voyager.scan_epoch ORDER BY started_at DESC LIMIT 1'],
-        ['span_types', 'SELECT span_type, COUNT(*)::int FROM voyager.metadata_span GROUP BY span_type ORDER BY count DESC'],
+        [
+          'latest_epoch',
+          'SELECT id, status, started_at FROM voyager.scan_epoch ORDER BY started_at DESC LIMIT 1',
+        ],
+        [
+          'span_types',
+          'SELECT span_type, COUNT(*)::int FROM voyager.metadata_span GROUP BY span_type ORDER BY count DESC',
+        ],
       ]
 
       const stats: Record<string, any> = {}

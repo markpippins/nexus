@@ -82,8 +82,14 @@ export function getRedis(): Redis {
       healBound = true
       redis.on('ready', () => {
         syncAll()
-          .then((r) => logger.info(`[prompt-sync] auto-sync on Redis ready: ${r.prompts} prompts, ${r.tasks} tasks`))
-          .catch((err: Error) => logger.warn(`[prompt-sync] auto-sync on Redis ready failed: ${err.message}`))
+          .then((r) =>
+            logger.info(
+              `[prompt-sync] auto-sync on Redis ready: ${r.prompts} prompts, ${r.tasks} tasks`
+            )
+          )
+          .catch((err: Error) =>
+            logger.warn(`[prompt-sync] auto-sync on Redis ready failed: ${err.message}`)
+          )
       })
     }
   }
@@ -127,7 +133,13 @@ export async function syncAll(): Promise<{
     pipeline.set(PROC_KEY(p.role, p.slug), JSON.stringify(card))
 
     const idx = rolePromptIdx.get(p.role) || []
-    idx.push({ slug: p.slug, title: p.title, version: p.version, tags: p.tags, updated_at: p.updated_at })
+    idx.push({
+      slug: p.slug,
+      title: p.title,
+      version: p.version,
+      tags: p.tags,
+      updated_at: p.updated_at,
+    })
     rolePromptIdx.set(p.role, idx)
   }
 

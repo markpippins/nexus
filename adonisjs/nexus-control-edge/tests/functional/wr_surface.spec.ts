@@ -54,7 +54,14 @@ test.group('vision work-request read path (P1-1 depth)', () => {
     const res = await client.get(`/vision/work-requests/${TEST_WR_ID}`)
     res.assertStatus(200)
     res.assert!.properties(res.body().work_request, [
-      'id', 'wr_id', 'work_request_uuid', 'dco_json', 'context', 'status', 'title', 'updated_at',
+      'id',
+      'wr_id',
+      'work_request_uuid',
+      'dco_json',
+      'context',
+      'status',
+      'title',
+      'updated_at',
     ])
     res.assert!.equal(res.body().work_request.wr_id, TEST_WR_ID)
   })
@@ -83,7 +90,9 @@ test.group('vision receipts (P1-1 depth)', () => {
     res.assertBodyContains({ ok: false })
   })
 
-  test('GET /vision/receipts?planId= returns the receipts array (possibly empty)', async ({ client }) => {
+  test('GET /vision/receipts?planId= returns the receipts array (possibly empty)', async ({
+    client,
+  }) => {
     const res = await client.get('/vision/receipts').qs({ planId: 'plan-p11-depth-nonexistent' })
     res.assertStatus(200)
     res.assert!.properties(res.body(), ['ok', 'receipts'])

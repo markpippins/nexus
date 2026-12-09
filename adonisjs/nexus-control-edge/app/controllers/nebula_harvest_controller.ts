@@ -2,10 +2,22 @@ import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { q, qT, toEpochMs, camelCaseRow, parsePagination, normalizeStatus, STATUS_CANONICAL, REQ_TYPES, isUuid, hasPlanRef, createSpawnsPlanCrossRef, upsertHarvestContextTab } from '../services/nebula_helpers.js'
+import {
+  q,
+  qT,
+  toEpochMs,
+  camelCaseRow,
+  parsePagination,
+  normalizeStatus,
+  STATUS_CANONICAL,
+  REQ_TYPES,
+  isUuid,
+  hasPlanRef,
+  createSpawnsPlanCrossRef,
+  upsertHarvestContextTab,
+} from '../services/nebula_helpers.js'
 
 const execFileAsync = promisify(execFile)
-
 
 /**
  * nebula-srv (Wave 3.1) — harvest pipeline domain.
@@ -37,7 +49,16 @@ export default class NebulaHarvestController {
       const sort = (qs.sort as string) || 'created_at'
       const { page, pageSize } = parsePagination(qs)
 
-      const validSorts = ['candidate_count', 'code_blocks', 'turns', 'block_density', 'collaboration', 'created_at', 'tag_frequency', 'keyword_hits']
+      const validSorts = [
+        'candidate_count',
+        'code_blocks',
+        'turns',
+        'block_density',
+        'collaboration',
+        'created_at',
+        'tag_frequency',
+        'keyword_hits',
+      ]
       if (!validSorts.includes(sort)) {
         response.status(400).json({ error: `sort must be one of: ${validSorts.join(', ')}` })
         return
@@ -45,22 +66,26 @@ export default class NebulaHarvestController {
 
       const sortExpr: Record<string, string> = {
         candidate_count: 'COALESCE(h.total_candidates, 0)',
-        code_blocks:      "COALESCE((h.docklang #>> '{stats,by_type,code}')\n::int, 0)",
-        turns:            'COALESCE(jsonb_array_length(h.docklang -> \'discourse_units\'), 0)',
-        block_density:    "CASE WHEN jsonb_array_length(h.docklang -> 'discourse_units') > 0 THEN (h.docklang #>> '{stats,total_blocks}')::numeric / jsonb_array_length(h.docklang -> 'discourse_units') ELSE 0 END",
-        collaboration:    "(SELECT count(*) FROM jsonb_array_elements(h.docklang -> 'discourse_units') du WHERE du #>> '{heading}' ILIKE '%— user%' OR du #>> '{heading}' ILIKE '%- user%')",
-        created_at:       'h.created_at',
-        tag_frequency:    `(SELECT COALESCE(sum(f.tc), 0)
+        code_blocks: "COALESCE((h.docklang #>> '{stats,by_type,code}')\n::int, 0)",
+        turns: "COALESCE(jsonb_array_length(h.docklang -> 'discourse_units'), 0)",
+        block_density:
+          "CASE WHEN jsonb_array_length(h.docklang -> 'discourse_units') > 0 THEN (h.docklang #>> '{stats,total_blocks}')::numeric / jsonb_array_length(h.docklang -> 'discourse_units') ELSE 0 END",
+        collaboration:
+          "(SELECT count(*) FROM jsonb_array_elements(h.docklang -> 'discourse_units') du WHERE du #>> '{heading}' ILIKE '%— user%' OR du #>> '{heading}' ILIKE '%- user%')",
+        created_at: 'h.created_at',
+        tag_frequency: `(SELECT COALESCE(sum(f.tc), 0)
            FROM unnest(h.tags) tg
            JOIN (SELECT t AS tag, count(*) AS tc FROM nebula.harvests h2, unnest(h2.tags) AS t GROUP BY t) f
              ON f.tag = tg)`,
-        keyword_hits:     `(SELECT count(*) FROM jsonb_array_elements(h.docklang -> 'discourse_units') du
+        keyword_hits: `(SELECT count(*) FROM jsonb_array_elements(h.docklang -> 'discourse_units') du
             WHERE du #>> '{body}' ILIKE '%' || $1 || '%')`,
       }
 
       const keyword = qs.keyword as string | undefined
       if (sort === 'keyword_hits' && !keyword) {
-        response.status(400).json({ error: 'keyword query parameter is required when sort=keyword_hits' })
+        response
+          .status(400)
+          .json({ error: 'keyword query parameter is required when sort=keyword_hits' })
         return
       }
 
@@ -68,29 +93,59 @@ export default class NebulaHarvestController {
       const filterParams: any[] = []
       const params: any[] = []
       let pi = 1
-      if (sort === 'keyword_hits' && keyword) { params.push(keyword); pi++ }
-      if (model) { clauses.push(`h.model = $${pi++}`); params.push(model); filterParams.push(model) }
-      if (version) { clauses.push(`h.version = $${pi++}`); params.push(parseInt(version)); filterParams.push(parseInt(version)) }
-      if (sourceHash) { clauses.push(`h.source_hash = $${pi++}`); params.push(sourceHash); filterParams.push(sourceHash) }
-      if (level) { clauses.push(`h.level = $${pi++}`); params.push(parseInt(level)); filterParams.push(parseInt(level)) }
-      if (visibilityScope) { clauses.push(`h.visibility_scope = $${pi++}`); params.push(visibilityScope); filterParams.push(visibilityScope) }
-      if (tag) { clauses.push(`$${pi++} = ANY(h.tags)`); params.push(tag); filterParams.push(tag) }
+      if (sort === 'keyword_hits' && keyword) {
+        params.push(keyword)
+        pi++
+      }
+      if (model) {
+        clauses.push(`h.model = $${pi++}`)
+        params.push(model)
+        filterParams.push(model)
+      }
+      if (version) {
+        clauses.push(`h.version = $${pi++}`)
+        params.push(Number.parseInt(version))
+        filterParams.push(Number.parseInt(version))
+      }
+      if (sourceHash) {
+        clauses.push(`h.source_hash = $${pi++}`)
+        params.push(sourceHash)
+        filterParams.push(sourceHash)
+      }
+      if (level) {
+        clauses.push(`h.level = $${pi++}`)
+        params.push(Number.parseInt(level))
+        filterParams.push(Number.parseInt(level))
+      }
+      if (visibilityScope) {
+        clauses.push(`h.visibility_scope = $${pi++}`)
+        params.push(visibilityScope)
+        filterParams.push(visibilityScope)
+      }
+      if (tag) {
+        clauses.push(`$${pi++} = ANY(h.tags)`)
+        params.push(tag)
+        filterParams.push(tag)
+      }
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
-      const countWhere = clauses.length > 0
-        ? 'WHERE ' + clauses.map((c, i) => c.replace(/\$\d+/, `$${i + 1}`)).join(' AND ')
-        : ''
+      const countWhere =
+        clauses.length > 0
+          ? 'WHERE ' + clauses.map((c, i) => c.replace(/\$\d+/, `$${i + 1}`)).join(' AND ')
+          : ''
 
       // Replace the injected $n placeholders in sortExpr with knex ? at the
       // end — the dataQuery uses $1 for keyword already; we keep SQL verbatim
       // and let toKnex() convert. The sort expression's `?` for keyword is
       // bound via params[0] when sort=keyword_hits.
-      const keywordExpr = sort === 'keyword_hits'
-        ? `(SELECT count(*) FROM jsonb_array_elements(s.docklang -> 'discourse_units') du WHERE du #>> '{body}' ILIKE '%' || $1 || '%') AS keyword_hits`
-        : '0::bigint AS keyword_hits'
-      const tagFreqExpr = sort === 'tag_frequency'
-        ? `(SELECT COALESCE(sum(freq), 0) FROM (SELECT count(*) AS freq FROM nebula.harvests h2, unnest(h2.tags) AS t WHERE t = ANY(s.tags) GROUP BY t) sub) AS tag_frequency`
-        : '0::bigint AS tag_frequency'
+      const keywordExpr =
+        sort === 'keyword_hits'
+          ? `(SELECT count(*) FROM jsonb_array_elements(s.docklang -> 'discourse_units') du WHERE du #>> '{body}' ILIKE '%' || $1 || '%') AS keyword_hits`
+          : '0::bigint AS keyword_hits'
+      const tagFreqExpr =
+        sort === 'tag_frequency'
+          ? `(SELECT COALESCE(sum(freq), 0) FROM (SELECT count(*) AS freq FROM nebula.harvests h2, unnest(h2.tags) AS t WHERE t = ANY(s.tags) GROUP BY t) sub) AS tag_frequency`
+          : '0::bigint AS tag_frequency'
 
       const dataQuery = `
         SELECT s.id, s.source_path, s.source_filename, s.model,
@@ -127,7 +182,7 @@ export default class NebulaHarvestController {
       ])
 
       const items = dataResult.rows.map(camelCaseRow)
-      const total = parseInt(countResult.rows[0].total, 10)
+      const total = Number.parseInt(countResult.rows[0].total, 10)
       response.json({ items, harvests: items, total, count: total, page, pageSize, sort })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -177,7 +232,9 @@ export default class NebulaHarvestController {
         GROUP BY t ORDER BY cnt DESC LIMIT 20
       `)
 
-      const { rows: [totals] } = await q(
+      const {
+        rows: [totals],
+      } = await q(
         'SELECT count(*) AS total_harvests, sum(total_candidates)::int AS total_candidates, avg(total_candidates)::numeric(5,1) AS avg_candidates_per_harvest FROM nebula.harvests'
       )
 
@@ -197,7 +254,9 @@ export default class NebulaHarvestController {
   async getHarvest({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM nebula.harvests WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.harvests WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Harvest not found' })
         return
@@ -213,7 +272,9 @@ export default class NebulaHarvestController {
   async harvestTranscript({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [harvest] } = await q(
+      const {
+        rows: [harvest],
+      } = await q(
         `SELECT id, source_filename, docklang #>> '{meta,title}' AS title FROM nebula.harvests WHERE id = ?`,
         [id]
       )
@@ -222,7 +283,8 @@ export default class NebulaHarvestController {
         return
       }
 
-      const { rows: units } = await q(`
+      const { rows: units } = await q(
+        `
         SELECT
           (du_elem #>> '{provenance,turn_index}')::int AS turn_index,
           du_elem #>> '{heading}' AS heading,
@@ -243,12 +305,15 @@ export default class NebulaHarvestController {
         WHERE h.id = ? AND h.docklang IS NOT NULL AND jsonb_exists(h.docklang, 'discourse_units')
         GROUP BY turn_index, heading, role, body, block_count
         ORDER BY turn_index
-      `, [id])
-
-      const { rows: [stats] } = await q(
-        "SELECT h.docklang -> 'stats' AS stats FROM nebula.harvests h WHERE h.id = ?",
+      `,
         [id]
       )
+
+      const {
+        rows: [stats],
+      } = await q("SELECT h.docklang -> 'stats' AS stats FROM nebula.harvests h WHERE h.id = ?", [
+        id,
+      ])
 
       const { rows: candidates } = await q(
         'SELECT id, title, status, completed, system_id, intent_description FROM nebula.harvest_candidates WHERE harvest_id = ? ORDER BY created_at',
@@ -322,7 +387,9 @@ export default class NebulaHarvestController {
         response.status(400).json({ error: `status must be one of: ${validStatuses.join(', ')}` })
         return
       }
-      const { rows: [result] } = await q('SELECT nebula.set_candidate_status(?, ?) AS result', [id, status])
+      const {
+        rows: [result],
+      } = await q('SELECT nebula.set_candidate_status(?, ?) AS result', [id, status])
       response.json({ ok: true, result: result?.result })
     } catch (e: any) {
       const { status, body } = err(e, 400)
@@ -352,14 +419,31 @@ export default class NebulaHarvestController {
     const trx = await db.transaction()
     try {
       const body = request.body()
-      const { sourcePath, sourceFilename, model, totalCandidates, candidates, sourceText, tags, metadata, level, visibilityScope, sourceHash, fileSize, runMetadata, docklang } = body
+      const {
+        sourcePath,
+        sourceFilename,
+        model,
+        totalCandidates,
+        candidates,
+        sourceText,
+        tags,
+        metadata,
+        level,
+        visibilityScope,
+        sourceHash,
+        fileSize,
+        runMetadata,
+        docklang,
+      } = body
       if (!sourcePath) {
         await trx.rollback()
         response.status(400).json({ error: 'sourcePath is required' })
         return
       }
 
-      const { rows: [row] } = await qT(
+      const {
+        rows: [row],
+      } = await qT(
         trx,
         `INSERT INTO nebula.harvests (source_path, source_filename, model, total_candidates, candidates, source_text, tags, metadata, level, visibility_scope, source_hash, file_size, run_metadata, docklang)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
@@ -414,8 +498,16 @@ export default class NebulaHarvestController {
     const trx = await db.transaction()
     try {
       const { id } = request.params()
-      await qT(trx, 'UPDATE nebula.harvest_candidates SET valid_until = now() WHERE harvest_id = ? AND valid_until > now()', [id])
-      const { rowCount } = await qT(trx, 'UPDATE nebula.harvests SET valid_until = now() WHERE id = ? AND valid_until > now()', [id])
+      await qT(
+        trx,
+        'UPDATE nebula.harvest_candidates SET valid_until = now() WHERE harvest_id = ? AND valid_until > now()',
+        [id]
+      )
+      const { rowCount } = await qT(
+        trx,
+        'UPDATE nebula.harvests SET valid_until = now() WHERE id = ? AND valid_until > now()',
+        [id]
+      )
       if (rowCount === 0) {
         await trx.rollback()
         response.status(404).json({ error: 'Harvest not found' })
@@ -467,7 +559,15 @@ export default class NebulaHarvestController {
           [planRef]
         ),
       ])
-      response.json({ planRef, items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        planRef,
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -483,10 +583,22 @@ export default class NebulaHarvestController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (harvestId) { clauses.push('hc.harvest_id = ?'); vals.push(harvestId) }
-      if (systemId) { clauses.push('hc.system_id = ?'); vals.push(systemId) }
-      if (subsystemId) { clauses.push('hc.subsystem_id = ?'); vals.push(subsystemId) }
-      if (featureId) { clauses.push('hc.feature_id = ?'); vals.push(featureId) }
+      if (harvestId) {
+        clauses.push('hc.harvest_id = ?')
+        vals.push(harvestId)
+      }
+      if (systemId) {
+        clauses.push('hc.system_id = ?')
+        vals.push(systemId)
+      }
+      if (subsystemId) {
+        clauses.push('hc.subsystem_id = ?')
+        vals.push(subsystemId)
+      }
+      if (featureId) {
+        clauses.push('hc.feature_id = ?')
+        vals.push(featureId)
+      }
 
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
@@ -513,7 +625,7 @@ export default class NebulaHarvestController {
       ])
 
       const items = dataResult.rows.map(camelCaseRow)
-      const total = parseInt(countResult.rows[0].total, 10)
+      const total = Number.parseInt(countResult.rows[0].total, 10)
       response.json({ items, candidates: items, total, count: total, page, pageSize })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -525,7 +637,9 @@ export default class NebulaHarvestController {
   async getHarvestCandidate({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Harvest candidate not found' })
         return
@@ -546,10 +660,22 @@ export default class NebulaHarvestController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (harvestId) { clauses.push('hc.harvest_id = ?'); vals.push(harvestId) }
-      if (systemId) { clauses.push('hc.system_id = ?'); vals.push(systemId) }
-      if (subsystemId) { clauses.push('hc.subsystem_id = ?'); vals.push(subsystemId) }
-      if (featureId) { clauses.push('hc.feature_id = ?'); vals.push(featureId) }
+      if (harvestId) {
+        clauses.push('hc.harvest_id = ?')
+        vals.push(harvestId)
+      }
+      if (systemId) {
+        clauses.push('hc.system_id = ?')
+        vals.push(systemId)
+      }
+      if (subsystemId) {
+        clauses.push('hc.subsystem_id = ?')
+        vals.push(subsystemId)
+      }
+      if (featureId) {
+        clauses.push('hc.feature_id = ?')
+        vals.push(featureId)
+      }
 
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
@@ -576,7 +702,7 @@ export default class NebulaHarvestController {
       ])
 
       const items = dataResult.rows.map(camelCaseRow)
-      const total = parseInt(countResult.rows[0].total, 10)
+      const total = Number.parseInt(countResult.rows[0].total, 10)
       response.json({ items, total, page, pageSize, limit, offset })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -588,7 +714,9 @@ export default class NebulaHarvestController {
   async getCandidateAlias({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Candidate not found' })
         return
@@ -606,27 +734,92 @@ export default class NebulaHarvestController {
     try {
       const { id } = request.params()
       const body = request.body()
-      const { title, intentDescription, status, systemId, subsystemId, featureId, tags, planRef, workRequestId, completed,
-              type, designRationale, provenanceBlockIndices, needsNewNode, proposedParent, proposedName, placementReason } = body
+      const {
+        title,
+        intentDescription,
+        status,
+        systemId,
+        subsystemId,
+        featureId,
+        tags,
+        planRef,
+        workRequestId,
+        completed,
+        type,
+        designRationale,
+        provenanceBlockIndices,
+        needsNewNode,
+        proposedParent,
+        proposedName,
+        placementReason,
+      } = body
 
       const sets: string[] = []
       const vals: any[] = []
-      if (title !== undefined) { sets.push('title = ?'); vals.push(title) }
-      if (intentDescription !== undefined) { sets.push('intent_description = ?'); vals.push(intentDescription) }
-      if (status !== undefined) { sets.push('status = ?'); vals.push(status) }
-      if (systemId !== undefined) { sets.push('system_id = ?'); vals.push(systemId) }
-      if (subsystemId !== undefined) { sets.push('subsystem_id = ?'); vals.push(subsystemId) }
-      if (featureId !== undefined) { sets.push('feature_id = ?'); vals.push(featureId) }
-      if (tags !== undefined) { sets.push('tags = ?'); vals.push(tags) }
-      if (workRequestId !== undefined) { sets.push('work_request_id = ?'); vals.push(workRequestId) }
-      if (completed !== undefined) { sets.push('completed = ?'); vals.push(completed) }
-      if (type !== undefined) { sets.push('type = ?'); vals.push(type) }
-      if (designRationale !== undefined) { sets.push('design_rationale = ?'); vals.push(JSON.stringify(designRationale)) }
-      if (provenanceBlockIndices !== undefined) { sets.push('provenance_block_indices = ?'); vals.push(JSON.stringify(provenanceBlockIndices)) }
-      if (needsNewNode !== undefined) { sets.push('needs_new_node = ?'); vals.push(needsNewNode) }
-      if (proposedParent !== undefined) { sets.push('proposed_parent = ?'); vals.push(proposedParent) }
-      if (proposedName !== undefined) { sets.push('proposed_name = ?'); vals.push(proposedName) }
-      if (placementReason !== undefined) { sets.push('placement_reason = ?'); vals.push(placementReason) }
+      if (title !== undefined) {
+        sets.push('title = ?')
+        vals.push(title)
+      }
+      if (intentDescription !== undefined) {
+        sets.push('intent_description = ?')
+        vals.push(intentDescription)
+      }
+      if (status !== undefined) {
+        sets.push('status = ?')
+        vals.push(status)
+      }
+      if (systemId !== undefined) {
+        sets.push('system_id = ?')
+        vals.push(systemId)
+      }
+      if (subsystemId !== undefined) {
+        sets.push('subsystem_id = ?')
+        vals.push(subsystemId)
+      }
+      if (featureId !== undefined) {
+        sets.push('feature_id = ?')
+        vals.push(featureId)
+      }
+      if (tags !== undefined) {
+        sets.push('tags = ?')
+        vals.push(tags)
+      }
+      if (workRequestId !== undefined) {
+        sets.push('work_request_id = ?')
+        vals.push(workRequestId)
+      }
+      if (completed !== undefined) {
+        sets.push('completed = ?')
+        vals.push(completed)
+      }
+      if (type !== undefined) {
+        sets.push('type = ?')
+        vals.push(type)
+      }
+      if (designRationale !== undefined) {
+        sets.push('design_rationale = ?')
+        vals.push(JSON.stringify(designRationale))
+      }
+      if (provenanceBlockIndices !== undefined) {
+        sets.push('provenance_block_indices = ?')
+        vals.push(JSON.stringify(provenanceBlockIndices))
+      }
+      if (needsNewNode !== undefined) {
+        sets.push('needs_new_node = ?')
+        vals.push(needsNewNode)
+      }
+      if (proposedParent !== undefined) {
+        sets.push('proposed_parent = ?')
+        vals.push(proposedParent)
+      }
+      if (proposedName !== undefined) {
+        sets.push('proposed_name = ?')
+        vals.push(proposedName)
+      }
+      if (placementReason !== undefined) {
+        sets.push('placement_reason = ?')
+        vals.push(placementReason)
+      }
 
       const planRefProvided = hasPlanRef(planRef)
       const hasChanges = sets.length > 0 || planRefProvided
@@ -639,7 +832,11 @@ export default class NebulaHarvestController {
       let row: any
       if (sets.length > 0) {
         vals.push(id)
-        const result = await qT(trx, `UPDATE nebula.harvest_candidates SET ${sets.join(', ')} WHERE id = ? RETURNING *`, vals)
+        const result = await qT(
+          trx,
+          `UPDATE nebula.harvest_candidates SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
+          vals
+        )
         row = result.rows[0]
       } else {
         const result = await qT(trx, 'SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
@@ -703,14 +900,18 @@ export default class NebulaHarvestController {
         return
       }
 
-      const { rows: [candidate] } = await qT(trx, 'SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
+      const {
+        rows: [candidate],
+      } = await qT(trx, 'SELECT * FROM nebula.harvest_candidates WHERE id = ?', [id])
       if (!candidate) {
         await trx.rollback()
         response.status(404).json({ error: 'Harvest candidate not found' })
         return
       }
 
-      const { rows: [updatedCandidate] } = await qT(
+      const {
+        rows: [updatedCandidate],
+      } = await qT(
         trx,
         `UPDATE nebula.harvest_candidates
          SET system_id = ?, subsystem_id = ?, feature_id = ?
@@ -727,15 +928,34 @@ export default class NebulaHarvestController {
       const normalizedStatus = normalizeStatus(status)
       if (!normalizedStatus) {
         await trx.rollback()
-        response.status(400).json({ error: `status, if provided, must be one of: ${Array.from(STATUS_CANONICAL).join(', ')}` })
+        response.status(400).json({
+          error: `status, if provided, must be one of: ${Array.from(STATUS_CANONICAL).join(', ')}`,
+        })
         return
       }
       const planRefStr = hasPlanRef(planRef) ? String(planRef).trim() : null
-      const { rows: [requirement] } = await qT(
+      const {
+        rows: [requirement],
+      } = await qT(
         trx,
         `INSERT INTO requirements (system_id, subsystem_id, feature_id, title, description, status, priority, start_date, completion_date, parent_id, req_type, acceptance_criteria, candidate_id, conduit_plan_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        [systemId, subsystemId, featureId, reqTitle, reqDescription, normalizedStatus, priority, null, null, parentId, reqType, acceptanceCriteria ? JSON.stringify(acceptanceCriteria) : null, candidate.id, planRefStr]
+        [
+          systemId,
+          subsystemId,
+          featureId,
+          reqTitle,
+          reqDescription,
+          normalizedStatus,
+          priority,
+          null,
+          null,
+          parentId,
+          reqType,
+          acceptanceCriteria ? JSON.stringify(acceptanceCriteria) : null,
+          candidate.id,
+          planRefStr,
+        ]
       )
 
       const crossRef = await createSpawnsPlanCrossRef(trx, candidate.id, planRef, {
@@ -764,7 +984,14 @@ export default class NebulaHarvestController {
           conduitPlanId: requirement.conduit_plan_id,
         },
         crossReference: crossRef
-          ? { ...toEpochMs(crossRef, 'created_at'), sourceType: crossRef.source_type, sourceId: crossRef.source_id, targetType: crossRef.target_type, targetId: crossRef.target_id, relType: crossRef.rel_type }
+          ? {
+              ...toEpochMs(crossRef, 'created_at'),
+              sourceType: crossRef.source_type,
+              sourceId: crossRef.source_id,
+              targetType: crossRef.target_type,
+              targetId: crossRef.target_id,
+              relType: crossRef.rel_type,
+            }
           : null,
       })
     } catch (e: any) {
@@ -779,27 +1006,52 @@ export default class NebulaHarvestController {
     const trx = await db.transaction()
     try {
       const body = request.body()
-      const { harvestId, title, intentDescription, implementationNotes, codeSnippets, openQuestions, tags, status, systemId, subsystemId, featureId, planRef,
-              type, designRationale, provenanceBlockIndices, needsNewNode, proposedParent, proposedName, placementReason } = body
+      const {
+        harvestId,
+        title,
+        intentDescription,
+        implementationNotes,
+        codeSnippets,
+        openQuestions,
+        tags,
+        status,
+        systemId,
+        subsystemId,
+        featureId,
+        planRef,
+        type,
+        designRationale,
+        provenanceBlockIndices,
+        needsNewNode,
+        proposedParent,
+        proposedName,
+        placementReason,
+      } = body
       if (!harvestId || !title) {
         await trx.rollback()
         response.status(400).json({ error: 'harvestId and title are required' })
         return
       }
 
-      const { rows: [row] } = await qT(
+      const {
+        rows: [row],
+      } = await qT(
         trx,
         `INSERT INTO nebula.harvest_candidates (harvest_id, title, intent_description, implementation_notes, code_snippets, open_questions, tags, status, system_id, subsystem_id, feature_id,
                                                type, design_rationale, provenance_block_indices, needs_new_node, proposed_parent, proposed_name, placement_reason)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         [
-          harvestId, title,
+          harvestId,
+          title,
           intentDescription || null,
           JSON.stringify(implementationNotes || []),
           JSON.stringify(codeSnippets || []),
           JSON.stringify(openQuestions || []),
-          tags || [], status || null,
-          systemId || null, subsystemId || null, featureId || null,
+          tags || [],
+          status || null,
+          systemId || null,
+          subsystemId || null,
+          featureId || null,
           type || 'requirement',
           JSON.stringify(designRationale || []),
           JSON.stringify(provenanceBlockIndices || []),
@@ -834,7 +1086,9 @@ export default class NebulaHarvestController {
   async linkSpecRequirements({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [spec] } = await q('SELECT id, item_snapshot FROM nebula.specifications WHERE id = ?', [id])
+      const {
+        rows: [spec],
+      } = await q('SELECT id, item_snapshot FROM nebula.specifications WHERE id = ?', [id])
       if (!spec) {
         response.status(404).json({ error: 'Specification not found' })
         return
@@ -856,7 +1110,10 @@ export default class NebulaHarvestController {
         return
       }
 
-      const { rows: reqs } = await q('SELECT id, title FROM nebula.requirements WHERE candidate_id = ANY(?::uuid[])', [candidateIds])
+      const { rows: reqs } = await q(
+        'SELECT id, title FROM nebula.requirements WHERE candidate_id = ANY(?::uuid[])',
+        [candidateIds]
+      )
 
       let linked = 0
       const trx = await db.transaction()
@@ -888,7 +1145,12 @@ export default class NebulaHarvestController {
         throw txErr
       }
 
-      response.json({ ok: true, linked, candidate_count: candidateIds.length, requirement_count: reqs.length })
+      response.json({
+        ok: true,
+        linked,
+        candidate_count: candidateIds.length,
+        requirement_count: reqs.length,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -920,7 +1182,14 @@ export default class NebulaHarvestController {
         ),
         q('SELECT COUNT(*)::int AS total FROM nebula.agendas'),
       ])
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -931,7 +1200,9 @@ export default class NebulaHarvestController {
   async getAgenda({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `SELECT a.*,
                 (SELECT jsonb_agg(jsonb_build_object(
                   'id', ai.id, 'source_type', ai.source_type, 'source_id', ai.source_id,
@@ -1001,7 +1272,14 @@ export default class NebulaHarvestController {
         a.item_count = agendaItems.length
       }
 
-      response.json({ items, total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items,
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1009,11 +1287,17 @@ export default class NebulaHarvestController {
   }
 
   /** GET /api/systems/:id/agendas */
-  async systemAgendas(ctx: HttpContext, response: any) { return this.scopedAgendas(ctx, response, 'system_id') }
+  async systemAgendas(ctx: HttpContext, response: any) {
+    return this.scopedAgendas(ctx, response, 'system_id')
+  }
   /** GET /api/subsystems/:id/agendas */
-  async subsystemAgendas(ctx: HttpContext, response: any) { return this.scopedAgendas(ctx, response, 'subsystem_id') }
+  async subsystemAgendas(ctx: HttpContext, response: any) {
+    return this.scopedAgendas(ctx, response, 'subsystem_id')
+  }
   /** GET /api/features/:id/agendas */
-  async featureAgendas(ctx: HttpContext, response: any) { return this.scopedAgendas(ctx, response, 'feature_id') }
+  async featureAgendas(ctx: HttpContext, response: any) {
+    return this.scopedAgendas(ctx, response, 'feature_id')
+  }
 
   /** DELETE /api/agendas/:id/items */
   async deleteAgendaItem({ request, response }: HttpContext) {
@@ -1044,10 +1328,9 @@ export default class NebulaHarvestController {
     try {
       const { id } = request.params()
       const { revisionType = 'created' } = request.body()
-      const { rows: [result] } = await q(
-        'SELECT nebula.agenda_to_specification(?, ?) AS spec_id',
-        [id, revisionType]
-      )
+      const {
+        rows: [result],
+      } = await q('SELECT nebula.agenda_to_specification(?, ?) AS spec_id', [id, revisionType])
       response.status(201).json({ ok: true, spec_id: result.spec_id })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -1060,14 +1343,37 @@ export default class NebulaHarvestController {
     try {
       const { id } = request.params()
       const body = request.body()
-      const { sourceType, sourceId, title, body: itemBody, decisions, openQuestions, supportingRefs, included, plannerNote } = body
+      const {
+        sourceType,
+        sourceId,
+        title,
+        body: itemBody,
+        decisions,
+        openQuestions,
+        supportingRefs,
+        included,
+        plannerNote,
+      } = body
       if (!sourceType || !sourceId || !title) {
         response.status(400).json({ error: 'sourceType, sourceId, and title are required' })
         return
       }
-      const { rows: [item] } = await q(
+      const {
+        rows: [item],
+      } = await q(
         'INSERT INTO nebula.agenda_items (agenda_id, source_type, source_id, title, body, decisions, open_questions, supporting_refs, included, planner_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *',
-        [id, sourceType, sourceId, title, itemBody || null, JSON.stringify(decisions || []), JSON.stringify(openQuestions || []), JSON.stringify(supportingRefs || []), included ?? true, plannerNote || null]
+        [
+          id,
+          sourceType,
+          sourceId,
+          title,
+          itemBody || null,
+          JSON.stringify(decisions || []),
+          JSON.stringify(openQuestions || []),
+          JSON.stringify(supportingRefs || []),
+          included ?? true,
+          plannerNote || null,
+        ]
       )
       response.status(201).json({ ok: true, item })
     } catch (e: any) {
@@ -1104,7 +1410,14 @@ export default class NebulaHarvestController {
         ),
         q('SELECT COUNT(*)::int AS total FROM nebula.active_specifications'),
       ])
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1115,7 +1428,9 @@ export default class NebulaHarvestController {
   async getSpecification({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `SELECT s.id, s.agenda_id,
                s.item_snapshot AS items,
                (SELECT count(*) FROM nebula.cross_references cr
@@ -1182,7 +1497,14 @@ export default class NebulaHarvestController {
         ),
       ])
 
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1190,11 +1512,17 @@ export default class NebulaHarvestController {
   }
 
   /** GET /api/systems/:id/specifications */
-  async systemSpecifications(ctx: HttpContext, response: any) { return this.scopedSpecifications(ctx, response, 'system_id') }
+  async systemSpecifications(ctx: HttpContext, response: any) {
+    return this.scopedSpecifications(ctx, response, 'system_id')
+  }
   /** GET /api/subsystems/:id/specifications */
-  async subsystemSpecifications(ctx: HttpContext, response: any) { return this.scopedSpecifications(ctx, response, 'subsystem_id') }
+  async subsystemSpecifications(ctx: HttpContext, response: any) {
+    return this.scopedSpecifications(ctx, response, 'subsystem_id')
+  }
   /** GET /api/features/:id/specifications */
-  async featureSpecifications(ctx: HttpContext, response: any) { return this.scopedSpecifications(ctx, response, 'feature_id') }
+  async featureSpecifications(ctx: HttpContext, response: any) {
+    return this.scopedSpecifications(ctx, response, 'feature_id')
+  }
 
   // ── WORK REQUESTS ───────────────────────────────────────────────────
 
@@ -1212,7 +1540,14 @@ export default class NebulaHarvestController {
         ),
         q('SELECT COUNT(*)::int AS total FROM nebula.work_requests'),
       ])
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1223,7 +1558,9 @@ export default class NebulaHarvestController {
   async getWorkRequest({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(`SELECT wr.* FROM nebula.work_requests wr WHERE wr.id = ?`, [id])
+      const {
+        rows: [row],
+      } = await q(`SELECT wr.* FROM nebula.work_requests wr WHERE wr.id = ?`, [id])
       if (!row) {
         response.status(404).json({ error: 'Work request not found' })
         return
@@ -1241,7 +1578,7 @@ export default class NebulaHarvestController {
       const { offset, limit, page, pageSize } = parsePagination(ctx.request.qs())
       const [dataResult, countResult] = await Promise.all([
         q(
-           `SELECT DISTINCT ON (wr.id) wr.*
+          `SELECT DISTINCT ON (wr.id) wr.*
            FROM nebula.work_requests wr
            JOIN nebula.v_work_request_requirement req ON req.request_id = wr.id AND req.relation = 'source'
            WHERE req.${scopeField} = ?
@@ -1257,7 +1594,14 @@ export default class NebulaHarvestController {
           [id]
         ),
       ])
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1265,11 +1609,17 @@ export default class NebulaHarvestController {
   }
 
   /** GET /api/systems/:id/work-requests */
-  async systemWorkRequests(ctx: HttpContext, response: any) { return this.scopedWorkRequests(ctx, response, 'system_id') }
+  async systemWorkRequests(ctx: HttpContext, response: any) {
+    return this.scopedWorkRequests(ctx, response, 'system_id')
+  }
   /** GET /api/subsystems/:id/work-requests */
-  async subsystemWorkRequests(ctx: HttpContext, response: any) { return this.scopedWorkRequests(ctx, response, 'subsystem_id') }
+  async subsystemWorkRequests(ctx: HttpContext, response: any) {
+    return this.scopedWorkRequests(ctx, response, 'subsystem_id')
+  }
   /** GET /api/features/:id/work-requests */
-  async featureWorkRequests(ctx: HttpContext, response: any) { return this.scopedWorkRequests(ctx, response, 'feature_id') }
+  async featureWorkRequests(ctx: HttpContext, response: any) {
+    return this.scopedWorkRequests(ctx, response, 'feature_id')
+  }
 
   // ── HIERARCHY-SCOPED HARVEST CANDIDATES ─────────────────────────────
 
@@ -1299,8 +1649,18 @@ export default class NebulaHarvestController {
         ),
       ])
       const items = dataResult.rows.map(camelCaseRow)
-      const total = parseInt(countResult.rows[0].total, 10)
-      response.json({ [scopeField.replace(/_id$/, 'Id')]: id, items, candidates: items, total, count: total, page, pageSize, limit, offset })
+      const total = Number.parseInt(countResult.rows[0].total, 10)
+      response.json({
+        [scopeField.replace(/_id$/, 'Id')]: id,
+        items,
+        candidates: items,
+        total,
+        count: total,
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1308,11 +1668,17 @@ export default class NebulaHarvestController {
   }
 
   /** GET /api/systems/:id/harvest-candidates */
-  async systemHarvestCandidates(ctx: HttpContext, response: any) { return this.scopedHarvestCandidates(ctx, response, 'system_id') }
+  async systemHarvestCandidates(ctx: HttpContext, response: any) {
+    return this.scopedHarvestCandidates(ctx, response, 'system_id')
+  }
   /** GET /api/subsystems/:id/harvest-candidates */
-  async subsystemHarvestCandidates(ctx: HttpContext, response: any) { return this.scopedHarvestCandidates(ctx, response, 'subsystem_id') }
+  async subsystemHarvestCandidates(ctx: HttpContext, response: any) {
+    return this.scopedHarvestCandidates(ctx, response, 'subsystem_id')
+  }
   /** GET /api/features/:id/harvest-candidates */
-  async featureHarvestCandidates(ctx: HttpContext, response: any) { return this.scopedHarvestCandidates(ctx, response, 'feature_id') }
+  async featureHarvestCandidates(ctx: HttpContext, response: any) {
+    return this.scopedHarvestCandidates(ctx, response, 'feature_id')
+  }
 
   // ── SPECS (flattened agenda_items) ──────────────────────────────────
 
@@ -1327,7 +1693,7 @@ export default class NebulaHarvestController {
       decisions: row.decisions || null,
       openQuestions: row.open_questions || null,
       supportingRefs: row.supporting_refs || null,
-      included: row.included != null ? row.included : null,
+      included: row.included ?? null,
       plannerNote: row.planner_note || null,
       agendaTitle: row.agenda_title || null,
       agendaStatus: row.agenda_status || null,
@@ -1354,7 +1720,14 @@ export default class NebulaHarvestController {
         ),
         q('SELECT COUNT(*)::int AS total FROM nebula.specs'),
       ])
-      response.json({ items: dataResult.rows.map((r: any) => this.specItem(r)), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map((r: any) => this.specItem(r)),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -1398,11 +1771,12 @@ export default class NebulaHarvestController {
       const body = request.body()
       const { candidateIds, limit = 50, threshold = 0.75 } = body
 
-      const candidateLimit = Math.min(parseInt(String(limit)) || 50, 200)
-      const rawThreshold = parseFloat(String(threshold))
-      const matchThreshold = !isNaN(rawThreshold) && rawThreshold >= 0 && rawThreshold <= 1 ? rawThreshold : 0.75
+      const candidateLimit = Math.min(Number.parseInt(String(limit)) || 50, 200)
+      const rawThreshold = Number.parseFloat(String(threshold))
+      const matchThreshold =
+        !Number.isNaN(rawThreshold) && rawThreshold >= 0 && rawThreshold <= 1 ? rawThreshold : 0.75
 
-      if (isNaN(rawThreshold) || rawThreshold < 0 || rawThreshold > 1) {
+      if (Number.isNaN(rawThreshold) || rawThreshold < 0 || rawThreshold > 1) {
         response.status(400).json({ error: 'threshold must be a number between 0 and 1' })
         return
       }
@@ -1437,8 +1811,12 @@ export default class NebulaHarvestController {
 
       const [systemsRes, subsystemsRes, featuresRes] = await Promise.all([
         q('SELECT id, name, description FROM systems ORDER BY name'),
-        q('SELECT s.id, s.name, s.description, s.system_id, sys.name AS system_name FROM subsystems s LEFT JOIN systems sys ON sys.id = s.system_id ORDER BY s.name'),
-        q('SELECT f.id, f.name, f.description, f.subsystem_id, sub.name AS subsystem_name, sub.system_id FROM features f LEFT JOIN subsystems sub ON sub.id = f.subsystem_id ORDER BY f.name'),
+        q(
+          'SELECT s.id, s.name, s.description, s.system_id, sys.name AS system_name FROM subsystems s LEFT JOIN systems sys ON sys.id = s.system_id ORDER BY s.name'
+        ),
+        q(
+          'SELECT f.id, f.name, f.description, f.subsystem_id, sub.name AS subsystem_name, sub.system_id FROM features f LEFT JOIN subsystems sub ON sub.id = f.subsystem_id ORDER BY f.name'
+        ),
       ])
 
       const allSystems = systemsRes.rows
@@ -1446,7 +1824,10 @@ export default class NebulaHarvestController {
       const allFeatures = featuresRes.rows
 
       const searchPromises = candidates.map(async (cand: any) => {
-        const searchQuery = [cand.title, cand.intent_description].filter(Boolean).join(' ').slice(0, 500)
+        const searchQuery = [cand.title, cand.intent_description]
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 500)
 
         if (!searchQuery) {
           return {
@@ -1481,31 +1862,46 @@ export default class NebulaHarvestController {
               similarity: r.similarity,
             }))
         } catch (searchErr: any) {
-          console.error(`[discover] Semantic search failed for candidate ${cand.id}:`, searchErr.message)
+          console.error(
+            `[discover] Semantic search failed for candidate ${cand.id}:`,
+            searchErr.message
+          )
           searchFailed = true
         }
 
         const hierarchyMatches: any[] = []
-        const searchTokens = searchQuery.toLowerCase().split(/\s+/).filter((t) => t.length > 2)
+        const searchTokens = searchQuery
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((t) => t.length > 2)
 
         for (const sys of allSystems) {
           const sysName = (sys.name || '').toLowerCase()
           const sysDesc = (sys.description || '').toLowerCase()
-          const tokenHits = searchTokens.filter((t) => sysName.includes(t) || sysDesc.includes(t)).length
+          const tokenHits = searchTokens.filter(
+            (t) => sysName.includes(t) || sysDesc.includes(t)
+          ).length
           if (tokenHits > 0) {
             hierarchyMatches.push({
-              type: 'system', id: sys.id, name: sys.name,
-              description: (sys.description || '').slice(0, 200), parentInfo: undefined,
+              type: 'system',
+              id: sys.id,
+              name: sys.name,
+              description: (sys.description || '').slice(0, 200),
+              parentInfo: undefined,
             })
           }
         }
         for (const sub of allSubsystems) {
           const subName = (sub.name || '').toLowerCase()
           const subDesc = (sub.description || '').toLowerCase()
-          const tokenHits = searchTokens.filter((t) => subName.includes(t) || subDesc.includes(t)).length
+          const tokenHits = searchTokens.filter(
+            (t) => subName.includes(t) || subDesc.includes(t)
+          ).length
           if (tokenHits > 0) {
             hierarchyMatches.push({
-              type: 'subsystem', id: sub.id, name: sub.name,
+              type: 'subsystem',
+              id: sub.id,
+              name: sub.name,
               description: (sub.description || '').slice(0, 200),
               parentInfo: `System: ${sub.system_name || 'unknown'}`,
             })
@@ -1514,19 +1910,22 @@ export default class NebulaHarvestController {
         for (const feat of allFeatures) {
           const featName = (feat.name || '').toLowerCase()
           const featDesc = (feat.description || '').toLowerCase()
-          const tokenHits = searchTokens.filter((t) => featName.includes(t) || featDesc.includes(t)).length
+          const tokenHits = searchTokens.filter(
+            (t) => featName.includes(t) || featDesc.includes(t)
+          ).length
           if (tokenHits > 0) {
             hierarchyMatches.push({
-              type: 'feature', id: feat.id, name: feat.name,
+              type: 'feature',
+              id: feat.id,
+              name: feat.name,
               description: (feat.description || '').slice(0, 200),
               parentInfo: `Subsystem: ${feat.subsystem_name || 'unknown'}`,
             })
           }
         }
 
-        const topCuratedSimilarity = curatedMatches.length > 0
-          ? Math.max(...curatedMatches.map((m) => m.similarity))
-          : 0
+        const topCuratedSimilarity =
+          curatedMatches.length > 0 ? Math.max(...curatedMatches.map((m) => m.similarity)) : 0
 
         const result: any = {
           candidateId: cand.id,
@@ -1559,7 +1958,12 @@ export default class NebulaHarvestController {
         }
       }
 
-      response.json({ candidateCount: candidates.length, matchThreshold, matches: matched, undocumented })
+      response.json({
+        candidateCount: candidates.length,
+        matchThreshold,
+        matches: matched,
+        undocumented,
+      })
     } catch (e: any) {
       console.error('[discover] Error:', e)
       const { status, body } = err(e)
