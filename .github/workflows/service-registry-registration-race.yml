@@ -1,0 +1,188 @@
+# Registration race guard — two registry JVMs, one database.
+#
+# Why this exists
+# ---------------
+# PR #1172 serialized same-name registrations with a PostgreSQL
+# transaction-scoped advisory lock (`ServiceRepository.lockRegistrationName`).
+# The module's JUnit specs assert the *call order* against mocks, but JUnit
+# cannot reproduce the interleaving: two first registrations of one new name,
+# in two threads, against a real database. Without a guard, deleting the lock
+# line leaves the suite green and revives the 500/400 duplicate-key answer.
+#
+# What this job proves
+# --------------------
+#   1. Two registry instances (separate JVMs, ports 8185/8186) share one
+#      database and one Redis.
+#   2. Eight simultaneous first registrations of a brand-new name, split
+#      across both instances, all answer 200.
+#   3. All of them land on ONE serviceId, both instances read the same status,
+#      the database has exactly one `services` row, and no config key was
+#      written twice (checked by the guard via psql).
+#   4. The registry logs contain no duplicate-key / unique-violation line.
+#
+# It is NOT a load test: eight clients, three rounds, one fresh name per
+# round. The point is the race, not throughput.
+#
+# Fail-closed: every step is an assertion. A missing jar, an instance that
+# never becomes healthy, a non-200 registration or a duplicate-key log line
+# fails the check. Empirically, with the lock call commented out, this guard
+# fails 7/8 registrations per round with
+# `duplicate key value violates unique constraint "services_name_key"`.
+name: Service registry registration race
+
+on:
+  push:
+    branches: [ main, master, dev, feature/* ]
+    paths:
+      - 'jvm/spring/service-registry/**'
+      - 'jvm/shared/service-registry-api/**'
+      - 'jvm/shared/broker-service-api/**'
+      - 'jvm/pom.xml'
+      - 'bin/service-registry-registration-race-guard.py'
+      - '.github/workflows/service-registry-registration-race.yml'
+  pull_request:
+    # every base, incl. stacked-PR bases — a base filter silently skips CI
+    branches: ['**']
+    paths:
+      - 'jvm/spring/service-registry/**'
+      - 'jvm/shared/service-registry-api/**'
+      - 'jvm/shared/broker-service-api/**'
+      - 'jvm/pom.xml'
+      - 'bin/service-registry-registration-race-guard.py'
+      - '.github/workflows/service-registry-registration-race.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race-guard:
+    name: two JVMs, one new name, eight simultaneous registrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: nexus
+          POSTGRES_USER: pguser
+          POSTGRES_PASSWORD: pgpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pguser -d nexus"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Throwaway database/schema for this job only. The app's default URL is
+      # the live `nexus` database, so every value is overridden here.
+      SERVICE_REGISTRY_PG_URL: jdbc:postgresql://localhost:5432/nexus?currentSchema=registry
+      SERVICE_REGISTRY_PG_USERNAME: pguser
+      SERVICE_REGISTRY_PG_PASSWORD: pgpass
+      SPRING_DATA_REDIS_HOST: localhost
+      SPRING_DATA_REDIS_PORT: '6379'
+      GUARD_DSN: postgresql://pguser:pgpass@localhost:5432/nexus
+      JAR: jvm/spring/service-registry/target/service-registry-1.0.0-SNAPSHOT.jar
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v3
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # Own cache key namespace, same reasoning as ci.yml: setup-java's
+      # `cache: maven` hardcodes one repo-wide key and the first-save race
+      # hands it to whichever job finishes first.
+      - name: Cache Maven repository (race guard)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-race-guard-${{ hashFiles('jvm/**/pom.xml') }}
+          restore-keys: maven-race-guard- maven-ci-
+
+      - name: Wait for authenticated postgres readiness
+        run: |
+          for i in $(seq 1 60); do
+            if PGPASSWORD=pgpass psql -h localhost -U pguser -d nexus -tAc 'SELECT 1' >/dev/null 2>&1; then
+              echo "postgres accepting authenticated connections (attempt $i)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never accepted an authenticated connection"
+          exit 1
+
+      - name: Build the registry jar (and the shared modules it needs)
+        run: mvn -B -f jvm/pom.xml -pl spring/service-registry -am -DskipTests package
+
+      - name: Create the throwaway schema
+        run: PGPASSWORD=pgpass psql -h localhost -U pguser -d nexus -c 'CREATE SCHEMA registry'
+
+      # Instance A owns schema creation (ddl-auto=create) on an empty database;
+      # B starts afterwards with the production default (validate), so B also
+      # proves the schema the code expects is complete.
+      - name: Start instance A (port 8185, creates the schema)
+        run: |
+          SERVER_PORT=8185 SPRING_JPA_HIBERNATE_DDL_AUTO=create \
+            nohup java -jar "$JAR" > /tmp/registry-a.log 2>&1 &
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8185/actuator/health || true)
+            if [ "$code" = "200" ]; then echo "instance A healthy after ${i}s"; exit 0; fi
+            if ! kill -0 $! 2>/dev/null; then echo "::error::instance A exited during boot"; tail -60 /tmp/registry-a.log; exit 1; fi
+            sleep 1
+          done
+          echo "::error::instance A never answered /actuator/health 200"
+          tail -60 /tmp/registry-a.log
+          exit 1
+
+      - name: Start instance B (port 8186, validates the schema)
+        run: |
+          SERVER_PORT=8186 nohup java -jar "$JAR" > /tmp/registry-b.log 2>&1 &
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8186/actuator/health || true)
+            if [ "$code" = "200" ]; then echo "instance B healthy after ${i}s"; exit 0; fi
+            if ! kill -0 $! 2>/dev/null; then echo "::error::instance B exited during boot"; tail -60 /tmp/registry-b.log; exit 1; fi
+            sleep 1
+          done
+          echo "::error::instance B never answered /actuator/health 200"
+          tail -60 /tmp/registry-b.log
+          exit 1
+
+      - name: Run the cross-instance registration race guard
+        run: |
+          python3 bin/service-registry-registration-race-guard.py \
+            --url http://localhost:8185 \
+            --url http://localhost:8186 \
+            --clients 8 --rounds 3 \
+            --psql-dsn "$GUARD_DSN"
+
+      - name: Assert the registry logs carry no duplicate-key error
+        run: |
+          if grep -nE 'duplicate key|unique constraint|SQLState: 23505' /tmp/registry-a.log /tmp/registry-b.log; then
+            echo "::error::a registration lost the unique constraint — the lock did not serialize it"
+            exit 1
+          fi
+          echo "no duplicate-key or 23505 line in either instance log"
+
+      - name: Dump registry logs on failure
+        if: failure()
+        run: |
+          echo "===== instance A ====="; tail -120 /tmp/registry-a.log || true
+          echo "===== instance B ====="; tail -120 /tmp/registry-b.log || true
+
+      - name: Stop the registry instances
+        if: always()
+        run: |
+          pkill -f "service-registry-1.0.0-SNAPSHOT.jar" || true
