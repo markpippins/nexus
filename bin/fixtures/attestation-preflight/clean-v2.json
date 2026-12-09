@@ -1,0 +1,22 @@
+{
+  "why": "The shape every re-attestation cycle should take: one declaration in the body, a real CI run id, the rollup figure the gate compares, and a head tag that names the head. If this fixture stops passing, the preflight asks for something the gate no longer wants.",
+  "expect": "PASS",
+  "args": {
+    "pr": 1181,
+    "head": "8b6fc6566be5f24c0b916c85de6031cf52930dbf",
+    "checks": 76
+  },
+  "draft": {
+    "recordType": "engineering_log",
+    "title": "APPROVED: #1181 gate prefers a recognized declaration",
+    "content": "Verdict: approved.\n\nRead the diff and the tests; both suites green.\n\n- `CI run 42023046321`\n- `Rollup at 8b6fc6566: 76 checks, all success`\n",
+    "tags": [
+      "type:attestation",
+      "pr:1181",
+      "policy:attestation/v2",
+      "verdict:approved",
+      "status:done",
+      "head:8b6fc6566"
+    ]
+  }
+}

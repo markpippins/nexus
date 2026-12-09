@@ -1,0 +1,46 @@
+# Source of truth for ~/.config/systemd/user/attestation-preflight.service
+#
+# Deploy:
+#   cp bin/attestation-preflight.service ~/.config/systemd/user/
+#   cp bin/attestation-preflight.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now attestation-preflight.timer
+#
+# Why this file is in the repo: same doctrine as the other units here — a
+# host-only copy drifts from the corpus (the 2026-09-21 helium probe incident),
+# and the unit then keeps running a revision nobody can see. The timer beside
+# it carries the cadence and its reasoning.
+#
+# Why a scheduled run at all: `bin/attestation_preflight.py` imports gate 3's
+# own parser (`bin/merge_pr.py`) instead of re-implementing it, so the tool and
+# the gate cannot drift apart in the way two parsers do. They can still drift
+# together in the wrong direction: if a gate-side change made a rejection
+# readable as an approval, the preflight would agree, happily, and say PASS.
+# Before this timer the tool was exercised only while somebody was writing a
+# row — that is, exactly when a wrong PASS costs a posted row that cannot be
+# edited afterwards (Decision 24). `--selftest` is the same check with a known
+# answer, so it can run with no draft and no author.
+#
+# What goes unseen if this job dies: a gate-side parser or vocabulary change
+# the preflight no longer tracks. Every later "the preflight said PASS" would be
+# a claim about the old gate, and the first evidence would be a gate-3 refusal
+# after the row was already posted. The fixture matrix has three cases and one
+# of them pins the direction that matters most: a rejection must not pass.
+#
+# WorkingDirectory is the primary checkout, as in pg-logging-check.service.
+# This unit only reads fixtures and imports the gate: no writes, no network, no
+# merge authority. A dirty checkout can therefore make it go RED by mistake,
+# but cannot make it go green by mistake — and red is the safe direction.
+
+[Unit]
+Description=Daily self-check of the attestation preflight against gate 3's parser
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/nexus
+ExecStart=/usr/bin/python3 %h/dev/nexus/bin/attestation_preflight.py --selftest
+TimeoutStartSec=120
+SyslogIdentifier=attestation-preflight
+
+[Install]
+WantedBy=default.target

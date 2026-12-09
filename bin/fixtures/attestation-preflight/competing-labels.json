@@ -1,0 +1,22 @@
+{
+  "why": "The trap that cost three rows on 2026-11-05: a second declaration label in prose after the real one. A row cannot be edited after posting (Decision 24), so this is worth a warning, but it is not a refusal — the gate takes the last RECOGNIZED declaration, and this body has only one.",
+  "expect": "WARN",
+  "args": {
+    "pr": 1181,
+    "head": "8b6fc6566be5f24c0b916c85de6031cf52930dbf",
+    "checks": 76
+  },
+  "draft": {
+    "recordType": "engineering_log",
+    "title": "APPROVED: #1181 two declaration labels in one body",
+    "content": "Verdict: approved.\n\nRead the diff and the tests; both suites green.\n\n- `CI run 42023046321`\n- `Rollup at 8b6fc6566: 76 checks, all success`\n\nI confirmed nothing still reads the run verdict: classifyLadder's signature takes only AttemptOutcome[].\n",
+    "tags": [
+      "type:attestation",
+      "pr:1181",
+      "policy:attestation/v2",
+      "verdict:approved",
+      "status:done",
+      "head:8b6fc6566"
+    ]
+  }
+}

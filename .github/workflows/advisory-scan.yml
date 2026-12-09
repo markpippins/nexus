@@ -1,0 +1,53 @@
+# advisory-scan — the standing form of dependency-advisory triage
+#
+# Why this exists: on 2026-12-09 `GHSA-jgj7-c8vj-w563` (jasypt-spring-boot,
+# CVE-2026-9370) was triaged by hand, judged not applicable, and written into a
+# census artifact and an agent record (record `9720e9bb`, census `f74d5903`).
+# The judgment was right and re-checkable; what was missing was recurrence. Now
+# the closure is a row in `docs/security/advisory-allowlist.json` — an id, a
+# reason, an owner and a re-review date — and this job is what notices when a
+# NEW advisory arrives or when an old judgment has outlived its reason.
+#
+# What goes unseen if this job dies: a new advisory against a shipped
+# dependency, found by whoever happens to build next, or by nobody. The
+# allowlist stops being re-checked on its review dates, so a closure that was
+# true in December keeps being cited as if it still were.
+#
+# Coverage is declared, not implied: `bin/check_advisories.py` scans every
+# Maven `<dependency>` in `jvm/**/pom.xml` that carries a literal version, and
+# reports how many versions it could not resolve. Direct npm dependencies are
+# behind `--npm` and are NOT enabled here: a 2026-12 probe of the locked tree
+# found 133 advisories, which is a fleet upgrade programme, not a nightly gate.
+# Turning it on is a follow-up with its own triage, not a flag flip in this
+# file — do not flip it to make the job "cover more".
+#
+# Read-only: it fetches public advisory data and reads manifests. No merge, no
+# deploy, no write. Network access is to `api.osv.dev` only, unauthenticated.
+name: Advisory Scan (OSV)
+
+on:
+  schedule:
+    # Daily 06:45 UTC — after the 06:00/06:30 repo-drift cluster, before the
+    # morning's attestation work, and clear of the :17/:23/:25 minute offsets
+    # the other scheduled workflows use.
+    - cron: '45 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: advisories vs docs/security/advisory-allowlist.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # Exit 1 = a new advisory, an expired waiver, or a stale waiver. Exit 2 =
+      # the scan did not happen (no components, a short OSV answer, a broken
+      # allowlist, an unreachable API) and must never read as "clean".
+      - name: Scan dependencies and apply the allowlist
+        run: python3 bin/check_advisories.py
