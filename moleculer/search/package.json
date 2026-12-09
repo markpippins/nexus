@@ -17,7 +17,7 @@
     "ioredis": "^5.11.1",
     "moleculer": "^0.15.2",
     "moleculer-web": "^0.11.0",
-    "mongodb": "^7.6.0",
+    "mongodb": "^7.8.0",
     "nats": "^2.29.3"
   },
   "devDependencies": {
