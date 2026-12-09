@@ -21,18 +21,17 @@ export default class AssemblyForumController {
       name: row.name,
       description: row.description || '',
       sortOrder: row.sort_order ?? 0,
-      threadCount: parseInt(row.thread_count, 10),
-      postCount: parseInt(row.comment_count, 10) + parseInt(row.thread_count, 10),
+      threadCount: Number.parseInt(row.thread_count, 10),
+      postCount: Number.parseInt(row.comment_count, 10) + Number.parseInt(row.thread_count, 10),
     }))
   }
 
   /** GET /api/forums/:slug/threads */
   async listThreadsBySlug({ request, response }: HttpContext) {
     try {
-      const { rows } = await q(
-        'SELECT * FROM assembly.thread_list_v WHERE forum_slug = $1',
-        [request.params().slug]
-      )
+      const { rows } = await q('SELECT * FROM assembly.thread_list_v WHERE forum_slug = $1', [
+        request.params().slug,
+      ])
       return rows.map((row: any) => ({
         id: row.post_id,
         title: row.title || 'Untitled',
@@ -40,7 +39,7 @@ export default class AssemblyForumController {
         role: row.role || null,
         model: row.model || null,
         createdAt: new Date(row.post_created).toISOString(),
-        replyCount: parseInt(row.reply_count, 10),
+        replyCount: Number.parseInt(row.reply_count, 10),
         viewCount: 0,
         lastReplyAt: row.last_reply_at ? new Date(row.last_reply_at).toISOString() : null,
         lastReplyAuthor: row.last_reply_user_alias,
@@ -63,13 +62,19 @@ export default class AssemblyForumController {
   /** POST /api/forums/:slug/threads */
   async createThreadBySlug({ request, response }: HttpContext) {
     try {
-      const { title, body, postedById, source_url, role, model } = request.body()
-      if (!title || !body) return response.status(400).json({ error: 'Title and body are required' })
+      const { title, body, postedById, source_url: sourceUrl, role, model } = request.body()
+      if (!title || !body)
+        return response.status(400).json({ error: 'Title and body are required' })
       if (!postedById) return response.status(400).json({ error: 'postedById is required' })
-      const { rows } = await q(
-        'SELECT * FROM assembly.create_thread($1, $2, $3, $4, $5, $6, $7)',
-        [request.params().slug, postedById, String(title).slice(0, 500), String(body), source_url || null, role || null, model || null]
-      )
+      const { rows } = await q('SELECT * FROM assembly.create_thread($1, $2, $3, $4, $5, $6, $7)', [
+        request.params().slug,
+        postedById,
+        String(title).slice(0, 500),
+        String(body),
+        sourceUrl || null,
+        role || null,
+        model || null,
+      ])
       return response.status(201).json({
         id: rows[0].id,
         title: rows[0].title,
@@ -84,21 +89,31 @@ export default class AssemblyForumController {
   /** POST /api/forums/by-id/:forumId/threads */
   async createThreadByForumId({ request, response }: HttpContext) {
     try {
-      const { title, body, postedById, source_url, role, model } = request.body()
-      if (!title || !body) return response.status(400).json({ error: 'Title and body are required' })
+      const { title, body, postedById, source_url: sourceUrl, role, model } = request.body()
+      if (!title || !body)
+        return response.status(400).json({ error: 'Title and body are required' })
       if (!postedById) return response.status(400).json({ error: 'postedById is required' })
 
       const forumCheck = await q(
         "SELECT id FROM assembly.forums WHERE id = $1 AND (expiration_dt = 'infinity'::timestamptz OR expiration_dt > now()) LIMIT 1",
         [request.params().forumId]
       )
-      if (forumCheck.rows.length === 0) return response.status(404).json({ error: 'Forum not found' })
+      if (forumCheck.rows.length === 0)
+        return response.status(404).json({ error: 'Forum not found' })
 
       const { rows } = await q(
         `INSERT INTO assembly.posts (id, forum_uuid, posted_by_id, title, text, source_url, role, model, created)
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, NOW())
          RETURNING id, title, role, model`,
-        [request.params().forumId, postedById, String(title).slice(0, 500), String(body), source_url || null, role || null, model || null]
+        [
+          request.params().forumId,
+          postedById,
+          String(title).slice(0, 500),
+          String(body),
+          sourceUrl || null,
+          role || null,
+          model || null,
+        ]
       )
       return response.status(201).json(rows[0])
     } catch (err: any) {
@@ -141,7 +156,8 @@ export default class AssemblyForumController {
          LIMIT 1`,
         [request.params().threadId]
       )
-      if (threadResult.rows.length === 0) return response.status(404).json({ error: 'Thread not found' })
+      if (threadResult.rows.length === 0)
+        return response.status(404).json({ error: 'Thread not found' })
 
       const row = threadResult.rows[0]
 
@@ -210,16 +226,24 @@ export default class AssemblyForumController {
   async addComment({ request, response }: HttpContext) {
     try {
       const { body, postedById, parentId, role, model } = request.body()
-      if (!body || !postedById) return response.status(400).json({ error: 'Body and postedById are required' })
+      if (!body || !postedById)
+        return response.status(400).json({ error: 'Body and postedById are required' })
 
-      const { rows } = await q(
-        'SELECT * FROM assembly.add_comment($1, $2, $3, $4, $5, $6)',
-        [request.params().threadId, postedById, String(body), parentId || null, role || null, model || null]
-      )
+      const { rows } = await q('SELECT * FROM assembly.add_comment($1, $2, $3, $4, $5, $6)', [
+        request.params().threadId,
+        postedById,
+        String(body),
+        parentId || null,
+        role || null,
+        model || null,
+      ])
       return response.status(201).json({ id: rows[0].id, role: rows[0].role, model: rows[0].model })
     } catch (err: any) {
       if (err.code === 'P0002') return response.status(404).json({ error: 'Thread not found' })
-      if (err.code === 'P0001') return response.status(400).json({ error: 'Parent comment not found or does not belong to this thread' })
+      if (err.code === 'P0001')
+        return response
+          .status(400)
+          .json({ error: 'Parent comment not found or does not belong to this thread' })
       return response.status(500).json({ error: err.message })
     }
   }
@@ -257,11 +281,17 @@ export default class AssemblyForumController {
     try {
       const { name, slug, description } = request.body()
       if (!name) return response.status(400).json({ error: 'name is required' })
-      const genSlug = slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-      const { rows } = await q(
-        'SELECT * FROM assembly.create_forum($1, $2, $3)',
-        [name, genSlug, description || null]
-      )
+      const genSlug =
+        slug ||
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+      const { rows } = await q('SELECT * FROM assembly.create_forum($1, $2, $3)', [
+        name,
+        genSlug,
+        description || null,
+      ])
       return response.status(201).json(rows[0])
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -275,11 +305,22 @@ export default class AssemblyForumController {
       const sets: string[] = []
       const params: any[] = []
       let idx = 1
-      if (name !== undefined) { sets.push(`name = $${idx++}`); params.push(name) }
-      if (slug !== undefined) { sets.push(`slug = $${idx++}`); params.push(slug) }
-      if (description !== undefined) { sets.push(`description = $${idx++}`); params.push(description) }
+      if (name !== undefined) {
+        sets.push(`name = $${idx++}`)
+        params.push(name)
+      }
+      if (slug !== undefined) {
+        sets.push(`slug = $${idx++}`)
+        params.push(slug)
+      }
+      if (description !== undefined) {
+        sets.push(`description = $${idx++}`)
+        params.push(description)
+      }
       if (sets.length === 0) {
-        const r = await q('SELECT id, name, slug, description FROM assembly.forums WHERE id = $1', [request.params().id])
+        const r = await q('SELECT id, name, slug, description FROM assembly.forums WHERE id = $1', [
+          request.params().id,
+        ])
         if (r.rows.length === 0) return response.status(404).json({ error: 'Forum not found' })
         return r.rows[0]
       }
@@ -327,13 +368,15 @@ export default class AssemblyForumController {
   /** POST /api/forums/move-thread */
   async moveThread({ request, response }: HttpContext) {
     try {
-      const { post_id, forum_id } = request.body()
-      if (!post_id || !forum_id) return response.status(400).json({ error: 'post_id and forum_id are required' })
-      const { rows } = await q('SELECT * FROM assembly.move_thread($1, $2)', [post_id, forum_id])
+      const { post_id: postId, forum_id: forumId } = request.body()
+      if (!postId || !forumId)
+        return response.status(400).json({ error: 'post_id and forum_id are required' })
+      const { rows } = await q('SELECT * FROM assembly.move_thread($1, $2)', [postId, forumId])
       if (rows.length === 0) return response.status(404).json({ error: 'Post not found' })
       return rows[0]
     } catch (err: any) {
-      if (err.code === 'P0002') return response.status(404).json({ error: 'Destination forum not found or post not found' })
+      if (err.code === 'P0002')
+        return response.status(404).json({ error: 'Destination forum not found or post not found' })
       return response.status(500).json({ error: err.message })
     }
   }
@@ -341,7 +384,9 @@ export default class AssemblyForumController {
   /** DELETE /api/forums/threads/:threadId */
   async deleteThread({ request, response }: HttpContext) {
     try {
-      const result = await q('SELECT * FROM assembly.soft_delete_thread($1)', [request.params().threadId])
+      const result = await q('SELECT * FROM assembly.soft_delete_thread($1)', [
+        request.params().threadId,
+      ])
       if (result.rowCount === 0) return response.status(404).json({ error: 'Thread not found' })
       return { deleted: true, expired: true, thread_id: request.params().threadId }
     } catch (err: any) {
@@ -397,7 +442,9 @@ export default class AssemblyForumController {
   /** DELETE /api/forums/comments/:id */
   async deleteComment({ request, response }: HttpContext) {
     try {
-      const result = await q('SELECT * FROM assembly.soft_delete_comment($1)', [request.params().id])
+      const result = await q('SELECT * FROM assembly.soft_delete_comment($1)', [
+        request.params().id,
+      ])
       if (result.rowCount === 0) return response.status(404).json({ error: 'Comment not found' })
       return { deleted: true, expired: true, comment_id: request.params().id }
     } catch (err: any) {
@@ -418,15 +465,13 @@ export default class AssemblyForumController {
       title: row.text ? row.text.split('\n')[0].slice(0, 120) : 'Untitled',
       content: row.text || '',
       createdAt: new Date(row.created).toISOString(),
-      comments: parseInt(row.comment_count, 10),
+      comments: Number.parseInt(row.comment_count, 10),
       author: {
         id: row.user_id,
         name: row.alias,
         avatar: row.avatar_url || '',
       },
-      forum: row.forum_id
-        ? { id: row.forum_id, slug: row.forum_slug, name: row.forum_name }
-        : null,
+      forum: row.forum_id ? { id: row.forum_id, slug: row.forum_slug, name: row.forum_name } : null,
     }))
   }
 
@@ -446,7 +491,8 @@ export default class AssemblyForumController {
   async createFeedPost({ request, response }: HttpContext) {
     try {
       const { text, postedById } = request.body()
-      if (!text || !postedById) return response.status(400).json({ error: 'Text and postedById are required' })
+      if (!text || !postedById)
+        return response.status(400).json({ error: 'Text and postedById are required' })
       const { rows } = await q(
         `INSERT INTO assembly.posts (id, posted_by_id, title, text, created)
          VALUES (gen_random_uuid(), $1, $2, $3, NOW())
@@ -463,7 +509,9 @@ export default class AssemblyForumController {
 
   /** GET /api/users */
   async listUsers(_ctx: HttpContext) {
-    const { rows } = await q('SELECT id, alias, email, avatar_url, created_at FROM assembly.user_list_v')
+    const { rows } = await q(
+      'SELECT id, alias, email, avatar_url, created_at FROM assembly.user_list_v'
+    )
     return rows.map((row: any) => ({
       id: row.id,
       name: row.alias,
@@ -511,12 +559,13 @@ export default class AssemblyForumController {
   /** POST /api/users */
   async createUser({ request, response }: HttpContext) {
     try {
-      const { alias, email, password, avatar_url, admin } = request.body()
-      if (!alias || !email) return response.status(400).json({ error: 'alias and email are required' })
+      const { alias, email, password, avatar_url: avatarUrl, admin } = request.body()
+      if (!alias || !email)
+        return response.status(400).json({ error: 'alias and email are required' })
       const pwd = password || 'changeme'
       const { rows } = await q(
         'INSERT INTO assembly.users (id, alias, email, password, avatar_url, admin) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING id, identifier, admin, alias, email, avatar_url',
-        [alias, email, pwd, avatar_url || null, admin || false]
+        [alias, email, pwd, avatarUrl || null, admin || false]
       )
       return response.status(201).json(rows[0])
     } catch (err: any) {

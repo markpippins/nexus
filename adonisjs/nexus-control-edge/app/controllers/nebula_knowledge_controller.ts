@@ -18,15 +18,25 @@ export default class NebulaKnowledgeController {
   async entities({ request, response }: HttpContext) {
     try {
       const qs = request.qs()
-      const { section, entity_type, search } = qs
+      const { section, entity_type: entityType, search } = qs
       const { offset, page, pageSize } = parsePagination(qs)
 
       const conditions: string[] = []
       const filterParams: any[] = []
       let i = 1
-      if (section) { conditions.push(`section = $${i++}`); filterParams.push(section) }
-      if (entity_type) { conditions.push(`entity_type = $${i++}`); filterParams.push(entity_type) }
-      if (search) { conditions.push(`(name ILIKE $${i} OR description ILIKE $${i})`); filterParams.push(`%${search}%`); i++ }
+      if (section) {
+        conditions.push(`section = $${i++}`)
+        filterParams.push(section)
+      }
+      if (entityType) {
+        conditions.push(`entity_type = $${i++}`)
+        filterParams.push(entityType)
+      }
+      if (search) {
+        conditions.push(`(name ILIKE $${i} OR description ILIKE $${i})`)
+        filterParams.push(`%${search}%`)
+        i++
+      }
 
       const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
 
@@ -45,7 +55,7 @@ export default class NebulaKnowledgeController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -59,10 +69,12 @@ export default class NebulaKnowledgeController {
   async entity({ request, response }: HttpContext) {
     try {
       const { section, entityId } = request.params()
-      const { rows: [row] } = await q(
-        'SELECT * FROM knowledge.graph_entities WHERE section = ? AND entity_id = ?',
-        [section, entityId]
-      )
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM knowledge.graph_entities WHERE section = ? AND entity_id = ?', [
+        section,
+        entityId,
+      ])
       if (!row) {
         response.status(404).json({ error: 'Entity not found' })
         return
@@ -101,21 +113,27 @@ export default class NebulaKnowledgeController {
            LIMIT ? OFFSET ?`,
           [section, entityId, pageSize, offset]
         ),
-        q('SELECT COUNT(*)::int AS total FROM knowledge.graph_edges WHERE source_section = ? AND source_id = ?', [section, entityId]),
-        q('SELECT COUNT(*)::int AS total FROM knowledge.graph_edges WHERE target_section = ? AND target_id = ?', [section, entityId]),
+        q(
+          'SELECT COUNT(*)::int AS total FROM knowledge.graph_edges WHERE source_section = ? AND source_id = ?',
+          [section, entityId]
+        ),
+        q(
+          'SELECT COUNT(*)::int AS total FROM knowledge.graph_edges WHERE target_section = ? AND target_id = ?',
+          [section, entityId]
+        ),
       ])
 
       response.json({
         entity: { section, entityId },
         outbound: {
           items: outbound.rows.map(camelCaseRow),
-          total: parseInt(outboundCount.rows[0].total, 10),
+          total: Number.parseInt(outboundCount.rows[0].total, 10),
           page,
           pageSize,
         },
         inbound: {
           items: inbound.rows.map(camelCaseRow),
-          total: parseInt(inboundCount.rows[0].total, 10),
+          total: Number.parseInt(inboundCount.rows[0].total, 10),
           page,
           pageSize,
         },
@@ -130,17 +148,38 @@ export default class NebulaKnowledgeController {
   async edges({ request, response }: HttpContext) {
     try {
       const qs = request.qs()
-      const { source_section, source_id, target_section, target_id, relation_type } = qs
+      const {
+        source_section: sourceSection,
+        source_id: sourceId,
+        target_section: targetSection,
+        target_id: targetId,
+        relation_type: relationType,
+      } = qs
       const { offset, limit, page, pageSize } = parsePagination(qs)
 
       const conditions: string[] = []
       const filterParams: any[] = []
       let i = 1
-      if (source_section) { conditions.push(`e.source_section = $${i++}`); filterParams.push(source_section) }
-      if (source_id) { conditions.push(`e.source_id = $${i++}`); filterParams.push(source_id) }
-      if (target_section) { conditions.push(`e.target_section = $${i++}`); filterParams.push(target_section) }
-      if (target_id) { conditions.push(`e.target_id = $${i++}`); filterParams.push(target_id) }
-      if (relation_type) { conditions.push(`e.relation_type = $${i++}`); filterParams.push(relation_type) }
+      if (sourceSection) {
+        conditions.push(`e.source_section = $${i++}`)
+        filterParams.push(sourceSection)
+      }
+      if (sourceId) {
+        conditions.push(`e.source_id = $${i++}`)
+        filterParams.push(sourceId)
+      }
+      if (targetSection) {
+        conditions.push(`e.target_section = $${i++}`)
+        filterParams.push(targetSection)
+      }
+      if (targetId) {
+        conditions.push(`e.target_id = $${i++}`)
+        filterParams.push(targetId)
+      }
+      if (relationType) {
+        conditions.push(`e.relation_type = $${i++}`)
+        filterParams.push(relationType)
+      }
 
       const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
 
@@ -167,7 +206,14 @@ export default class NebulaKnowledgeController {
         ),
       ])
 
-      response.json({ items: dataResult.rows.map(camelCaseRow), total: parseInt(countResult.rows[0].total, 10), page, pageSize, limit, offset })
+      response.json({
+        items: dataResult.rows.map(camelCaseRow),
+        total: Number.parseInt(countResult.rows[0].total, 10),
+        page,
+        pageSize,
+        limit,
+        offset,
+      })
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -177,14 +223,19 @@ export default class NebulaKnowledgeController {
   /** GET /api/knowledge/summary */
   async summary(_ctx: HttpContext, response: any) {
     try {
-      const [entityCount, edgeCount, xrefCount, sections, relationTypes, graphSummary] = await Promise.all([
-        q('SELECT COUNT(*)::int AS count FROM knowledge.graph_entities'),
-        q('SELECT COUNT(*)::int AS count FROM knowledge.graph_edges'),
-        q('SELECT COUNT(*)::int AS count FROM knowledge.graph_cross_references'),
-        q('SELECT section, COUNT(*)::int AS count FROM knowledge.graph_entities GROUP BY section ORDER BY count DESC'),
-        q('SELECT relation_type, COUNT(*)::int AS count FROM knowledge.graph_edges GROUP BY relation_type ORDER BY count DESC'),
-        q('SELECT * FROM knowledge.v_graph_summary ORDER BY section'),
-      ])
+      const [entityCount, edgeCount, xrefCount, sections, relationTypes, graphSummary] =
+        await Promise.all([
+          q('SELECT COUNT(*)::int AS count FROM knowledge.graph_entities'),
+          q('SELECT COUNT(*)::int AS count FROM knowledge.graph_edges'),
+          q('SELECT COUNT(*)::int AS count FROM knowledge.graph_cross_references'),
+          q(
+            'SELECT section, COUNT(*)::int AS count FROM knowledge.graph_entities GROUP BY section ORDER BY count DESC'
+          ),
+          q(
+            'SELECT relation_type, COUNT(*)::int AS count FROM knowledge.graph_edges GROUP BY relation_type ORDER BY count DESC'
+          ),
+          q('SELECT * FROM knowledge.v_graph_summary ORDER BY section'),
+        ])
       response.json({
         entityCount: entityCount.rows[0]?.count ?? 0,
         edgeCount: edgeCount.rows[0]?.count ?? 0,
@@ -202,7 +253,7 @@ export default class NebulaKnowledgeController {
   /** GET /api/knowledge/view */
   async view({ request, response }: HttpContext) {
     try {
-      const limit = Math.min(parseInt(request.qs().limit as string) || 500, 1000)
+      const limit = Math.min(Number.parseInt(request.qs().limit as string) || 500, 1000)
       const unionEntities = `
         SELECT id, section, entity_id, name, entity_type, status, description_abbr
         FROM (
@@ -281,7 +332,7 @@ export default class NebulaKnowledgeController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -298,18 +349,31 @@ export default class NebulaKnowledgeController {
     try {
       const body = request.body()
       const {
-        id, intent_id, version, status, label,
-        match_patterns, opcode_template, required_params, optional_params,
-        preconditions, postconditions, idempotency_key, successor_id, notes,
+        id,
+        intent_id: intentId,
+        version,
+        status,
+        label,
+        match_patterns: matchPatterns,
+        opcode_template: opcodeTemplate,
+        required_params: requiredParams,
+        optional_params: optionalParams,
+        preconditions,
+        postconditions,
+        idempotency_key: idempotencyKey,
+        successor_id: successorId,
+        notes,
       } = body
 
-      if (!id || !intent_id) {
+      if (!id || !intentId) {
         response.status(400).json({ error: 'id and intent_id are required' })
         return
       }
 
       const now = new Date().toISOString()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO nebula.op_registry
           (id, intent_id, version, status, label,
            match_patterns, opcode_template, required_params, optional_params,
@@ -318,12 +382,22 @@ export default class NebulaKnowledgeController {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING *`,
         [
-          id, intent_id, version || 'v1', status || 'active', label || '',
-          match_patterns || [], JSON.stringify(opcode_template || []),
-          required_params || [], optional_params || [],
-          preconditions || [], postconditions || [],
-          idempotency_key || '', successor_id || null, notes || '',
-          now, now,
+          id,
+          intentId,
+          version || 'v1',
+          status || 'active',
+          label || '',
+          matchPatterns || [],
+          JSON.stringify(opcodeTemplate || []),
+          requiredParams || [],
+          optionalParams || [],
+          preconditions || [],
+          postconditions || [],
+          idempotencyKey || '',
+          successorId || null,
+          notes || '',
+          now,
+          now,
         ]
       )
       response.status(201).json(row)
@@ -341,14 +415,20 @@ export default class NebulaKnowledgeController {
   async listOpRegistry({ request, response }: HttpContext) {
     try {
       const qs = request.qs()
-      const { intent_id, status, search } = qs
+      const { intent_id: intentId, status, search } = qs
       const { offset, page, pageSize } = parsePagination(qs)
 
       const conditions: string[] = ['deleted_at IS NULL']
       const filterParams: any[] = []
       let i = 1
-      if (intent_id) { conditions.push(`intent_id = $${i++}`); filterParams.push(intent_id) }
-      if (status) { conditions.push(`status = $${i++}`); filterParams.push(status) }
+      if (intentId) {
+        conditions.push(`intent_id = $${i++}`)
+        filterParams.push(intentId)
+      }
+      if (status) {
+        conditions.push(`status = $${i++}`)
+        filterParams.push(status)
+      }
       if (search) {
         conditions.push(`(label ILIKE $${i} OR intent_id ILIKE $${i} OR notes ILIKE $${i})`)
         filterParams.push(`%${search}%`)
@@ -370,7 +450,7 @@ export default class NebulaKnowledgeController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -384,10 +464,9 @@ export default class NebulaKnowledgeController {
   async getOpRegistryEntry({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(
-        'SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL',
-        [id]
-      )
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL', [id])
       if (!row) {
         response.status(404).json({ error: `Registry entry ${id} not found` })
         return
@@ -403,15 +482,17 @@ export default class NebulaKnowledgeController {
   async deprecateOpRegistryEntry({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { successor_id } = request.body()
+      const { successor_id: successorId } = request.body()
       const now = new Date().toISOString()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `UPDATE nebula.op_registry
          SET status = 'deprecated', successor_id = COALESCE(?, successor_id),
              updated_at = ?
          WHERE id = ? AND deleted_at IS NULL
          RETURNING *`,
-        [successor_id || null, now, id]
+        [successorId || null, now, id]
       )
       if (!row) {
         response.status(404).json({ error: `Registry entry ${id} not found or already deleted` })
@@ -428,18 +509,20 @@ export default class NebulaKnowledgeController {
   async supersedeOpRegistryEntry({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { successor_id } = request.body()
-      if (!successor_id) {
+      const { successor_id: successorId } = request.body()
+      if (!successorId) {
         response.status(400).json({ error: 'successor_id is required to supersede an entry' })
         return
       }
       const now = new Date().toISOString()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `UPDATE nebula.op_registry
          SET status = 'superseded', successor_id = ?, updated_at = ?
          WHERE id = ? AND deleted_at IS NULL
          RETURNING *`,
-        [successor_id, now, id]
+        [successorId, now, id]
       )
       if (!row) {
         response.status(404).json({ error: `Registry entry ${id} not found or already deleted` })
@@ -457,7 +540,9 @@ export default class NebulaKnowledgeController {
     try {
       const { id } = request.params()
       const now = new Date().toISOString()
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         'UPDATE nebula.op_registry SET deleted_at = ?, updated_at = ?, valid_until = ? WHERE id = ? AND deleted_at IS NULL RETURNING *',
         [now, now, now, id]
       )
@@ -476,25 +561,35 @@ export default class NebulaKnowledgeController {
   async forkOpRegistryEntry({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { source_id, new_version, label, notes, opcode_template, required_params } = body
-      if (!source_id || !new_version) {
+      const {
+        source_id: sourceId,
+        new_version: newVersion,
+        label,
+        notes,
+        opcode_template: opcodeTemplate,
+        required_params: requiredParams,
+      } = body
+      if (!sourceId || !newVersion) {
         response.status(400).json({ error: 'source_id and new_version are required' })
         return
       }
 
-      const { rows: [source] } = await q(
-        'SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL',
-        [source_id]
-      )
+      const {
+        rows: [source],
+      } = await q('SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL', [
+        sourceId,
+      ])
       if (!source) {
-        response.status(404).json({ error: `Source registry entry ${source_id} not found` })
+        response.status(404).json({ error: `Source registry entry ${sourceId} not found` })
         return
       }
 
-      const forkId = `${source.intent_id}:${new_version}`
+      const forkId = `${source.intent_id}:${newVersion}`
       const now = new Date().toISOString()
 
-      const { rows: [fork] } = await q(
+      const {
+        rows: [fork],
+      } = await q(
         `INSERT INTO nebula.op_registry
           (id, intent_id, version, status, label,
            match_patterns, opcode_template, required_params, optional_params,
@@ -505,30 +600,31 @@ export default class NebulaKnowledgeController {
         [
           forkId,
           source.intent_id,
-          new_version,
-          label || `${source.label} (${new_version})`,
+          newVersion,
+          label || `${source.label} (${newVersion})`,
           source.match_patterns,
-          JSON.stringify(opcode_template || source.opcode_template),
-          required_params || source.required_params,
+          JSON.stringify(opcodeTemplate || source.opcode_template),
+          requiredParams || source.required_params,
           source.optional_params,
           source.preconditions,
           source.postconditions,
           source.idempotency_key,
           notes || '',
-          now, now,
+          now,
+          now,
         ]
       )
 
       await q(
         `UPDATE nebula.op_registry SET status = 'superseded', successor_id = ?, updated_at = ?
          WHERE id = ?`,
-        [forkId, now, source_id]
+        [forkId, now, sourceId]
       )
 
       response.status(201).json({
         fork,
-        superseded: source_id,
-        message: `Forked ${source_id} → ${forkId}`,
+        superseded: sourceId,
+        message: `Forked ${sourceId} → ${forkId}`,
       })
     } catch (e: any) {
       if (e.message && e.message.includes('Invalid opcode')) {
@@ -544,10 +640,9 @@ export default class NebulaKnowledgeController {
   async opRegistryLineage({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [entry] } = await q(
-        'SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL',
-        [id]
-      )
+      const {
+        rows: [entry],
+      } = await q('SELECT * FROM nebula.op_registry WHERE id = ? AND deleted_at IS NULL', [id])
       if (!entry) {
         response.status(404).json({ error: `Registry entry ${id} not found` })
         return

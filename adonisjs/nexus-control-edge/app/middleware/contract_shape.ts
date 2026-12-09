@@ -97,12 +97,16 @@ export default class ContractShapeMiddleware {
 
           const body = ctx.request.body() as any
           if (required && (body === undefined || body === null || Object.keys(body).length === 0)) {
-            violations.push(`requestBody required but missing/empty on ${method.toUpperCase()} ${urlPath}`)
+            violations.push(
+              `requestBody required but missing/empty on ${method.toUpperCase()} ${urlPath}`
+            )
           }
           if (schema && schema.required && Array.isArray(schema.required)) {
             for (const prop of schema.required) {
               if (body === undefined || body[prop] === undefined) {
-                violations.push(`missing required property "${prop}" on ${method.toUpperCase()} ${urlPath}`)
+                violations.push(
+                  `missing required property "${prop}" on ${method.toUpperCase()} ${urlPath}`
+                )
               }
             }
           }

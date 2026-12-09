@@ -132,7 +132,7 @@ V222`; `no loop applies sql/V*`; and finally the only five paths that name it â€
 tests that apply it only to throwaway databases:
 `bin/tests/test_v222_requirements_port.py`,
 `bin/tests/test_requirement_delete_guard_parity.py` and
-`adonisjs/nexus-control-edge/tests/functional/requirement-delete-guard.spec.ts`.
+`adonisjs/nexus-control-edge/tests/functional/requirement_delete_guard.spec.ts`.
 
 Prose mentions of `V222` in code comments and in `API-SPEC.md` are expected and
 are not execution paths; the checks ask for the file name and for an execution

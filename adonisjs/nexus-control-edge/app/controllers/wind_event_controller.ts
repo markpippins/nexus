@@ -50,14 +50,15 @@ export default class WindEventController {
 
   // List events (with optional filters)
   async listEvents({ request, response }: HttpContext) {
-    const { event_type, consumed, limit = 50 } = request.qs()
-    let sql = 'SELECT id, event_type, subject, payload, source, created_at, consumed_at, metadata FROM wind.events WHERE 1=1'
+    const { event_type: eventType, consumed, limit = 50 } = request.qs()
+    let sql =
+      'SELECT id, event_type, subject, payload, source, created_at, consumed_at, metadata FROM wind.events WHERE 1=1'
     const vals: any[] = []
     let idx = 1
 
-    if (event_type) {
+    if (eventType) {
       sql += ` AND event_type = $${idx++}`
-      vals.push(event_type)
+      vals.push(eventType)
     }
     if (consumed === 'false') {
       sql += ' AND consumed_at IS NULL'
@@ -66,7 +67,7 @@ export default class WindEventController {
     }
 
     sql += ' ORDER BY created_at DESC LIMIT $' + idx
-    vals.push(parseInt(String(limit), 10) || 50)
+    vals.push(Number.parseInt(String(limit), 10) || 50)
 
     const result = await q(sql, vals)
     return response.json(result.rows)
@@ -84,14 +85,19 @@ export default class WindEventController {
 
   // Create event (and broadcast to NATS)
   async createEvent({ request, response }: HttpContext) {
-    const { event_type, subject, payload, source } = request.all()
-    if (!event_type) return response.status(400).json({ error: 'event_type is required' })
+    const { event_type: eventType, subject, payload, source } = request.all()
+    if (!eventType) return response.status(400).json({ error: 'event_type is required' })
 
     const result = await q(
       `INSERT INTO wind.events (event_type, subject, payload, source)
        VALUES ($1, $2, $3::jsonb, $4)
        RETURNING id, event_type, subject, payload, source, created_at`,
-      [event_type, subject || `nexus.wind.v1.events.${event_type}`, JSON.stringify(payload || {}), source || 'api']
+      [
+        eventType,
+        subject || `nexus.wind.v1.events.${eventType}`,
+        JSON.stringify(payload || {}),
+        source || 'api',
+      ]
     )
     const event = result.rows[0]
 
@@ -115,7 +121,7 @@ export default class WindEventController {
        ORDER BY created_at ASC
        LIMIT $1
        FOR UPDATE SKIP LOCKED`,
-      [Math.min(parseInt(String(limit), 10) || 10, 100)]
+      [Math.min(Number.parseInt(String(limit), 10) || 10, 100)]
     )
     return response.json(result.rows)
   }
@@ -136,29 +142,50 @@ export default class WindEventController {
 
   // Get single event type
   async getEventType({ params, response }: HttpContext) {
-    const result = await q('SELECT * FROM wind.event_types WHERE event_type = $1', [params.eventType])
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Event type not found' })
+    const result = await q('SELECT * FROM wind.event_types WHERE event_type = $1', [
+      params.eventType,
+    ])
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Event type not found' })
     return response.json(result.rows[0])
   }
 
   // Register a new event type
   async createEventType({ request, response }: HttpContext) {
-    const { event_type, description, schema, workflow_id, dedup_key_template, enabled } = request.all()
-    if (!event_type) return response.status(400).json({ error: 'event_type is required' })
+    const {
+      event_type: eventType,
+      description,
+      schema,
+      workflow_id: workflowId,
+      dedup_key_template: dedupKeyTemplate,
+      enabled,
+    } = request.all()
+    if (!eventType) return response.status(400).json({ error: 'event_type is required' })
 
     const result = await q(
       `INSERT INTO wind.event_types (event_type, description, schema, workflow_id, dedup_key_template, enabled)
        VALUES ($1, $2, $3::jsonb, $4, $5, $6)
        RETURNING *`,
-      [event_type, description || '', schema ? JSON.stringify(schema) : null, workflow_id || null, dedup_key_template || null, enabled !== false]
+      [
+        eventType,
+        description || '',
+        schema ? JSON.stringify(schema) : null,
+        workflowId || null,
+        dedupKeyTemplate || null,
+        enabled !== false,
+      ]
     )
     return response.status(201).json(result.rows[0])
   }
 
   // Delete event type
   async deleteEventType({ params, response }: HttpContext) {
-    const result = await q('DELETE FROM wind.event_types WHERE event_type = $1 RETURNING event_type', [params.eventType])
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Event type not found' })
+    const result = await q(
+      'DELETE FROM wind.event_types WHERE event_type = $1 RETURNING event_type',
+      [params.eventType]
+    )
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Event type not found' })
     return response.json({ deleted: result.rows[0].event_type })
   }
 }

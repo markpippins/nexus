@@ -99,8 +99,15 @@ export default class TackleTasksController {
 
   // POST /tasks — upsert task
   async createTask({ request, response }: HttpContext) {
-    const { role, task_slug, scope, acceptance_criteria, prompt_id, active } = request.all()
-    if (!role || !task_slug || !prompt_id) {
+    const {
+      role,
+      task_slug: taskSlug,
+      scope,
+      acceptance_criteria: acceptanceCriteria,
+      prompt_id: promptId,
+      active,
+    } = request.all()
+    if (!role || !taskSlug || !promptId) {
       return response.status(400).json({ error: 'role, task_slug, and prompt_id are required' })
     }
     const r = await q(
@@ -110,7 +117,7 @@ export default class TackleTasksController {
        SET scope = EXCLUDED.scope, acceptance_criteria = EXCLUDED.acceptance_criteria,
            prompt_id = EXCLUDED.prompt_id, active = EXCLUDED.active, updated_at = NOW()
        RETURNING *`,
-      [role, task_slug, scope || '', acceptance_criteria || [], prompt_id, active !== false],
+      [role, taskSlug, scope || '', acceptanceCriteria || [], promptId, active !== false],
       CONN
     )
     return response.json({ saved: true, task: r.rows[0] })
@@ -126,7 +133,11 @@ export default class TackleTasksController {
         CONN
       )
     } else {
-      await q('UPDATE agent_scheduler SET task_slug = NULL WHERE task_slug = $1', [params.task_slug], CONN)
+      await q(
+        'UPDATE agent_scheduler SET task_slug = NULL WHERE task_slug = $1',
+        [params.task_slug],
+        CONN
+      )
     }
     const vals: any[] = [params.task_slug]
     let where = 'task_slug = $1'
@@ -161,8 +172,17 @@ export default class TackleTasksController {
 
   // POST /prompts — upsert prompt
   async createPrompt({ request, response }: HttpContext) {
-    const { id, role, slug, version, title, body_md, parameter_schema, tags } = request.all()
-    if (!role || !slug || !title || !body_md) {
+    const {
+      id,
+      role,
+      slug,
+      version,
+      title,
+      body_md: bodyMd,
+      parameter_schema: parameterSchema,
+      tags,
+    } = request.all()
+    if (!role || !slug || !title || !bodyMd) {
       return response.status(400).json({ error: 'role, slug, title, and body_md are required' })
     }
     // Resolve next version when not provided
@@ -185,8 +205,17 @@ export default class TackleTasksController {
          parameter_schema = EXCLUDED.parameter_schema, tags = EXCLUDED.tags,
          updated_at = EXCLUDED.updated_at
        RETURNING *`,
-      [id ?? `prompt-${now}-${Math.random().toString(36).slice(2, 8)}`, role, slug, nextVersion, title, body_md,
-       parameter_schema ?? {}, tags ?? [], now],
+      [
+        id ?? `prompt-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        role,
+        slug,
+        nextVersion,
+        title,
+        bodyMd,
+        parameterSchema ?? {},
+        tags ?? [],
+        now,
+      ],
       CONN
     )
     return response.json({ saved: true, ...r.rows[0] })

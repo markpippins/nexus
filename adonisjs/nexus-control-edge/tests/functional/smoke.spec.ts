@@ -32,19 +32,25 @@ test.group('conduit domain (Wave 3.3)', () => {
 })
 
 test.group('R2-3 distinct breaker paths (never merged)', () => {
-  test('GET /config/failure-recovery serves the tackle table (retry_after 1800)', async ({ client }) => {
+  test('GET /config/failure-recovery serves the tackle table (retry_after 1800)', async ({
+    client,
+  }) => {
     const res = await client.get('/config/failure-recovery')
     res.assertStatus(200)
     res.assertBodyContains({ circuit_breaker_retry_after: 1800 })
   })
 
-  test('GET /config/failure-recovery/conduit serves the conduit table (retry_after 3600)', async ({ client }) => {
+  test('GET /config/failure-recovery/conduit serves the conduit table (retry_after 3600)', async ({
+    client,
+  }) => {
     const res = await client.get('/config/failure-recovery/conduit')
     res.assertStatus(200)
     res.assertBodyContains({ circuit_breaker_retry_after: 3600 })
   })
 
-  test('POST /config/failure-recovery/conduit write round-trip (idempotent)', async ({ client }) => {
+  test('POST /config/failure-recovery/conduit write round-trip (idempotent)', async ({
+    client,
+  }) => {
     const payload = {
       max_retries_per_model: 3,
       retry_delay_seconds: 120,

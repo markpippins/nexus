@@ -62,7 +62,7 @@ export default class NebulaSegmentationController {
       ])
       response.json({
         items: dataResult.rows.map((r: any) => camelCaseRow(r)),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -86,7 +86,9 @@ export default class NebulaSegmentationController {
           mode: 'view',
           userId: 'unknown',
         })
-      } catch (_) { /* Redis unavailable — non-fatal */ }
+      } catch (_) {
+        /* Redis unavailable — non-fatal */
+      }
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -105,7 +107,9 @@ export default class NebulaSegmentationController {
         try {
           bsRedis.initRedis()
           await bsRedis.cacheBlocks(id as string, result.blocks)
-        } catch (_) { /* non-fatal */ }
+        } catch (_) {
+          /* non-fatal */
+        }
       }
     } catch (e: any) {
       const { status, body } = err(e)
@@ -170,21 +174,39 @@ export default class NebulaSegmentationController {
     const trx = await db.transaction()
     try {
       const body = request.body()
-      const { conversationId, snapshotIndex, sourceHash, captureMode, blockCount, createdBy, blocks } = body
+      const {
+        conversationId,
+        snapshotIndex,
+        sourceHash,
+        captureMode,
+        blockCount,
+        createdBy,
+        blocks,
+      } = body
       if (!conversationId || snapshotIndex === undefined || !sourceHash) {
         await trx.rollback()
-        response.status(400).json({ error: 'conversationId, snapshotIndex, and sourceHash are required' })
+        response
+          .status(400)
+          .json({ error: 'conversationId, snapshotIndex, and sourceHash are required' })
         return
       }
       const result = await bs.createSnapshot(trx, {
-        conversationId, snapshotIndex, sourceHash, captureMode, blockCount, createdBy, blocks,
+        conversationId,
+        snapshotIndex,
+        sourceHash,
+        captureMode,
+        blockCount,
+        createdBy,
+        blocks,
       })
       await trx.commit()
       try {
         bsRedis.initRedis()
         await bsRedis.cacheBlocks(result.snapshot.id, blocks || [])
         await bsRedis.invalidateProjection(result.snapshot.id)
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
       response.status(201).json(result)
     } catch (e: any) {
       await trx.rollback().catch(() => {})
@@ -197,9 +219,31 @@ export default class NebulaSegmentationController {
   async createSegment({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { conversationId, snapshotId, startBlockId, endBlockId, startBlockIndex, endBlockIndex, segmentType, source, title, notesMd, createdBy } = body
-      if (!conversationId || !snapshotId || !startBlockId || !endBlockId || startBlockIndex === undefined || endBlockIndex === undefined) {
-        response.status(400).json({ error: 'conversationId, snapshotId, startBlockId, endBlockId, startBlockIndex, and endBlockIndex are required' })
+      const {
+        conversationId,
+        snapshotId,
+        startBlockId,
+        endBlockId,
+        startBlockIndex,
+        endBlockIndex,
+        segmentType,
+        source,
+        title,
+        notesMd,
+        createdBy,
+      } = body
+      if (
+        !conversationId ||
+        !snapshotId ||
+        !startBlockId ||
+        !endBlockId ||
+        startBlockIndex === undefined ||
+        endBlockIndex === undefined
+      ) {
+        response.status(400).json({
+          error:
+            'conversationId, snapshotId, startBlockId, endBlockId, startBlockIndex, and endBlockIndex are required',
+        })
         return
       }
       try {
@@ -207,9 +251,21 @@ export default class NebulaSegmentationController {
         await bsRedis.invalidateCandidates(body.snapshotId)
         await bsRedis.invalidateProjection(body.snapshotId)
         await bsRedis.invalidateGraph(body.snapshotId)
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
       const segment = await bs.createSegment({
-        conversationId, snapshotId, startBlockId, endBlockId, startBlockIndex, endBlockIndex, segmentType, source, title, notesMd, createdBy,
+        conversationId,
+        snapshotId,
+        startBlockId,
+        endBlockId,
+        startBlockIndex,
+        endBlockIndex,
+        segmentType,
+        source,
+        title,
+        notesMd,
+        createdBy,
       })
       response.status(201).json(segment)
     } catch (e: any) {
@@ -233,7 +289,9 @@ export default class NebulaSegmentationController {
       try {
         bsRedis.initRedis()
         await bsRedis.invalidateProjection(segment.snapshot_id)
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -256,7 +314,9 @@ export default class NebulaSegmentationController {
           await bsRedis.invalidateProjection(rows[0].snapshot_id)
           await bsRedis.invalidateGraph(rows[0].snapshot_id)
         }
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
     } catch (e: any) {
       const status = e.message === 'Segment not found' ? 404 : 500
       const { status: s, body } = err(e, status)
@@ -268,17 +328,41 @@ export default class NebulaSegmentationController {
   async createProjectionOverride({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { conversationId, snapshotId, targetType, targetId, projectionTarget, overrideType, reasonCode, notesMd, source, createdBy } = body
+      const {
+        conversationId,
+        snapshotId,
+        targetType,
+        targetId,
+        projectionTarget,
+        overrideType,
+        reasonCode,
+        notesMd,
+        source,
+        createdBy,
+      } = body
       if (!conversationId || !snapshotId || !targetId) {
-        response.status(400).json({ error: 'conversationId, snapshotId, and targetId are required' })
+        response
+          .status(400)
+          .json({ error: 'conversationId, snapshotId, and targetId are required' })
         return
       }
       try {
         bsRedis.initRedis()
         await bsRedis.invalidateProjection(body.snapshotId, body.projectionTarget || 'BP')
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
       const override = await bs.createProjectionOverride({
-        conversationId, snapshotId, targetType, targetId, projectionTarget, overrideType, reasonCode, notesMd, source, createdBy,
+        conversationId,
+        snapshotId,
+        targetType,
+        targetId,
+        projectionTarget,
+        overrideType,
+        reasonCode,
+        notesMd,
+        source,
+        createdBy,
       })
       response.status(201).json(override)
     } catch (e: any) {
@@ -302,7 +386,9 @@ export default class NebulaSegmentationController {
           bsRedis.initRedis()
           await bsRedis.invalidateProjection(rows[0].snapshot_id, rows[0].projection_target)
         }
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
     } catch (e: any) {
       const status = e.message === 'Override not found' ? 404 : 500
       const { status: s, body } = err(e, status)
@@ -323,12 +409,16 @@ export default class NebulaSegmentationController {
           response.json(cached)
           return
         }
-      } catch (_) { /* cache miss — fall through to PG */ }
+      } catch (_) {
+        /* cache miss — fall through to PG */
+      }
       const result = await bs.getProjection(id as string, target)
       response.json(result)
       try {
         await bsRedis.cacheProjection(id as string, target, result)
-      } catch (_) { /* non-fatal */ }
+      } catch (_) {
+        /* non-fatal */
+      }
     } catch (e: any) {
       const { status, body } = err(e)
       response.status(status).json(body)
@@ -345,7 +435,7 @@ export default class NebulaSegmentationController {
       const state = typeof sq === 'string' ? sq : undefined
       const edgeType = typeof eq === 'string' ? eq : undefined
       const mq = qs.minConfidence
-      const minConfidence = typeof mq === 'string' ? parseFloat(mq) : undefined
+      const minConfidence = typeof mq === 'string' ? Number.parseFloat(mq) : undefined
       const result = await bs.listReferences(id as string, { state, edgeType, minConfidence })
       response.json(result)
     } catch (e: any) {

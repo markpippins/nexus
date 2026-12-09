@@ -11,7 +11,15 @@ import { q, qT, camelCaseRow, parsePagination, isUuid } from '../services/nebula
  * SYSTEM INVENTORY, SYSTEM EXTERNAL IDS.
  */
 
-const VALID_CATEGORIES = ['AMBIGUITY', 'MISSING_INFO', 'CONFLICT', 'SCOPE', 'DEPENDENCY', 'DUPLICATE_CANDIDATE', 'WORK_COMPLETED']
+const VALID_CATEGORIES = [
+  'AMBIGUITY',
+  'MISSING_INFO',
+  'CONFLICT',
+  'SCOPE',
+  'DEPENDENCY',
+  'DUPLICATE_CANDIDATE',
+  'WORK_COMPLETED',
+]
 const SAFE_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -25,8 +33,14 @@ export default class NebulaMetaController {
       const clauses: string[] = []
       const vals: any[] = []
       let i = 1
-      if (requirementId) { clauses.push(`requirement_id = $${i++}`); vals.push(requirementId) }
-      if (candidateId) { clauses.push(`candidate_id = $${i++}`); vals.push(candidateId) }
+      if (requirementId) {
+        clauses.push(`requirement_id = $${i++}`)
+        vals.push(requirementId)
+      }
+      if (candidateId) {
+        clauses.push(`candidate_id = $${i++}`)
+        vals.push(candidateId)
+      }
       if (entityType && entityId) {
         if (entityType !== 'candidate' && entityType !== 'requirement') {
           return response.status(400).json({ error: 'entityType must be candidate or requirement' })
@@ -38,8 +52,12 @@ export default class NebulaMetaController {
         clauses.push(`oq.${directColumn} = $${i++}`)
         vals.push(entityId)
       }
-      if (status) { clauses.push(`status = $${i++}`); vals.push(status) }
-      else { clauses.push(`status = 'OPEN'`) }
+      if (status) {
+        clauses.push(`status = $${i++}`)
+        vals.push(status)
+      } else {
+        clauses.push(`status = 'OPEN'`)
+      }
       const where = 'WHERE ' + clauses.join(' AND ')
       const { rows } = await q(
         `SELECT oq.id, oq.requirement_id, oq.candidate_id, oq.title, oq.description, oq.category,
@@ -85,9 +103,7 @@ export default class NebulaMetaController {
       if (!answer || !role) {
         return response.status(400).json({ error: 'answer and role are required' })
       }
-      const qCheck = await q(
-        `SELECT id, status FROM nebula.open_questions WHERE id = $1`, [id]
-      )
+      const qCheck = await q(`SELECT id, status FROM nebula.open_questions WHERE id = $1`, [id])
       if (qCheck.rows.length === 0) {
         return response.status(404).json({ error: 'Question not found' })
       }
@@ -107,7 +123,17 @@ export default class NebulaMetaController {
   /** POST /api/open-questions */
   async createOpenQuestion({ request, response }: HttpContext) {
     try {
-      const { title, description, category, requirementId, candidateId, blocking, entityType, entityId, createdBy } = request.body()
+      const {
+        title,
+        description,
+        category,
+        requirementId,
+        candidateId,
+        blocking,
+        entityType,
+        entityId,
+        createdBy,
+      } = request.body()
       if (!title || !VALID_CATEGORIES.includes(category)) {
         return response.status(400).json({ error: 'title and valid category are required' })
       }
@@ -129,8 +155,14 @@ export default class NebulaMetaController {
 
       let linkEntityType = entityType || null
       let linkEntityId = entityId || null
-      if (!linkEntityType && requirementId) { linkEntityType = 'requirement'; linkEntityId = requirementId }
-      if (!linkEntityType && candidateId) { linkEntityType = 'candidate'; linkEntityId = candidateId }
+      if (!linkEntityType && requirementId) {
+        linkEntityType = 'requirement'
+        linkEntityId = requirementId
+      }
+      if (!linkEntityType && candidateId) {
+        linkEntityType = 'candidate'
+        linkEntityId = candidateId
+      }
 
       const trx = await db.transaction()
       try {
@@ -141,8 +173,8 @@ export default class NebulaMetaController {
            VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'OPEN', $6, $7, NOW())
            RETURNING id`,
           [
-            linkEntityType === 'requirement' ? linkEntityId : (requirementId || null),
-            linkEntityType === 'candidate' ? linkEntityId : (candidateId || null),
+            linkEntityType === 'requirement' ? linkEntityId : requirementId || null,
+            linkEntityType === 'candidate' ? linkEntityId : candidateId || null,
             title,
             description || null,
             category,
@@ -218,7 +250,9 @@ export default class NebulaMetaController {
         [resolvedBy, id]
       )
       if (rows.length === 0) {
-        return response.status(404).json({ error: 'Question not found, already closed, or has no answer' })
+        return response
+          .status(404)
+          .json({ error: 'Question not found, already closed, or has no answer' })
       }
       return response.json(rows[0])
     } catch (err: any) {
@@ -229,7 +263,9 @@ export default class NebulaMetaController {
   /** GET /api/open-questions/:id */
   async showOpenQuestion({ request, response }: HttpContext) {
     try {
-      const { rows: [r] } = await q(
+      const {
+        rows: [r],
+      } = await q(
         `SELECT oq.id, oq.requirement_id, oq.candidate_id, oq.title, oq.description,
                 oq.category, oq.status, oq.blocking,
                 oq.created_by, oq.created_at, oq.updated_at,
@@ -255,7 +291,9 @@ export default class NebulaMetaController {
          WHERE oq.id = $1`,
         [request.params().id]
       )
-      if (!r) { return response.status(404).json({ error: 'Open question not found' }) }
+      if (!r) {
+        return response.status(404).json({ error: 'Open question not found' })
+      }
       return response.json({
         id: r.id,
         requirementId: r.requirement_id,
@@ -294,19 +332,30 @@ export default class NebulaMetaController {
       const events: any[] = []
 
       events.push({
-        type: 'created', label: 'Question created', description: qRow.title,
-        timestamp: new Date(qRow.created_at).toISOString(), actor: qRow.created_by, icon: 'Circle',
+        type: 'created',
+        label: 'Question created',
+        description: qRow.title,
+        timestamp: new Date(qRow.created_at).toISOString(),
+        actor: qRow.created_by,
+        icon: 'Circle',
       })
       events.push({
-        type: 'status_change', label: `Status: ${qRow.status}`,
+        type: 'status_change',
+        label: `Status: ${qRow.status}`,
         description: qRow.blocking ? 'Blocking' : 'Non-blocking',
-        timestamp: new Date(qRow.created_at).toISOString(), actor: null, icon: 'RefreshCw',
+        timestamp: new Date(qRow.created_at).toISOString(),
+        actor: null,
+        icon: 'RefreshCw',
       })
 
       if (qRow.status === 'RESOLVED') {
         events.push({
-          type: 'resolved', label: 'Question resolved', description: null,
-          timestamp: new Date(qRow.created_at).toISOString(), actor: null, icon: 'CheckCircle2',
+          type: 'resolved',
+          label: 'Question resolved',
+          description: null,
+          timestamp: new Date(qRow.created_at).toISOString(),
+          actor: null,
+          icon: 'CheckCircle2',
         })
       }
 
@@ -317,12 +366,18 @@ export default class NebulaMetaController {
       )
       for (const row of agentRows) {
         events.push({
-          type: 'note', label: `${row.record_type} by ${row.role}`, description: row.title,
-          timestamp: new Date(row.created_at).toISOString(), actor: row.role, icon: 'FileText',
+          type: 'note',
+          label: `${row.record_type} by ${row.role}`,
+          description: row.title,
+          timestamp: new Date(row.created_at).toISOString(),
+          actor: row.role,
+          icon: 'FileText',
         })
       }
 
-      events.sort((a: any, b: any) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+      events.sort(
+        (a: any, b: any) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      )
       return response.json(events)
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -359,8 +414,12 @@ export default class NebulaMetaController {
   async addOpenQuestionParticipant({ request, response }: HttpContext) {
     try {
       const { role, contribution } = request.body()
-      if (!role) { return response.status(400).json({ error: 'role is required' }) }
-      const { rows: [p] } = await q(
+      if (!role) {
+        return response.status(400).json({ error: 'role is required' })
+      }
+      const {
+        rows: [p],
+      } = await q(
         `INSERT INTO nebula.deliberation_participants
          (open_question_id, role, contribution, participated_at)
          VALUES ($1, $2, $3, now())
@@ -445,7 +504,7 @@ export default class NebulaMetaController {
       ])
       return response.json({
         items: dataResult.rows.map((r: any) => this.roleShape(r)),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -457,11 +516,12 @@ export default class NebulaMetaController {
   /** GET /api/roles/:id */
   async showRole({ request, response }: HttpContext) {
     try {
-      const { rows: [role] } = await q(
-        'SELECT * FROM nebula.roles WHERE id = $1',
-        [request.params().id]
-      )
-      if (!role) { return response.status(404).json({ error: 'Role not found' }) }
+      const {
+        rows: [role],
+      } = await q('SELECT * FROM nebula.roles WHERE id = $1', [request.params().id])
+      if (!role) {
+        return response.status(404).json({ error: 'Role not found' })
+      }
       return response.json(this.roleShape(role))
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -475,7 +535,10 @@ export default class NebulaMetaController {
       id: r.id,
       observationId: r.observation_id,
       outcome: r.outcome,
-      confidence: r.confidence != null ? parseFloat(r.confidence) : null,
+      confidence:
+        r.confidence === null || r.confidence === undefined
+          ? null
+          : Number.parseFloat(r.confidence),
       impactScope: r.impact_scope,
       openQuestions: r.open_questions,
       agendaId: r.agenda_id,
@@ -504,7 +567,7 @@ export default class NebulaMetaController {
       ])
       return response.json({
         items: dataResult.rows.map((r: any) => this.assessmentShape(r)),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
         limit,
@@ -518,14 +581,18 @@ export default class NebulaMetaController {
   /** GET /api/assessments/:id */
   async showAssessment({ request, response }: HttpContext) {
     try {
-      const { rows: [r] } = await q(
+      const {
+        rows: [r],
+      } = await q(
         `SELECT id, observation_id, outcome, confidence, impact_scope,
                 open_questions, agenda_id, auto_resolve_plan_id,
                 forum_post_id, analysis_detail, created_at
          FROM nebula.assessments WHERE id = $1`,
         [request.params().id]
       )
-      if (!r) { return response.status(404).json({ error: 'Assessment not found' }) }
+      if (!r) {
+        return response.status(404).json({ error: 'Assessment not found' })
+      }
       return response.json(this.assessmentShape(r))
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -563,7 +630,7 @@ export default class NebulaMetaController {
       ])
       return response.json({
         items: dataResult.rows.map((r: any) => this.observationShape(r)),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
         limit,
@@ -577,13 +644,17 @@ export default class NebulaMetaController {
   /** GET /api/observations/:id */
   async showObservation({ request, response }: HttpContext) {
     try {
-      const { rows: [r] } = await q(
+      const {
+        rows: [r],
+      } = await q(
         `SELECT id, trigger_type, source_artifact_type, source_artifact_id,
                 payload, assessed, created_at
          FROM nebula.observations WHERE id = $1`,
         [request.params().id]
       )
-      if (!r) { return response.status(404).json({ error: 'Observation not found' }) }
+      if (!r) {
+        return response.status(404).json({ error: 'Observation not found' })
+      }
       return response.json(this.observationShape(r))
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -605,10 +676,20 @@ export default class NebulaMetaController {
       const limit = 20
 
       const [
-        threadResult, requirementResult, agendaResult, candidateResult,
-        harvestResult, oqResult, assessmentResult,
-        observationResult, agentRecordResult, specificationResult, planResult,
-        userResult, forumResult, commentResult,
+        threadResult,
+        requirementResult,
+        agendaResult,
+        candidateResult,
+        harvestResult,
+        oqResult,
+        assessmentResult,
+        observationResult,
+        agentRecordResult,
+        specificationResult,
+        planResult,
+        userResult,
+        forumResult,
+        commentResult,
       ] = await Promise.all([
         q(
           `SELECT id, title, text AS body, 'thread' AS result_type FROM assembly.posts
@@ -674,14 +755,8 @@ export default class NebulaMetaController {
         ),
         // Wave 3.2: assembly-srv merged forum-by-name + comment search into the
         // nebula search surface (assembly.search_forums / search_comments procs).
-        q(
-          `SELECT * FROM assembly.search_forums($1, $2)`,
-          [qText, limit]
-        ),
-        q(
-          `SELECT * FROM assembly.search_comments($1, $2)`,
-          [qText, limit]
-        ),
+        q(`SELECT * FROM assembly.search_forums($1, $2)`, [qText, limit]),
+        q(`SELECT * FROM assembly.search_comments($1, $2)`, [qText, limit]),
       ])
 
       let results = [
@@ -697,21 +772,23 @@ export default class NebulaMetaController {
         ...specificationResult.rows,
         ...planResult.rows,
         ...userResult.rows,
-      ].slice(0, 100).map((r: any) => {
-        const routePaths: Record<string, string> = {
-          open_question: 'open-questions',
-          agent_record: 'agent-records',
-        }
-        const routePath = routePaths[r.result_type] || `${r.result_type}s`
-        return {
-          type: r.result_type,
-          id: r.id,
-          title: r.title || '',
-          description: r.description ? r.description.slice(0, 200) : '',
-          status: r.status || null,
-          href: `/${routePath}/${r.id}`,
-        }
-      })
+      ]
+        .slice(0, 100)
+        .map((r: any) => {
+          const routePaths: Record<string, string> = {
+            open_question: 'open-questions',
+            agent_record: 'agent-records',
+          }
+          const routePath = routePaths[r.result_type] || `${r.result_type}s`
+          return {
+            type: r.result_type,
+            id: r.id,
+            title: r.title || '',
+            description: r.description ? r.description.slice(0, 200) : '',
+            status: r.status || null,
+            href: `/${routePath}/${r.id}`,
+          }
+        })
 
       // Wave 3.2: assembly-srv merged forum-by-name + comment search (assembly
       // procs) into the nebula search surface. Appended AFTER the primary map
@@ -749,12 +826,16 @@ export default class NebulaMetaController {
     try {
       const { queryEmbedding, limit = 10, targetSection } = request.body()
       if (!queryEmbedding || !Array.isArray(queryEmbedding)) {
-        return response.status(400).json({ error: 'queryEmbedding (array of 768 floats) is required' })
+        return response
+          .status(400)
+          .json({ error: 'queryEmbedding (array of 768 floats) is required' })
       }
       if (queryEmbedding.length !== 768) {
-        return response.status(400).json({ error: 'queryEmbedding must be a 768-dimensional vector' })
+        return response
+          .status(400)
+          .json({ error: 'queryEmbedding must be a 768-dimensional vector' })
       }
-      const resultLimit = Math.min(Math.max(1, parseInt(String(limit), 10) || 10), 100)
+      const resultLimit = Math.min(Math.max(1, Number.parseInt(String(limit), 10) || 10), 100)
       const vectorStr = '[' + queryEmbedding.join(',') + ']'
       const { rows } = await q(
         `SELECT section, entity_id, name, description, similarity
@@ -776,13 +857,25 @@ export default class NebulaMetaController {
   /** GET /api/counts */
   async counts(_ctx: HttpContext) {
     const [
-      postsResult, requirementsResult, agendasResult, candidatesResult,
-      harvestsResult, oqResult, assessmentsResult,
-      observationsResult, agentRecordsResult, specificationsResult, plansResult,
-      usersResult, toDoThreadsResult, forumsResult,
+      postsResult,
+      requirementsResult,
+      agendasResult,
+      candidatesResult,
+      harvestsResult,
+      oqResult,
+      assessmentsResult,
+      observationsResult,
+      agentRecordsResult,
+      specificationsResult,
+      plansResult,
+      usersResult,
+      toDoThreadsResult,
+      forumsResult,
     ] = await Promise.all([
       q('SELECT COUNT(*)::int AS total FROM assembly.posts'),
-      q("SELECT COUNT(*)::int AS total FROM assembly.forums WHERE expiration_dt = 'infinity'::timestamptz OR expiration_dt > now()"),
+      q(
+        "SELECT COUNT(*)::int AS total FROM assembly.forums WHERE expiration_dt = 'infinity'::timestamptz OR expiration_dt > now()"
+      ),
       q('SELECT COUNT(*)::int AS total FROM nebula.requirements'),
       q('SELECT COUNT(*)::int AS total FROM nebula.agendas'),
       q('SELECT COUNT(*)::int AS total FROM nebula.harvest_candidates'),
@@ -820,13 +913,16 @@ export default class NebulaMetaController {
   /** GET /api/architect-specs */
   async listArchitectSpecs({ request, response }: HttpContext) {
     try {
-      const { requirement_id } = request.qs()
+      const { requirement_id: requirementId } = request.qs()
       const { offset, page, pageSize } = parsePagination(request.qs())
 
       const conditions: string[] = []
       const params: any[] = []
       let i = 1
-      if (requirement_id) { conditions.push(`requirement_id = $${i++}`); params.push(requirement_id) }
+      if (requirementId) {
+        conditions.push(`requirement_id = $${i++}`)
+        params.push(requirementId)
+      }
       const where = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : ''
 
       const [dataResult, countResult] = await Promise.all([
@@ -838,7 +934,7 @@ export default class NebulaMetaController {
       ])
       return response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -851,10 +947,9 @@ export default class NebulaMetaController {
   async showArchitectSpec({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(
-        'SELECT * FROM nebula.architect_specs WHERE id = $1',
-        [id]
-      )
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.architect_specs WHERE id = $1', [id])
       if (!row) return response.status(404).json({ error: 'Architect spec not found' })
       return response.json(camelCaseRow(row))
     } catch (err: any) {
@@ -866,11 +961,20 @@ export default class NebulaMetaController {
   async createArchitectSpec({ request, response }: HttpContext) {
     try {
       const { title, requirementId, workRequestId, content, metadata } = request.body()
-      if (!title || !requirementId) return response.status(400).json({ error: 'title and requirementId are required' })
-      const { rows: [row] } = await q(
+      if (!title || !requirementId)
+        return response.status(400).json({ error: 'title and requirementId are required' })
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO nebula.architect_specs (title, requirement_id, work_request_id, content, metadata)
          VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-        [title, requirementId, workRequestId || null, JSON.stringify(content || {}), JSON.stringify(metadata || {})]
+        [
+          title,
+          requirementId,
+          workRequestId || null,
+          JSON.stringify(content || {}),
+          JSON.stringify(metadata || {}),
+        ]
       )
       return response.status(201).json(camelCaseRow(row))
     } catch (err: any) {
@@ -898,16 +1002,33 @@ export default class NebulaMetaController {
   /** GET /api/artifact-provenance */
   async listArtifactProvenance({ request, response }: HttpContext) {
     try {
-      const { subject_type, subject_id, source_type, source_id } = request.qs()
+      const {
+        subject_type: subjectType,
+        subject_id: subjectId,
+        source_type: sourceType,
+        source_id: sourceId,
+      } = request.qs()
       const { offset, page, pageSize } = parsePagination(request.qs())
 
       const conditions: string[] = []
       const params: any[] = []
       let i = 1
-      if (subject_type) { conditions.push(`subject_type = $${i++}`); params.push(subject_type) }
-      if (subject_id) { conditions.push(`subject_id = $${i++}`); params.push(subject_id) }
-      if (source_type) { conditions.push(`source_type = $${i++}`); params.push(source_type) }
-      if (source_id) { conditions.push(`source_id = $${i++}`); params.push(source_id) }
+      if (subjectType) {
+        conditions.push(`subject_type = $${i++}`)
+        params.push(subjectType)
+      }
+      if (subjectId) {
+        conditions.push(`subject_id = $${i++}`)
+        params.push(subjectId)
+      }
+      if (sourceType) {
+        conditions.push(`source_type = $${i++}`)
+        params.push(sourceType)
+      }
+      if (sourceId) {
+        conditions.push(`source_id = $${i++}`)
+        params.push(sourceId)
+      }
       const where = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : ''
 
       const [dataResult, countResult] = await Promise.all([
@@ -919,7 +1040,7 @@ export default class NebulaMetaController {
       ])
       return response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -932,10 +1053,9 @@ export default class NebulaMetaController {
   async showArtifactProvenance({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q(
-        'SELECT * FROM nebula.artifact_provenance WHERE id = $1',
-        [id]
-      )
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.artifact_provenance WHERE id = $1', [id])
       if (!row) return response.status(404).json({ error: 'Provenance record not found' })
       return response.json(camelCaseRow(row))
     } catch (err: any) {
@@ -946,16 +1066,31 @@ export default class NebulaMetaController {
   /** POST /api/artifact-provenance */
   async createArtifactProvenance({ request, response }: HttpContext) {
     try {
-      const { subjectType, subjectId, sourceType, sourceId, sourceVersion, relationship, metadata } = request.body()
+      const {
+        subjectType,
+        subjectId,
+        sourceType,
+        sourceId,
+        sourceVersion,
+        relationship,
+        metadata,
+      } = request.body()
       if (!subjectType || !subjectId || !sourceType || !sourceId) {
-        return response.status(400).json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' })
+        return response
+          .status(400)
+          .json({ error: 'subjectType, subjectId, sourceType, and sourceId are required' })
       }
       // Partial pair uniqueness (migration 073: active rows only): a write
       // after an expiry inserts a NEW interval instead of reviving the closed
       // row, and a live row is refreshed in place via DO NOTHING + UPDATE.
       const params = [
-        subjectType, subjectId, sourceType, sourceId,
-        sourceVersion || null, relationship || 'derived_from', JSON.stringify(metadata || {}),
+        subjectType,
+        subjectId,
+        sourceType,
+        sourceId,
+        sourceVersion || null,
+        relationship || 'derived_from',
+        JSON.stringify(metadata || {}),
       ]
       const inserted = await q(
         `INSERT INTO nebula.artifact_provenance_history
@@ -967,7 +1102,9 @@ export default class NebulaMetaController {
       )
       let row = inserted.rows[0]
       if (!row) {
-        const { rows: [active] } = await q(
+        const {
+          rows: [active],
+        } = await q(
           `UPDATE nebula.artifact_provenance_history
               SET metadata = $7,
                   source_version = $5
@@ -984,7 +1121,8 @@ export default class NebulaMetaController {
       }
       if (!row) {
         return response.status(409).json({
-          error: 'Provenance link is closed and no active interval exists (migration 073 not applied?)',
+          error:
+            'Provenance link is closed and no active interval exists (migration 073 not applied?)',
         })
       }
       return response.status(201).json(camelCaseRow(row))
@@ -1014,13 +1152,13 @@ export default class NebulaMetaController {
   /** GET /api/cpf */
   async cpf({ request, response }: HttpContext) {
     try {
-      const threshold = parseFloat(String(request.qs().threshold || '0.7'))
+      const threshold = Number.parseFloat(String(request.qs().threshold || '0.7'))
       const candidateId = request.qs().candidate as string | undefined
       const showAll = request.qs().all === '1' || request.qs().all === 'true'
       const system = request.qs().system as string | undefined
       const subsystem = request.qs().subsystem as string | undefined
-      const limit = Math.max(0, parseInt(String(request.qs().limit || '0'), 10))
-      const offset = Math.max(0, parseInt(String(request.qs().offset || '0'), 10))
+      const limit = Math.max(0, Number.parseInt(String(request.qs().limit || '0'), 10))
+      const offset = Math.max(0, Number.parseInt(String(request.qs().offset || '0'), 10))
 
       const clauses: string[] = []
       const vals: any[] = []
@@ -1059,18 +1197,28 @@ export default class NebulaMetaController {
         system_name: r.system_name,
         subsystem_name: r.subsystem_name,
         dep_count: r.dep_count,
-        promotable: r.compilation_readiness != null && r.compilation_readiness >= 0.7,
+        promotable:
+          r.compilation_readiness !== null &&
+          r.compilation_readiness !== undefined &&
+          r.compilation_readiness >= 0.7,
       }))
 
-      if (system) data = data.filter((d: any) => d.system_name?.toLowerCase() === system.toLowerCase())
-      if (subsystem) data = data.filter((d: any) => d.subsystem_name?.toLowerCase() === subsystem.toLowerCase())
+      if (system)
+        data = data.filter((d: any) => d.system_name?.toLowerCase() === system.toLowerCase())
+      if (subsystem)
+        data = data.filter((d: any) => d.subsystem_name?.toLowerCase() === subsystem.toLowerCase())
 
       const total = data.length
       if (limit > 0) {
         data = data.slice(offset, offset + limit)
       }
 
-      return response.json({ data, count: total, limit: limit || undefined, offset: offset || undefined })
+      return response.json({
+        data,
+        count: total,
+        limit: limit || undefined,
+        offset: offset || undefined,
+      })
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
     }
@@ -1085,8 +1233,14 @@ export default class NebulaMetaController {
       const clauses: string[] = []
       const vals: any[] = []
       let i = 1
-      if (system) { clauses.push(`sys.name = $${i++}`); vals.push(system) }
-      if (subsystem) { clauses.push(`sub.name = $${i++}`); vals.push(subsystem) }
+      if (system) {
+        clauses.push(`sys.name = $${i++}`)
+        vals.push(system)
+      }
+      if (subsystem) {
+        clauses.push(`sub.name = $${i++}`)
+        vals.push(subsystem)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const { rows } = await q(
@@ -1124,14 +1278,25 @@ export default class NebulaMetaController {
         return response.status(404).json({ error: 'Candidate not found' })
       }
       const c = rows[0]
-      if (c.compilation_readiness == null || c.compilation_readiness < 0.7) {
-        return response.status(400).json({ error: 'Candidate is not promotable (CPF < 0.7)', compilation_readiness: c.compilation_readiness })
+      if (
+        c.compilation_readiness === null ||
+        c.compilation_readiness === undefined ||
+        c.compilation_readiness < 0.7
+      ) {
+        return response.status(400).json({
+          error: 'Candidate is not promotable (CPF < 0.7)',
+          compilation_readiness: c.compilation_readiness,
+        })
       }
       await q(
         `UPDATE nebula.harvest_candidates SET status = 'promoted', updated_at = now() WHERE id = $1`,
         [candidateId]
       )
-      return response.json({ success: true, message: `Candidate ${candidateId} promoted`, title: c.title })
+      return response.json({
+        success: true,
+        message: `Candidate ${candidateId} promoted`,
+        title: c.title,
+      })
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
     }
@@ -1142,9 +1307,7 @@ export default class NebulaMetaController {
   /** POST /api/refresh-stats */
   async refreshStats({ response }: HttpContext) {
     try {
-      const { rows } = await q(
-        `SELECT matviewname FROM pg_matviews WHERE schemaname = 'nebula'`
-      )
+      const { rows } = await q(`SELECT matviewname FROM pg_matviews WHERE schemaname = 'nebula'`)
       const refreshed: string[] = []
       const skipped: string[] = []
       const errors: string[] = []
@@ -1181,12 +1344,13 @@ export default class NebulaMetaController {
     try {
       const { id } = request.params()
       if (!UUID_RE.test(id)) {
-        return response.status(400).json({ error: 'invalid_id', message: `'${id}' is not a valid UUID` })
+        return response
+          .status(400)
+          .json({ error: 'invalid_id', message: `'${id}' is not a valid UUID` })
       }
-      const { rows: [sys] } = await q(
-        'SELECT id, name, description, path, asset_id FROM systems WHERE id = $1',
-        [id]
-      )
+      const {
+        rows: [sys],
+      } = await q('SELECT id, name, description, path, asset_id FROM systems WHERE id = $1', [id])
       if (!sys) return response.status(404).json({ error: 'System not found' })
 
       let services: any[] = []
@@ -1237,16 +1401,24 @@ export default class NebulaMetaController {
         }
         if (r.terrainId !== null) {
           entry.terrain = {
-            id: r.terrainId, name: r.terrainName, port: r.terrainPort,
-            status: r.terrainStatus, healthCheckUrl: r.terrainHealthCheckUrl,
-            workspacePath: r.terrainWorkspacePath, isInternal: r.terrainIsInternal,
+            id: r.terrainId,
+            name: r.terrainName,
+            port: r.terrainPort,
+            status: r.terrainStatus,
+            healthCheckUrl: r.terrainHealthCheckUrl,
+            workspacePath: r.terrainWorkspacePath,
+            isInternal: r.terrainIsInternal,
           }
         }
         if (r.registryId !== null) {
           entry.registry = {
-            id: r.registryId, name: r.registryName, port: r.registryPort,
-            status: r.registryStatus, description: r.registryDescription,
-            version: r.registryVersion, repositoryUrl: r.registryRepositoryUrl,
+            id: r.registryId,
+            name: r.registryName,
+            port: r.registryPort,
+            status: r.registryStatus,
+            description: r.registryDescription,
+            version: r.registryVersion,
+            repositoryUrl: r.registryRepositoryUrl,
           }
         }
         return entry
@@ -1340,9 +1512,9 @@ export default class NebulaMetaController {
     try {
       const { id } = request.params()
       const { offset, page, pageSize } = parsePagination(request.qs())
-      const { rows: [sys] } = await q(
-        'SELECT asset_id FROM systems WHERE id = $1', [id]
-      )
+      const {
+        rows: [sys],
+      } = await q('SELECT asset_id FROM systems WHERE id = $1', [id])
       if (!sys) return response.status(404).json({ error: 'System not found' })
 
       let items: any[] = []
@@ -1367,7 +1539,7 @@ export default class NebulaMetaController {
           ),
         ])
         items = dataResult.rows
-        total = parseInt(countResult.rows[0].total, 10)
+        total = Number.parseInt(countResult.rows[0].total, 10)
       } catch {
         // semantics not available — return empty
       }
@@ -1381,7 +1553,8 @@ export default class NebulaMetaController {
   async createSystemExternalId({ response }: HttpContext) {
     return response.status(410).json({
       error: 'deprecated',
-      message: 'system_external_ids has been replaced by asset_relation. Use POST /api/canonical_asset/:id/external-ids on semantics-srv (port 3160) instead.',
+      message:
+        'system_external_ids has been replaced by asset_relation. Use POST /api/canonical_asset/:id/external-ids on semantics-srv (port 3160) instead.',
     })
   }
 
@@ -1389,7 +1562,8 @@ export default class NebulaMetaController {
   async deleteSystemExternalId({ response }: HttpContext) {
     return response.status(410).json({
       error: 'deprecated',
-      message: 'system_external_ids has been replaced by asset_relation. Use DELETE /api/canonical_asset/:id/external-ids/:eid on semantics-srv (port 3160) instead.',
+      message:
+        'system_external_ids has been replaced by asset_relation. Use DELETE /api/canonical_asset/:id/external-ids/:eid on semantics-srv (port 3160) instead.',
     })
   }
 
@@ -1398,7 +1572,10 @@ export default class NebulaMetaController {
     try {
       const { assetId } = request.qs()
       if (!assetId) {
-        return response.status(400).json({ error: 'assetId query param is required (migration from sourceSchema/sourceTable/sourceId)' })
+        return response.status(400).json({
+          error:
+            'assetId query param is required (migration from sourceSchema/sourceTable/sourceId)',
+        })
       }
       let items: any[] = []
       try {
@@ -1425,7 +1602,8 @@ export default class NebulaMetaController {
   async patchExternalId({ response }: HttpContext) {
     return response.status(410).json({
       error: 'deprecated',
-      message: 'system_external_ids has been replaced by asset_relation. Use PATCH on semantics-srv (port 3160) for asset_relation updates.',
+      message:
+        'system_external_ids has been replaced by asset_relation. Use PATCH on semantics-srv (port 3160) for asset_relation updates.',
     })
   }
 }

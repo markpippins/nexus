@@ -4,7 +4,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { q } from '../services/nebula_helpers.js'
-import { resolvePipelineDir } from '../lib/repo-root.js'
+import { resolvePipelineDir } from '../lib/repo_root.js'
 
 /**
  * conduit-srv (Wave 3.3) — workflows / tickets / tokens / config /
@@ -21,8 +21,8 @@ const CONDUIT_SCHEMA = process.env.CONDUIT_PG_SCHEMA || 'conduit'
 const VISION_SCHEMA = 'vision'
 const PEB_SCHEMA = 'peb'
 
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+const moduleFile = fileURLToPath(import.meta.url)
+const moduleDir = path.dirname(moduleFile)
 
 export default class ConduitController {
   // ── WORKFLOWS ─────────────────────────────────────────────────────
@@ -54,7 +54,13 @@ export default class ConduitController {
         pid: s.pid ?? null,
       }
     })
-    const counts = { running: workflows.length, completed: 0, failed: 0, cancelled: 0, total: workflows.length }
+    const counts = {
+      running: workflows.length,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      total: workflows.length,
+    }
     return { connected: true, counts, workflows }
   }
 
@@ -76,7 +82,11 @@ export default class ConduitController {
         `INSERT INTO kernel.transition_event
            (event_id, event_type, aggregate_type, aggregate_id, actor, authority, payload)
          VALUES ($1, 'transition.requested', 'ticket', $2, 'conduit-srv', 'system', $3::jsonb)`,
-        [randomUUID(), row.id, JSON.stringify({ from_status: 'claimed', to_status: 'stale', reason: 'stale_detection' })],
+        [
+          randomUUID(),
+          row.id,
+          JSON.stringify({ from_status: 'claimed', to_status: 'stale', reason: 'stale_detection' }),
+        ],
         'conduit'
       )
     }
@@ -103,7 +113,15 @@ export default class ConduitController {
         `INSERT INTO kernel.transition_event
            (event_id, event_type, aggregate_type, aggregate_id, actor, authority, payload)
          VALUES ($1, 'transition.rejected', 'ticket', $2, 'conduit-srv', 'system', $3::jsonb)`,
-        [randomUUID(), row.id, JSON.stringify({ from_status: row.status, to_status: 'expired', reason: 'expiry_detection' })],
+        [
+          randomUUID(),
+          row.id,
+          JSON.stringify({
+            from_status: row.status,
+            to_status: 'expired',
+            reason: 'expiry_detection',
+          }),
+        ],
         'conduit'
       )
     }
@@ -188,7 +206,7 @@ export default class ConduitController {
   async getCron(_ctx: HttpContext) {
     const PIPELINE_CRON = process.env.PIPELINE_CRON || '*/3'
     const match = PIPELINE_CRON.match(/^\*\/(\d+)$/)
-    const intervalMinutes = match ? parseInt(match[1], 10) : 3
+    const intervalMinutes = match ? Number.parseInt(match[1], 10) : 3
     return {
       cron: PIPELINE_CRON,
       intervalMinutes,
@@ -229,7 +247,8 @@ export default class ConduitController {
         max_retries_per_model: breaker.max_retries_per_model ?? 3,
         retry_delay_seconds: breaker.retry_delay_seconds ?? 120,
         max_fallbacks: breaker.max_fallbacks ?? 3,
-        push_back_to_pending: breaker.push_back_to_pending === 1 || breaker.push_back_to_pending === null,
+        push_back_to_pending:
+          breaker.push_back_to_pending === 1 || breaker.push_back_to_pending === null,
         circuit_breaker_retry_after: breaker.retry_after ?? 1800,
       }
     } catch (e: any) {
@@ -241,11 +260,11 @@ export default class ConduitController {
   async saveFailureRecovery({ request, response }: HttpContext) {
     try {
       const {
-        max_retries_per_model,
-        retry_delay_seconds,
-        max_fallbacks,
-        push_back_to_pending,
-        circuit_breaker_retry_after,
+        max_retries_per_model: maxRetriesPerModel,
+        retry_delay_seconds: retryDelaySeconds,
+        max_fallbacks: maxFallbacks,
+        push_back_to_pending: pushBackToPending,
+        circuit_breaker_retry_after: circuitBreakerRetryAfter,
       } = request.body() || {}
 
       await q(
@@ -258,11 +277,11 @@ export default class ConduitController {
            updated_at = NOW()
          WHERE id = 1`,
         [
-          max_retries_per_model ?? null,
-          retry_delay_seconds ?? null,
-          max_fallbacks ?? null,
-          push_back_to_pending !== undefined ? (push_back_to_pending ? 1 : 0) : null,
-          circuit_breaker_retry_after ?? null,
+          maxRetriesPerModel ?? null,
+          retryDelaySeconds ?? null,
+          maxFallbacks ?? null,
+          pushBackToPending !== undefined ? (pushBackToPending ? 1 : 0) : null,
+          circuitBreakerRetryAfter ?? null,
         ],
         'tackle'
       )
@@ -302,7 +321,8 @@ export default class ConduitController {
         max_retries_per_model: breaker.max_retries_per_model ?? 3,
         retry_delay_seconds: breaker.retry_delay_seconds ?? 120,
         max_fallbacks: breaker.max_fallbacks ?? 3,
-        push_back_to_pending: breaker.push_back_to_pending === 1 || breaker.push_back_to_pending === null,
+        push_back_to_pending:
+          breaker.push_back_to_pending === 1 || breaker.push_back_to_pending === null,
         circuit_breaker_retry_after: breaker.retry_after ?? 1800,
         tripped: breaker.tripped ?? 0,
         paused: breaker.paused ?? 0,
@@ -316,11 +336,11 @@ export default class ConduitController {
   async saveConduitFailureRecovery({ request, response }: HttpContext) {
     try {
       const {
-        max_retries_per_model,
-        retry_delay_seconds,
-        max_fallbacks,
-        push_back_to_pending,
-        circuit_breaker_retry_after,
+        max_retries_per_model: maxRetriesPerModel,
+        retry_delay_seconds: retryDelaySeconds,
+        max_fallbacks: maxFallbacks,
+        push_back_to_pending: pushBackToPending,
+        circuit_breaker_retry_after: circuitBreakerRetryAfter,
       } = request.body() || {}
 
       await q(
@@ -333,11 +353,11 @@ export default class ConduitController {
            updated_at = NOW()
          WHERE id = 1`,
         [
-          max_retries_per_model ?? null,
-          retry_delay_seconds ?? null,
-          max_fallbacks ?? null,
-          push_back_to_pending !== undefined ? (push_back_to_pending ? 1 : 0) : null,
-          circuit_breaker_retry_after ?? null,
+          maxRetriesPerModel ?? null,
+          retryDelaySeconds ?? null,
+          maxFallbacks ?? null,
+          pushBackToPending !== undefined ? (pushBackToPending ? 1 : 0) : null,
+          circuitBreakerRetryAfter ?? null,
         ],
         'conduit'
       )
@@ -387,7 +407,7 @@ export default class ConduitController {
     try {
       const planId = request.qs().planId as string | undefined
       const eventType = request.qs().eventType as string | undefined
-      const limit = request.qs().limit ? parseInt(String(request.qs().limit), 10) : 50
+      const limit = request.qs().limit ? Number.parseInt(String(request.qs().limit), 10) : 50
 
       let sql = `SELECT id, receipt_id, event_type, work_request_id, plan_id, agent_role, payload, created_at, replayed_at
                  FROM ${PEB_SCHEMA}.governance_events`
@@ -421,11 +441,19 @@ export default class ConduitController {
   /** POST /vision/work-requests */
   async upsertWorkRequest({ request, response }: HttpContext) {
     try {
-      const { id, work_request_uuid, dco_json, context, status, title, entity_key } = request.body()
+      const {
+        id,
+        work_request_uuid: workRequestUuid,
+        dco_json: dcoJson,
+        context,
+        status,
+        title,
+        entity_key: entityKey,
+      } = request.body()
       if (!id) {
         return response.status(400).json({ ok: false, error: 'Missing required field: id' })
       }
-      const uuid = work_request_uuid || randomUUID()
+      const uuid = workRequestUuid || randomUUID()
       const { rows } = await q(
         `INSERT INTO ${VISION_SCHEMA}.work_requests (wr_id, work_request_uuid, dco_json, context, status, title, entity_key)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
@@ -436,10 +464,23 @@ export default class ConduitController {
            title = EXCLUDED.title,
            entity_key = COALESCE(EXCLUDED.entity_key, ${VISION_SCHEMA}.work_requests.entity_key)
          RETURNING work_request_uuid, (xmax = 0) AS inserted`,
-        [id, uuid, dco_json || '{}', JSON.stringify(context || {}), status || 'pending', title || '', entity_key || null]
+        [
+          id,
+          uuid,
+          dcoJson || '{}',
+          JSON.stringify(context || {}),
+          status || 'pending',
+          title || '',
+          entityKey || null,
+        ]
       )
       const inserted = rows[0]?.inserted === true
-      return { ok: true, id, work_request_uuid: rows[0]?.work_request_uuid || uuid, action: inserted ? 'created' : 'updated' }
+      return {
+        ok: true,
+        id,
+        work_request_uuid: rows[0]?.work_request_uuid || uuid,
+        action: inserted ? 'created' : 'updated',
+      }
     } catch (err: any) {
       return response.status(500).json({ ok: false, error: err.message })
     }
@@ -449,7 +490,7 @@ export default class ConduitController {
   async listWorkRequests({ request, response }: HttpContext) {
     try {
       const status = request.qs().status as string | undefined
-      const limit = request.qs().limit ? parseInt(String(request.qs().limit), 10) : 50
+      const limit = request.qs().limit ? Number.parseInt(String(request.qs().limit), 10) : 50
 
       // NOTE: vision.work_requests has no updated_at column (recorded_on_dt
       // is the created timestamp) — the original conduit-srv queried
@@ -521,7 +562,7 @@ export default class ConduitController {
       return response.status(400).json({ error: 'Invalid session ID' })
     }
 
-    const PIPELINE_DIR = process.env.PIPELINE_DIR || resolvePipelineDir(__dirname)
+    const PIPELINE_DIR = process.env.PIPELINE_DIR || resolvePipelineDir(moduleDir)
 
     const sessionsDir = path.join(PIPELINE_DIR, 'sessions')
     const logPath = path.join(sessionsDir, `${sessionId}.log`)
@@ -529,7 +570,7 @@ export default class ConduitController {
     response.response.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
+      'Connection': 'keep-alive',
       'Access-Control-Allow-Origin': '*',
     })
 
@@ -622,7 +663,7 @@ export default class ConduitController {
   /** GET /wr/drift-scan */
   async driftScan({ request, response }: HttpContext) {
     try {
-      const limit = request.qs().limit ? parseInt(String(request.qs().limit), 10) : 100
+      const limit = request.qs().limit ? Number.parseInt(String(request.qs().limit), 10) : 100
       const status = request.qs().status as string | undefined
       const { scanned, drifted } = await this.scanProjectionDrift({
         limit,
@@ -654,8 +695,7 @@ export default class ConduitController {
   // ── Drift helpers (ported from conduit-srv/src/db/drift.ts) ────────
 
   private async resolveWrUuid(wrIdOrUuid: string): Promise<string> {
-    const uuidRegex =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     if (uuidRegex.test(wrIdOrUuid)) return wrIdOrUuid
     const { rows } = await q(
       `SELECT work_request_uuid FROM ${VISION_SCHEMA}.work_requests WHERE wr_id = $1`,
@@ -665,13 +705,10 @@ export default class ConduitController {
     return rows[0].work_request_uuid
   }
 
-  private async checkProjectionDrift(
-    workRequestId: string
-  ): Promise<any | undefined> {
-    const { rows } = await q(
-      `SELECT * FROM ${CONDUIT_SCHEMA}.check_projection_drift($1::uuid)`,
-      [workRequestId]
-    )
+  private async checkProjectionDrift(workRequestId: string): Promise<any | undefined> {
+    const { rows } = await q(`SELECT * FROM ${CONDUIT_SCHEMA}.check_projection_drift($1::uuid)`, [
+      workRequestId,
+    ])
     return rows[0]
   }
 
@@ -694,9 +731,7 @@ export default class ConduitController {
                                 'rejected', 'noop', 'deferred')
            ORDER BY recorded_on_dt DESC
            LIMIT $1`,
-      opts.statusFilter?.length
-        ? [opts.statusFilter, limit]
-        : [limit]
+      opts.statusFilter?.length ? [opts.statusFilter, limit] : [limit]
     )
 
     const scanned: any[] = []
@@ -714,9 +749,7 @@ export default class ConduitController {
         scanned.push(entry)
         if (drift.has_drift) drifted.push(entry)
       } catch (err: any) {
-        console.error(
-          `[drift-scan] failed for ${row.work_request_uuid}: ${err?.message ?? err}`
-        )
+        console.error(`[drift-scan] failed for ${row.work_request_uuid}: ${err?.message ?? err}`)
       }
     }
     return { scanned, drifted }

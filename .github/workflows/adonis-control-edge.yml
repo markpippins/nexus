@@ -162,6 +162,18 @@ jobs:
         # ci, not install: the lockfile is the artifact under test.
         run: npm ci
 
+      - name: Lint
+        working-directory: adonisjs/nexus-control-edge
+        # `eslint .` — the package's own config, prettier/prettier included,
+        # over every source and spec file it owns. This service shipped without
+        # the gate its sibling (broker-gateway-proxy.yml) has, so 2,605 findings
+        # accumulated: 2,269 formatting, 168 snake_case locals (now aliased to
+        # preserve the request/response keys), plus eqeqeq, isNaN ->
+        # Number.isNaN, `(await x).member`, filename-case and one shadow. All
+        # fixed in the source; the rule set is unchanged and no file is
+        # ignored. The gate fails on any new finding.
+        run: npm run lint
+
       - name: Functional suite
         working-directory: adonisjs/nexus-control-edge
         # THE ASSERTION. bin/test.ts sets NODE_ENV=test; the suite talks to the

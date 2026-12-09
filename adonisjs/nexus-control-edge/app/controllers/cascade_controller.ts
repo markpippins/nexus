@@ -9,27 +9,57 @@ export default class CascadeController {
   async listEvents({ request, response }: HttpContext) {
     try {
       const query = request.qs() as Record<string, string>
-      const { type, source, aggregate_id, aggregate_type, correlation_id, since, until, limit = '50', offset = '0' } = query
+      const {
+        type,
+        source,
+        aggregate_id: aggregateId,
+        aggregate_type: aggregateType,
+        correlation_id: correlationId,
+        since,
+        until,
+        limit = '50',
+        offset = '0',
+      } = query
 
       const conditions: string[] = []
       const params: any[] = []
       let idx = 1
 
-      if (type) { conditions.push(`event_type = $${idx++}`); params.push(type) }
-      if (source) { conditions.push(`source = $${idx++}`); params.push(source) }
-      if (aggregate_id) { conditions.push(`aggregate_id = $${idx++}`); params.push(aggregate_id) }
-      if (aggregate_type) { conditions.push(`aggregate_type = $${idx++}`); params.push(aggregate_type) }
-      if (correlation_id) { conditions.push(`correlation_id = $${idx++}`); params.push(correlation_id) }
-      if (since) { conditions.push(`event_timestamp >= $${idx++}`); params.push(since) }
-      if (until) { conditions.push(`event_timestamp <= $${idx++}`); params.push(until) }
+      if (type) {
+        conditions.push(`event_type = $${idx++}`)
+        params.push(type)
+      }
+      if (source) {
+        conditions.push(`source = $${idx++}`)
+        params.push(source)
+      }
+      if (aggregateId) {
+        conditions.push(`aggregate_id = $${idx++}`)
+        params.push(aggregateId)
+      }
+      if (aggregateType) {
+        conditions.push(`aggregate_type = $${idx++}`)
+        params.push(aggregateType)
+      }
+      if (correlationId) {
+        conditions.push(`correlation_id = $${idx++}`)
+        params.push(correlationId)
+      }
+      if (since) {
+        conditions.push(`event_timestamp >= $${idx++}`)
+        params.push(since)
+      }
+      if (until) {
+        conditions.push(`event_timestamp <= $${idx++}`)
+        params.push(until)
+      }
 
       const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
-      const lim = Math.min(parseInt(limit) || 50, 200)
-      const off = parseInt(offset) || 0
+      const lim = Math.min(Number.parseInt(limit) || 50, 200)
+      const off = Number.parseInt(offset) || 0
 
-      const rows = (
-        await q(
-          `SELECT event_id, event_type, source, event_timestamp, payload,
+      const { rows } = await q(
+        `SELECT event_id, event_type, source, event_timestamp, payload,
                   aggregate_type, aggregate_id, actor_type, actor_id,
                   correlation_id, causation_id, caused_by_event_type,
                   sequence_number, received_at
@@ -37,16 +67,19 @@ export default class CascadeController {
            ${where}
            ORDER BY event_timestamp DESC
            LIMIT $${idx++} OFFSET $${idx++}`,
-          [...params, lim, off],
-          'pg',
-        )
-      ).rows
+        [...params, lim, off],
+        'pg'
+      )
 
-      const countResult = await q(`SELECT COUNT(*)::text AS count FROM cascade.events ${where}`, params, 'pg')
+      const countResult = await q(
+        `SELECT COUNT(*)::text AS count FROM cascade.events ${where}`,
+        params,
+        'pg'
+      )
 
       return response.json({
         events: rows,
-        total: parseInt(countResult.rows[0]?.count || '0'),
+        total: Number.parseInt(countResult.rows[0]?.count || '0'),
         limit: lim,
         offset: off,
       })
@@ -58,18 +91,16 @@ export default class CascadeController {
   // ── GET /cascade/events/:id ──
   async getEvent({ request, response }: HttpContext) {
     try {
-      const rows = (
-        await q(
-          `SELECT event_id, event_type, source, event_timestamp, payload,
+      const { rows } = await q(
+        `SELECT event_id, event_type, source, event_timestamp, payload,
                   aggregate_type, aggregate_id, actor_type, actor_id,
                   correlation_id, causation_id, caused_by_event_type,
                   sequence_number, received_at
            FROM cascade.events
            WHERE event_id = $1`,
-          [request.param('id')],
-          'pg',
-        )
-      ).rows
+        [request.param('id')],
+        'pg'
+      )
 
       if (!rows.length) return response.status(404).json({ error: 'Event not found' })
       return response.json(rows[0])
@@ -81,10 +112,12 @@ export default class CascadeController {
   // ── GET /cascade/events/:id/lineage ──
   async eventLineage({ request, response }: HttpContext) {
     try {
-      const maxDepth = Math.min(parseInt(String(request.qs().maxDepth) || '10', 10) || 10, 20)
-      const rows = (
-        await q(
-          `WITH RECURSIVE lineage AS (
+      const maxDepth = Math.min(
+        Number.parseInt(String(request.qs().maxDepth) || '10', 10) || 10,
+        20
+      )
+      const { rows } = await q(
+        `WITH RECURSIVE lineage AS (
             SELECT event_id, event_type, causation_id, caused_by_event_type, source,
                    event_timestamp, payload, 0 AS depth
             FROM cascade.events
@@ -99,10 +132,9 @@ export default class CascadeController {
             WHERE l.depth < $2
           )
           SELECT * FROM lineage ORDER BY depth ASC`,
-          [request.param('id'), maxDepth],
-          'pg',
-        )
-      ).rows
+        [request.param('id'), maxDepth],
+        'pg'
+      )
 
       return response.json({ anchor: request.param('id'), chain: rows, depth: rows.length })
     } catch (err: any) {
@@ -113,16 +145,14 @@ export default class CascadeController {
   // ── GET /cascade/events/:id/children ──
   async eventChildren({ request, response }: HttpContext) {
     try {
-      const rows = (
-        await q(
-          `SELECT event_id, event_type, aggregate_type, aggregate_id, source, event_timestamp
+      const { rows } = await q(
+        `SELECT event_id, event_type, aggregate_type, aggregate_id, source, event_timestamp
            FROM cascade.events
            WHERE causation_id = $1
            ORDER BY event_timestamp ASC`,
-          [request.param('id')],
-          'pg',
-        )
-      ).rows
+        [request.param('id')],
+        'pg'
+      )
 
       return response.json({ parent: request.param('id'), children: rows })
     } catch (err: any) {
@@ -133,8 +163,13 @@ export default class CascadeController {
   // ── GET /cascade/lineage ──
   async lineage({ request, response }: HttpContext) {
     try {
-      const { root, anchor, maxDepth = '5', edgeType = 'caused_by' } = request.qs() as Record<string, string>
-      const depth = Math.min(parseInt(maxDepth) || 5, 15)
+      const {
+        root,
+        anchor,
+        maxDepth = '5',
+        edgeType = 'caused_by',
+      } = request.qs() as Record<string, string>
+      const depth = Math.min(Number.parseInt(maxDepth) || 5, 15)
 
       if (!root && !anchor) {
         return response.status(400).json({ error: 'Provide ?root=<id> or ?anchor=<id>' })
@@ -143,9 +178,8 @@ export default class CascadeController {
       const seedId = root || anchor
       const direction = root ? 'forward' : 'backward'
 
-      const rows = (
-        await q(
-          `WITH RECURSIVE graph AS (
+      const { rows } = await q(
+        `WITH RECURSIVE graph AS (
             SELECT event_id, event_type, causation_id, source, event_timestamp,
                    0 AS depth
             FROM cascade.events
@@ -160,10 +194,9 @@ export default class CascadeController {
             WHERE g.depth < $2
           )
           SELECT * FROM graph`,
-          [seedId, depth],
-          'pg',
-        )
-      ).rows
+        [seedId, depth],
+        'pg'
+      )
 
       const nodeMap = new Map<string, any>()
       const edges: any[] = []
@@ -201,47 +234,52 @@ export default class CascadeController {
   // ── GET /cascade/analytics ──
   async analytics({ request, response }: HttpContext) {
     try {
-      const { range: timeRange = '24h', granularity = 'hour' } = request.qs() as Record<string, string>
+      const { range: timeRange = '24h', granularity = 'hour' } = request.qs() as Record<
+        string,
+        string
+      >
 
       const intervalMap: Record<string, string> = {
-        '1h': '1 hour', '6h': '6 hours', '24h': '24 hours',
-        '7d': '7 days', '30d': '30 days',
+        '1h': '1 hour',
+        '6h': '6 hours',
+        '24h': '24 hours',
+        '7d': '7 days',
+        '30d': '30 days',
       }
       const interval = intervalMap[timeRange] || '24 hours'
 
       const truncMap: Record<string, string> = {
-        minute: 'minute', hour: 'hour', day: 'day',
+        minute: 'minute',
+        hour: 'hour',
+        day: 'day',
       }
       const truncUnit = truncMap[granularity] || 'hour'
 
-      const throughput = (
-        await q(
-          `SELECT event_type, COUNT(*)::int AS count
+      const throughputResult = await q(
+        `SELECT event_type, COUNT(*)::int AS count
            FROM cascade.events
            WHERE event_timestamp >= NOW() - INTERVAL '${interval}'
            GROUP BY event_type
            ORDER BY count DESC`,
-          [],
-          'pg',
-        )
-      ).rows
+        [],
+        'pg'
+      )
+      const throughput = throughputResult.rows
 
-      const timeline = (
-        await q(
-          `SELECT date_trunc('${truncUnit}', event_timestamp) AS bucket,
+      const timelineResult = await q(
+        `SELECT date_trunc('${truncUnit}', event_timestamp) AS bucket,
                   event_type, COUNT(*)::int AS count
            FROM cascade.events
            WHERE event_timestamp >= NOW() - INTERVAL '${interval}'
            GROUP BY bucket, event_type
            ORDER BY bucket ASC`,
-          [],
-          'pg',
-        )
-      ).rows
+        [],
+        'pg'
+      )
+      const timeline = timelineResult.rows
 
-      const funnel = (
-        await q(
-          `SELECT
+      const funnelResult = await q(
+        `SELECT
             (SELECT COUNT(DISTINCT aggregate_id)::int FROM cascade.events
              WHERE event_type = 'harvest.captured'
              AND event_timestamp >= NOW() - INTERVAL '${interval}') AS harvests,
@@ -254,35 +292,34 @@ export default class CascadeController {
             (SELECT COUNT(DISTINCT aggregate_id)::int FROM cascade.events
              WHERE event_type = 'requirement.promoted_to_plan'
              AND event_timestamp >= NOW() - INTERVAL '${interval}') AS plans`,
-          [],
-          'pg',
-        )
-      ).rows
+        [],
+        'pg'
+      )
+      const funnel = funnelResult.rows
 
-      const topSources = (
-        await q(
-          `SELECT source, COUNT(*)::int AS count
+      const topSourcesResult = await q(
+        `SELECT source, COUNT(*)::int AS count
            FROM cascade.events
            WHERE event_timestamp >= NOW() - INTERVAL '${interval}'
            GROUP BY source
            ORDER BY count DESC
            LIMIT 10`,
-          [],
-          'pg',
-        )
-      ).rows
+        [],
+        'pg'
+      )
+      const topSources = topSourcesResult.rows
 
       const totalResult = await q(
         `SELECT COUNT(*)::text AS count FROM cascade.events
          WHERE event_timestamp >= NOW() - INTERVAL '${interval}'`,
         [],
-        'pg',
+        'pg'
       )
 
       return response.json({
         range: timeRange,
         granularity: truncUnit,
-        totalEvents: parseInt(totalResult.rows[0]?.count || '0'),
+        totalEvents: Number.parseInt(totalResult.rows[0]?.count || '0'),
         throughput,
         timeline,
         pipelineFunnel: funnel[0] || {},
@@ -296,9 +333,8 @@ export default class CascadeController {
   // ── GET /cascade/subscribers ──
   async listSubscribers({ response }: HttpContext) {
     try {
-      const rows = (
-        await q(
-          `SELECT s.subject_pattern, s.handler_name, s.description, s.enabled,
+      const { rows } = await q(
+        `SELECT s.subject_pattern, s.handler_name, s.description, s.enabled,
                   s.created_at,
                   p.last_timestamp AS last_processed,
                   p.processed_ids,
@@ -309,10 +345,9 @@ export default class CascadeController {
            FROM cascade.subscriptions s
            LEFT JOIN cascade.processing_offsets p ON p.subscriber_id = s.subject_pattern
            ORDER BY s.handler_name`,
-          [],
-          'pg',
-        )
-      ).rows
+        [],
+        'pg'
+      )
 
       return response.json({ subscribers: rows })
     } catch (err: any) {
@@ -323,18 +358,16 @@ export default class CascadeController {
   // ── GET /cascade/subscribers/:pattern ──
   async getSubscriber({ request, response }: HttpContext) {
     try {
-      const rows = (
-        await q(
-          `SELECT s.subject_pattern, s.handler_name, s.description, s.enabled,
+      const { rows } = await q(
+        `SELECT s.subject_pattern, s.handler_name, s.description, s.enabled,
                   s.created_at,
                   p.last_timestamp, p.processed_ids, p.updated_at AS last_offset_at
            FROM cascade.subscriptions s
            LEFT JOIN cascade.processing_offsets p ON p.subscriber_id = s.subject_pattern
            WHERE s.subject_pattern = $1`,
-          [request.param('pattern')],
-          'pg',
-        )
-      ).rows
+        [request.param('pattern')],
+        'pg'
+      )
 
       if (!rows.length) return response.status(404).json({ error: 'Subscriber not found' })
       return response.json(rows[0])
@@ -349,16 +382,14 @@ export default class CascadeController {
       const { enabled } = request.body()
       if (enabled === undefined) return response.status(400).json({ error: 'No fields to update' })
 
-      const rows = (
-        await q(
-          `UPDATE cascade.subscriptions
+      const { rows } = await q(
+        `UPDATE cascade.subscriptions
            SET enabled = $1
            WHERE subject_pattern = $2
            RETURNING subject_pattern, handler_name, enabled`,
-          [enabled, request.param('pattern')],
-          'pg',
-        )
-      ).rows
+        [enabled, request.param('pattern')],
+        'pg'
+      )
 
       if (!rows.length) return response.status(404).json({ error: 'Subscriber not found' })
       return response.json(rows[0])
@@ -370,22 +401,32 @@ export default class CascadeController {
   // ── GET /cascade/assessments ──
   async listAssessments({ request, response }: HttpContext) {
     try {
-      const { outcome, event_id, limit = '50', offset = '0' } = request.qs() as Record<string, string>
+      const {
+        outcome,
+        event_id: eventId,
+        limit = '50',
+        offset = '0',
+      } = request.qs() as Record<string, string>
 
       const conditions: string[] = []
       const params: any[] = []
       let idx = 1
 
-      if (outcome) { conditions.push(`ar.outcome = $${idx++}`); params.push(outcome) }
-      if (event_id) { conditions.push(`ar.event_id = $${idx++}`); params.push(event_id) }
+      if (outcome) {
+        conditions.push(`ar.outcome = $${idx++}`)
+        params.push(outcome)
+      }
+      if (eventId) {
+        conditions.push(`ar.event_id = $${idx++}`)
+        params.push(eventId)
+      }
 
       const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
-      const lim = Math.min(parseInt(limit) || 50, 200)
-      const off = parseInt(offset) || 0
+      const lim = Math.min(Number.parseInt(limit) || 50, 200)
+      const off = Number.parseInt(offset) || 0
 
-      const rows = (
-        await q(
-          `SELECT ar.resolution_id, ar.event_id, ar.outcome, ar.confidence,
+      const { rows } = await q(
+        `SELECT ar.resolution_id, ar.event_id, ar.outcome, ar.confidence,
                   ar.rationale, ar.dimensions_used, ar.dimensions_total,
                   ar.resolved_at,
                   e.event_type, e.source, e.payload
@@ -394,16 +435,19 @@ export default class CascadeController {
            ${where}
            ORDER BY ar.resolved_at DESC
            LIMIT $${idx++} OFFSET $${idx++}`,
-          [...params, lim, off],
-          'pg',
-        )
-      ).rows
+        [...params, lim, off],
+        'pg'
+      )
 
-      const countResult = await q(`SELECT COUNT(*)::text AS count FROM nebula.assessment_resolutions ar ${where}`, params, 'pg')
+      const countResult = await q(
+        `SELECT COUNT(*)::text AS count FROM nebula.assessment_resolutions ar ${where}`,
+        params,
+        'pg'
+      )
 
       return response.json({
         assessments: rows,
-        total: parseInt(countResult.rows[0]?.count || '0'),
+        total: Number.parseInt(countResult.rows[0]?.count || '0'),
         limit: lim,
         offset: off,
       })
@@ -420,7 +464,7 @@ export default class CascadeController {
       return response.json({
         status: 'ok',
         schema: 'cascade',
-        totalEvents: parseInt(countResult.rows[0]?.count || '0'),
+        totalEvents: Number.parseInt(countResult.rows[0]?.count || '0'),
         time: result.rows[0]?.now,
         port: 3106,
       })

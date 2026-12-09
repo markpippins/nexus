@@ -21,7 +21,7 @@ export type DbLike = QueryClientContract | TransactionClientContract
 export function toKnex(sql: string, params: any[] = []): { sql: string; values: any[] } {
   const values: any[] = []
   const converted = sql.replace(/\$(\d+)/g, (_m, n: string) => {
-    const idx = parseInt(n, 10) - 1
+    const idx = Number.parseInt(n, 10) - 1
     values.push(params[idx])
     return '?'
   })
@@ -67,15 +67,16 @@ export function parsePagination(query: Record<string, any>): {
   page: number
   pageSize: number
 } {
-  const rawLimit = query.limit !== undefined ? parseInt(String(query.limit), 10) : NaN
-  const rawOffset = query.offset !== undefined ? parseInt(String(query.offset), 10) : NaN
-  if (!isNaN(rawLimit) || !isNaN(rawOffset)) {
-    const limit = Math.min(100, Math.max(1, isNaN(rawLimit) ? 100 : rawLimit))
-    const offset = Math.max(0, isNaN(rawOffset) ? 0 : rawOffset)
+  const rawLimit = query.limit !== undefined ? Number.parseInt(String(query.limit), 10) : Number.NaN
+  const rawOffset =
+    query.offset !== undefined ? Number.parseInt(String(query.offset), 10) : Number.NaN
+  if (!Number.isNaN(rawLimit) || !Number.isNaN(rawOffset)) {
+    const limit = Math.min(100, Math.max(1, Number.isNaN(rawLimit) ? 100 : rawLimit))
+    const offset = Math.max(0, Number.isNaN(rawOffset) ? 0 : rawOffset)
     return { offset, limit, page: Math.floor(offset / limit) + 1, pageSize: limit }
   }
-  const page = Math.max(1, parseInt(String(query.page || '1'), 10))
-  const pageSize = Math.min(100, Math.max(1, parseInt(String(query.pageSize || '100'), 10)))
+  const page = Math.max(1, Number.parseInt(String(query.page || '1'), 10))
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(String(query.pageSize || '100'), 10)))
   return { offset: (page - 1) * pageSize, limit: pageSize, page, pageSize }
 }
 
@@ -110,31 +111,37 @@ export function isUuid(v: string) {
 
 // ── Status Normalization (Plan 0132) ──────────────────────────────────
 export const STATUS_CANONICAL = new Set([
-  'Backlog', 'ToDo', 'InProgress', 'Active',
-  'Blocked', 'Done', 'Cancelled', 'Accepted',
+  'Backlog',
+  'ToDo',
+  'InProgress',
+  'Active',
+  'Blocked',
+  'Done',
+  'Cancelled',
+  'Accepted',
 ])
 const STATUS_NORMALIZATION: Record<string, string> = {
-  backlog: 'Backlog',
-  todo: 'ToDo',
-  inprogress: 'InProgress',
-  active: 'Active',
-  blocked: 'Blocked',
-  done: 'Done',
-  cancelled: 'Cancelled',
-  accepted: 'Accepted',
+  'backlog': 'Backlog',
+  'todo': 'ToDo',
+  'inprogress': 'InProgress',
+  'active': 'Active',
+  'blocked': 'Blocked',
+  'done': 'Done',
+  'cancelled': 'Cancelled',
+  'accepted': 'Accepted',
   'to-do': 'ToDo',
   'to do': 'ToDo',
   'in progress': 'InProgress',
   'in-progress': 'InProgress',
-  in_progress: 'InProgress',
-  cancel: 'Cancelled',
-  canceled: 'Cancelled',
-  accept: 'Accepted',
-  complete: 'Done',
-  completed: 'Done',
-  resolved: 'Done',
-  wip: 'InProgress',
-  new: 'Backlog',
+  'in_progress': 'InProgress',
+  'cancel': 'Cancelled',
+  'canceled': 'Cancelled',
+  'accept': 'Accepted',
+  'complete': 'Done',
+  'completed': 'Done',
+  'resolved': 'Done',
+  'wip': 'InProgress',
+  'new': 'Backlog',
 }
 export function normalizeStatus(input: string | null | undefined): string | null {
   if (input === undefined || input === null) return null
@@ -147,9 +154,18 @@ export const REQ_TYPES = ['Epic', 'Story', 'Task', 'Bug'] as const
 
 // ── Color palette (matches client) ────────────────────────────────────
 const COLOR_PALETTE = [
-  '#EF4444', '#F97316', '#F59E0B', '#10B981', '#06B6D4',
-  '#3B82F6', '#6366F1', '#8B5CF6', '#EC4899', '#F43F5E',
-  '#84CC16', '#14B8A6',
+  '#EF4444',
+  '#F97316',
+  '#F59E0B',
+  '#10B981',
+  '#06B6D4',
+  '#3B82F6',
+  '#6366F1',
+  '#8B5CF6',
+  '#EC4899',
+  '#F43F5E',
+  '#84CC16',
+  '#14B8A6',
 ]
 
 export async function getUnusedColor(systemId: string): Promise<string> {
@@ -170,11 +186,13 @@ export async function createSpawnsPlanCrossRef(
   trx: DbLike,
   candidateId: string,
   planRef: string | null | undefined,
-  extraMetadata?: Record<string, any>,
+  extraMetadata?: Record<string, any>
 ): Promise<any | null> {
   if (!hasPlanRef(planRef)) return null
   const planRefStr = String(planRef).trim()
-  const { rows: [xref] } = await qT(
+  const {
+    rows: [xref],
+  } = await qT(
     trx,
     `INSERT INTO nebula.cross_references_history (source_type, source_id, target_type, target_id, rel_type, metadata)
      SELECT 'harvest_candidate', ?, 'plan', ?, 'ag:spawns_plan', ?
@@ -199,9 +217,19 @@ export async function createSpawnsPlanCrossRef(
 export async function upsertHarvestContextTab(
   trx: DbLike,
   systemId: string,
-  candidate: { harvest_id: string; title: string; status: string | null; id: string; intent_description: string },
+  candidate: {
+    harvest_id: string
+    title: string
+    status: string | null
+    id: string
+    intent_description: string
+  }
 ) {
-  const { rows: [harvest] } = await qT(trx, 'SELECT source_filename FROM nebula.harvests WHERE id = ?', [candidate.harvest_id])
+  const {
+    rows: [harvest],
+  } = await qT(trx, 'SELECT source_filename FROM nebula.harvests WHERE id = ?', [
+    candidate.harvest_id,
+  ])
 
   const tabContent = [
     `## Harvest: ${candidate.title}`,

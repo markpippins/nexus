@@ -114,7 +114,13 @@ export default class TackleAiController {
       [],
       CONN
     )
-    for (const r of mRes.rows) warnings.push({ severity: 'warning', code: 'model_missing_provider', model_id: r.id, message: `Model ${r.name} references a missing provider` })
+    for (const r of mRes.rows)
+      warnings.push({
+        severity: 'warning',
+        code: 'model_missing_provider',
+        model_id: r.id,
+        message: `Model ${r.name} references a missing provider`,
+      })
     // harness-less models
     const hRes = await q(
       `SELECT m.id, m.name FROM models m
@@ -123,7 +129,13 @@ export default class TackleAiController {
       [],
       CONN
     )
-    for (const r of hRes.rows) warnings.push({ severity: 'warning', code: 'model_missing_harness', model_id: r.id, message: `Model ${r.name} references a missing harness` })
+    for (const r of hRes.rows)
+      warnings.push({
+        severity: 'warning',
+        code: 'model_missing_harness',
+        model_id: r.id,
+        message: `Model ${r.name} references a missing harness`,
+      })
     return { valid: warnings.length === 0, warnings }
   }
 
@@ -133,7 +145,10 @@ export default class TackleAiController {
       const { force } = request.all()
       const countRes = await q('SELECT COUNT(*)::int AS count FROM providers', [], CONN)
       if (countRes.rows[0].count > 0 && !force) {
-        return response.json({ seeded: false, reason: 'AI config already populated (use force=true to reseed)' })
+        return response.json({
+          seeded: false,
+          reason: 'AI config already populated (use force=true to reseed)',
+        })
       }
       await q(
         `INSERT INTO providers (id, name, type, endpoint_url, config_json, created_at, updated_at)
@@ -146,7 +161,12 @@ export default class TackleAiController {
         `INSERT INTO harnesses (id, name, invocation_semantics, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $4)
          ON CONFLICT (id) DO NOTHING`,
-        ['opencode', 'opencode', JSON.stringify({ binary: 'opencode', env: {} }), new Date().toISOString()],
+        [
+          'opencode',
+          'opencode',
+          JSON.stringify({ binary: 'opencode', env: {} }),
+          new Date().toISOString(),
+        ],
         CONN
       )
       return response.json({ seeded: true })
@@ -176,7 +196,10 @@ export default class TackleAiController {
         // not wipe every provider credential.
         const prior = await qT(trx, 'SELECT id, api_key FROM providers')
         const storedKeys = new Map<string, string | null>(
-          (prior.rows as Array<{ id: string; api_key: string | null }>).map((row) => [row.id, row.api_key ?? null])
+          (prior.rows as Array<{ id: string; api_key: string | null }>).map((row) => [
+            row.id,
+            row.api_key ?? null,
+          ])
         )
         await qT(trx, 'DELETE FROM config_bundle')
         await qT(trx, 'DELETE FROM models')
@@ -184,36 +207,57 @@ export default class TackleAiController {
         await qT(trx, 'DELETE FROM providers')
         const now = new Date().toISOString()
         for (const p of providers || []) {
-          await qT(trx,
+          await qT(
+            trx,
             `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
-            [p.id, p.name, p.type, p.endpoint_url ?? null, apiKeyForImport(p.api_key, storedKeys, p.id), p.config_json ?? '{}', now]
+            [
+              p.id,
+              p.name,
+              p.type,
+              p.endpoint_url ?? null,
+              apiKeyForImport(p.api_key, storedKeys, p.id),
+              p.config_json ?? '{}',
+              now,
+            ]
           )
         }
         for (const h of harnesses || []) {
-          await qT(trx,
+          await qT(
+            trx,
             `INSERT INTO harnesses (id, name, invocation_semantics, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $4)`,
             [h.id, h.name, h.invocation_semantics ?? '{}', now]
           )
         }
         for (const m of models || []) {
-          await qT(trx,
+          await qT(
+            trx,
             `INSERT INTO models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $6)`,
             [m.id, m.name, m.harness_id, m.provider_id ?? null, m.model_identifier, now]
           )
         }
         for (const r of roles || []) {
-          await qT(trx,
+          await qT(
+            trx,
             `INSERT INTO config_bundle (id, name, role, model_id, provider_id, harness_id, priority, invocation_mode, is_active, metadata, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, 0, 'CLI', 1, '{}', $7, $7)
              ON CONFLICT (id) DO NOTHING`,
-            [r.id, `Primary: ${r.model_id} for ${r.role}`, r.role, r.model_id, r.provider_id ?? null, r.harness_id ?? null, now]
+            [
+              r.id,
+              `Primary: ${r.model_id} for ${r.role}`,
+              r.role,
+              r.model_id,
+              r.provider_id ?? null,
+              r.harness_id ?? null,
+              now,
+            ]
           )
         }
         for (const b of bundles || []) {
-          await qT(trx,
+          await qT(
+            trx,
             `INSERT INTO config_bundle (id, name, role, model_id, provider_id, harness_id, priority, invocation_mode, command, endpoint_url, timeout_ms, valid_from, valid_to, is_active, metadata, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)
              ON CONFLICT (id) DO UPDATE SET
@@ -224,7 +268,24 @@ export default class TackleAiController {
                timeout_ms = EXCLUDED.timeout_ms, valid_from = EXCLUDED.valid_from,
                valid_to = EXCLUDED.valid_to, is_active = EXCLUDED.is_active,
                metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at`,
-            [b.id, b.name, b.role, b.model_id, b.provider_id ?? null, b.harness_id ?? null, b.priority ?? 0, b.invocation_mode ?? 'CLI', b.command ?? null, b.endpoint_url ?? null, b.timeout_ms ?? null, b.valid_from ?? null, b.valid_to ?? null, b.is_active === false || b.is_active === 0 ? 0 : 1, b.metadata ? JSON.stringify(b.metadata) : '{}', now]
+            [
+              b.id,
+              b.name,
+              b.role,
+              b.model_id,
+              b.provider_id ?? null,
+              b.harness_id ?? null,
+              b.priority ?? 0,
+              b.invocation_mode ?? 'CLI',
+              b.command ?? null,
+              b.endpoint_url ?? null,
+              b.timeout_ms ?? null,
+              b.valid_from ?? null,
+              b.valid_to ?? null,
+              b.is_active === false || b.is_active === 0 ? 0 : 1,
+              b.metadata ? JSON.stringify(b.metadata) : '{}',
+              now,
+            ]
           )
         }
         await trx.commit()
@@ -251,14 +312,21 @@ export default class TackleAiController {
   }
 
   async upsertProvider({ request, response }: HttpContext) {
-    const { id, name, type, endpoint_url, api_key, config_json } = request.all()
+    const {
+      id,
+      name,
+      type,
+      endpoint_url: endpointUrl,
+      api_key: apiKey,
+      config_json: configJson,
+    } = request.all()
     if (!id || !name || !type) {
       return response.status(400).json({ error: 'id, name, and type are required' })
     }
     const now = new Date().toISOString()
     // The UI saves back what it was shown, so a masked api_key means
     // "unchanged" — overwriting it with the mask would destroy the key.
-    const key = apiKeyForUpsert(api_key)
+    const key = apiKeyForUpsert(apiKey)
     await q(
       `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
@@ -267,7 +335,7 @@ export default class TackleAiController {
          endpoint_url = EXCLUDED.endpoint_url,
          api_key = CASE WHEN $8 THEN providers.api_key ELSE EXCLUDED.api_key END,
          config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at`,
-      [id, name, type, endpoint_url ?? null, key.apiKey, config_json ?? '{}', now, key.keepExisting],
+      [id, name, type, endpointUrl ?? null, key.apiKey, configJson ?? '{}', now, key.keepExisting],
       CONN
     )
     return response.json({ saved: true, id })
@@ -291,7 +359,7 @@ export default class TackleAiController {
   }
 
   async upsertHarness({ request, response }: HttpContext) {
-    const { id, name, invocation_semantics } = request.all()
+    const { id, name, invocation_semantics: invocationSemantics } = request.all()
     if (!id || !name) {
       return response.status(400).json({ error: 'id and name are required' })
     }
@@ -302,7 +370,7 @@ export default class TackleAiController {
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name, invocation_semantics = EXCLUDED.invocation_semantics,
          updated_at = EXCLUDED.updated_at`,
-      [id, name, invocation_semantics ?? '{}', now],
+      [id, name, invocationSemantics ?? '{}', now],
       CONN
     )
     return response.json({ saved: true, id })
@@ -326,9 +394,17 @@ export default class TackleAiController {
   }
 
   async upsertModel({ request, response }: HttpContext) {
-    const { id, name, harness_id, provider_id, model_identifier } = request.all()
-    if (!id || !name || !harness_id || !model_identifier) {
-      return response.status(400).json({ error: 'id, name, harness_id, and model_identifier are required' })
+    const {
+      id,
+      name,
+      harness_id: harnessId,
+      provider_id: providerId,
+      model_identifier: modelIdentifier,
+    } = request.all()
+    if (!id || !name || !harnessId || !modelIdentifier) {
+      return response
+        .status(400)
+        .json({ error: 'id, name, harness_id, and model_identifier are required' })
     }
     const now = new Date().toISOString()
     await q(
@@ -338,7 +414,7 @@ export default class TackleAiController {
          name = EXCLUDED.name, harness_id = EXCLUDED.harness_id,
          provider_id = EXCLUDED.provider_id, model_identifier = EXCLUDED.model_identifier,
          updated_at = EXCLUDED.updated_at`,
-      [id, name, harness_id, provider_id ?? null, model_identifier, now],
+      [id, name, harnessId, providerId ?? null, modelIdentifier, now],
       CONN
     )
     return response.json({ saved: true, id })
@@ -385,9 +461,18 @@ export default class TackleAiController {
   }
 
   async upsertRoleConfig({ request, response }: HttpContext) {
-    const { id, role, provider_id, harness_id, model_id, bundles } = request.all()
-    if (!id || !role || !provider_id || !harness_id || !model_id) {
-      return response.status(400).json({ error: 'id, role, provider_id, harness_id, and model_id are required' })
+    const {
+      id,
+      role,
+      provider_id: providerId,
+      harness_id: harnessId,
+      model_id: modelId,
+      bundles,
+    } = request.all()
+    if (!id || !role || !providerId || !harnessId || !modelId) {
+      return response
+        .status(400)
+        .json({ error: 'id, role, provider_id, harness_id, and model_id are required' })
     }
     if (Array.isArray(bundles) && bundles.length > 0) {
       const modeErr = bundlesInvocationModeError(bundles)
@@ -397,7 +482,7 @@ export default class TackleAiController {
       await this.upsertConfigBundles(role, bundles)
     } else {
       const now = new Date().toISOString()
-      const verified = await this.isModelVerified(model_id)
+      const verified = await this.isModelVerified(modelId)
       const isActive = verified ? 1 : 0
       await q(
         `INSERT INTO config_bundle (id, name, role, model_id, provider_id, harness_id, priority, invocation_mode, is_active, metadata, created_at, updated_at)
@@ -406,7 +491,16 @@ export default class TackleAiController {
            name = EXCLUDED.name, role = EXCLUDED.role, model_id = EXCLUDED.model_id,
            provider_id = EXCLUDED.provider_id, harness_id = EXCLUDED.harness_id,
            priority = 0, is_active = EXCLUDED.is_active, updated_at = EXCLUDED.updated_at`,
-        [id, `Primary: ${model_id} for ${role}`, role, model_id, provider_id, harness_id, isActive, now],
+        [
+          id,
+          `Primary: ${modelId} for ${role}`,
+          role,
+          modelId,
+          providerId,
+          harnessId,
+          isActive,
+          now,
+        ],
         CONN
       )
     }
@@ -430,7 +524,11 @@ export default class TackleAiController {
   }
 
   async listRoleBundles({ params }: HttpContext) {
-    const r = await q('SELECT * FROM config_bundle WHERE role = $1 ORDER BY priority ASC', [params.role], CONN)
+    const r = await q(
+      'SELECT * FROM config_bundle WHERE role = $1 ORDER BY priority ASC',
+      [params.role],
+      CONN
+    )
     return r.rows
   }
 
@@ -441,17 +539,31 @@ export default class TackleAiController {
   }
 
   async upsertBundle({ request, response }: HttpContext) {
-    const { id, name, role, model_id, provider_id, harness_id, priority,
-            invocation_mode, command, endpoint_url, timeout_ms,
-            valid_from, valid_to, is_active, metadata } = request.all()
-    if (!name || !role || !model_id) {
+    const {
+      id,
+      name,
+      role,
+      model_id: modelId,
+      provider_id: providerId,
+      harness_id: harnessId,
+      priority,
+      invocation_mode: invocationMode,
+      command,
+      endpoint_url: endpointUrl,
+      timeout_ms: timeoutMs,
+      valid_from: validFrom,
+      valid_to: validTo,
+      is_active: isActive,
+      metadata,
+    } = request.all()
+    if (!name || !role || !modelId) {
       return response.status(400).json({ error: 'name, role, and model_id are required' })
     }
-    const modeErr = invocationModeError(invocation_mode)
+    const modeErr = invocationModeError(invocationMode)
     if (modeErr) {
       return response.status(400).json({ error: modeErr, allowed: INVOCATION_MODES })
     }
-    const isActive = is_active === true || is_active === 1 || is_active === '1' ? 1 : 0
+    const activeFlag = isActive === true || isActive === 1 || isActive === '1' ? 1 : 0
     const bundleId = id || `bundle-${Date.now().toString(36)}`
     const now = new Date().toISOString()
     await q(
@@ -467,9 +579,24 @@ export default class TackleAiController {
          timeout_ms = EXCLUDED.timeout_ms, valid_from = EXCLUDED.valid_from,
          valid_to = EXCLUDED.valid_to, is_active = EXCLUDED.is_active,
          metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at`,
-      [bundleId, name, role, model_id, provider_id ?? null, harness_id ?? null, priority ?? 0,
-       invocation_mode ?? 'CLI', command ?? null, endpoint_url ?? null, timeout_ms ?? null,
-       valid_from ?? null, valid_to ?? null, isActive, metadata ? JSON.stringify(metadata) : '{}', now],
+      [
+        bundleId,
+        name,
+        role,
+        modelId,
+        providerId ?? null,
+        harnessId ?? null,
+        priority ?? 0,
+        invocationMode ?? 'CLI',
+        command ?? null,
+        endpointUrl ?? null,
+        timeoutMs ?? null,
+        validFrom ?? null,
+        validTo ?? null,
+        activeFlag,
+        metadata ? JSON.stringify(metadata) : '{}',
+        now,
+      ],
       CONN
     )
     return response.json({ saved: true, id: bundleId })
@@ -498,9 +625,24 @@ export default class TackleAiController {
            timeout_ms = EXCLUDED.timeout_ms, valid_from = EXCLUDED.valid_from,
            valid_to = EXCLUDED.valid_to, is_active = EXCLUDED.is_active,
            metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at`,
-        [bundleId, b.name || `Bundle for ${role}`, role, b.model_id, b.provider_id ?? null, b.harness_id ?? null,
-         b.priority ?? 0, b.invocation_mode ?? 'CLI', b.command ?? null, b.endpoint_url ?? null, b.timeout_ms ?? null,
-         b.valid_from ?? null, b.valid_to ?? null, isActive, b.metadata ? JSON.stringify(b.metadata) : '{}', now],
+        [
+          bundleId,
+          b.name || `Bundle for ${role}`,
+          role,
+          b.model_id,
+          b.provider_id ?? null,
+          b.harness_id ?? null,
+          b.priority ?? 0,
+          b.invocation_mode ?? 'CLI',
+          b.command ?? null,
+          b.endpoint_url ?? null,
+          b.timeout_ms ?? null,
+          b.valid_from ?? null,
+          b.valid_to ?? null,
+          isActive,
+          b.metadata ? JSON.stringify(b.metadata) : '{}',
+          now,
+        ],
         CONN
       )
     }
@@ -536,7 +678,8 @@ export default class TackleAiController {
       [params.role],
       CONN
     )
-    if (r.rows.length === 0) return response.status(404).json({ error: `No config found for role '${params.role}'` })
+    if (r.rows.length === 0)
+      return response.status(404).json({ error: `No config found for role '${params.role}'` })
     const primary = r.rows[0]
     const fallbacks = await q(
       `SELECT cb.id, cb.role, cb.model_id, cb.provider_id, cb.harness_id, cb.priority,
@@ -558,21 +701,22 @@ export default class TackleAiController {
   // ── Test Invoke ────────────────────────────────────────────────
   async testInvoke({ request, response }: HttpContext) {
     try {
-      const { model_id, test_prompt } = request.all()
-      if (!model_id || !test_prompt) {
+      const { model_id: modelId, test_prompt: testPrompt } = request.all()
+      if (!modelId || !testPrompt) {
         return response.status(400).json({ error: 'model_id and test_prompt are required' })
       }
-      const models = await q('SELECT * FROM models WHERE id = $1', [model_id], CONN)
+      const models = await q('SELECT * FROM models WHERE id = $1', [modelId], CONN)
       const model = models.rows[0]
-      if (!model) return response.status(404).json({ error: `Model ${model_id} not found` })
+      if (!model) return response.status(404).json({ error: `Model ${modelId} not found` })
       if (!model.verified) {
         return response.status(400).json({
-          error: `Model ${model_id} is not verified — test invocation refused. Verify the model through a successful harness run before testing.`,
+          error: `Model ${modelId} is not verified — test invocation refused. Verify the model through a successful harness run before testing.`,
         })
       }
       const harnesses = await q('SELECT * FROM harnesses WHERE id = $1', [model.harness_id], CONN)
       const harness = harnesses.rows[0]
-      if (!harness) return response.status(404).json({ error: `Harness ${model.harness_id} not found` })
+      if (!harness)
+        return response.status(404).json({ error: `Harness ${model.harness_id} not found` })
 
       const providers = await q('SELECT * FROM providers WHERE id = $1', [model.provider_id], CONN)
       const provider = providers.rows[0]
@@ -585,10 +729,12 @@ export default class TackleAiController {
         if (binary.includes('codex')) harnessType = 'codex'
         else if (binary.includes('ollama')) harnessType = 'ollama'
         else harnessType = 'opencode'
-      } catch { /* default */ }
+      } catch {
+        /* default */
+      }
 
       const now = new Date().toISOString()
-      const sessionId = `test-${model_id}-${Date.now()}`
+      const sessionId = `test-${modelId}-${Date.now()}`
       await q(
         `INSERT INTO sessions (id, agent_role, start_iso, model)
          VALUES ($1, $2, $3, $4)`,
@@ -602,15 +748,24 @@ export default class TackleAiController {
       const sessionLogPath = path.join(sessionsDir, `${sessionId}.log`)
       const logFd = fs.openSync(sessionLogPath, 'a')
 
-      const proc = spawn(harnessType, [
-        'run', '--model', runModelId,
-        '--dir', projectRoot,
-        '--print-logs', '--log-level', 'ERROR',
-        test_prompt,
-      ], {
-        detached: true,
-        stdio: ['ignore', logFd, logFd],
-      })
+      const proc = spawn(
+        harnessType,
+        [
+          'run',
+          '--model',
+          runModelId,
+          '--dir',
+          projectRoot,
+          '--print-logs',
+          '--log-level',
+          'ERROR',
+          testPrompt,
+        ],
+        {
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+        }
+      )
       fs.closeSync(logFd)
       proc.unref()
 
@@ -621,7 +776,7 @@ export default class TackleAiController {
       return response.json({
         started: true,
         sessionId,
-        model_id,
+        model_id: modelId,
         model_name: model.name,
         model_identifier: model.model_identifier,
         harness: harnessType,
@@ -636,22 +791,26 @@ export default class TackleAiController {
   // ── Verify Model ───────────────────────────────────────────────
   async verifyModel({ request, response }: HttpContext) {
     try {
-      const { model_id, test_prompt } = request.all()
-      if (!model_id) return response.status(400).json({ error: 'model_id is required' })
+      const { model_id: modelId, test_prompt: testPrompt } = request.all()
+      if (!modelId) return response.status(400).json({ error: 'model_id is required' })
 
-      const models = await q('SELECT * FROM models WHERE id = $1', [model_id], CONN)
+      const models = await q('SELECT * FROM models WHERE id = $1', [modelId], CONN)
       const model = models.rows[0]
-      if (!model) return response.status(404).json({ error: `Model ${model_id} not found` })
+      if (!model) return response.status(404).json({ error: `Model ${modelId} not found` })
 
       if (model.verified) {
         return response.json({
-          started: false, alreadyVerified: true, verified: true, model_id,
+          started: false,
+          alreadyVerified: true,
+          verified: true,
+          model_id: modelId,
           message: 'Model is already verified — nothing to run.',
         })
       }
       const harnesses = await q('SELECT * FROM harnesses WHERE id = $1', [model.harness_id], CONN)
       const harness = harnesses.rows[0]
-      if (!harness) return response.status(404).json({ error: `Harness ${model.harness_id} not found` })
+      if (!harness)
+        return response.status(404).json({ error: `Harness ${model.harness_id} not found` })
 
       const providers = await q('SELECT * FROM providers WHERE id = $1', [model.provider_id], CONN)
       const provider = providers.rows[0]
@@ -664,11 +823,13 @@ export default class TackleAiController {
         if (binary.includes('codex')) harnessType = 'codex'
         else if (binary.includes('ollama')) harnessType = 'ollama'
         else harnessType = 'opencode'
-      } catch { /* default */ }
+      } catch {
+        /* default */
+      }
 
-      const prompt = test_prompt || VERIFY_DEFAULT_PROMPT
+      const prompt = testPrompt || VERIFY_DEFAULT_PROMPT
       const now = new Date().toISOString()
-      const sessionId = `verify-${model_id}-${Date.now()}`
+      const sessionId = `verify-${modelId}-${Date.now()}`
       await q(
         `INSERT INTO sessions (id, agent_role, start_iso, model)
          VALUES ($1, $2, $3, $4)`,
@@ -682,15 +843,24 @@ export default class TackleAiController {
       const sessionLogPath = path.join(sessionsDir, `${sessionId}.log`)
       const logFd = fs.openSync(sessionLogPath, 'a')
 
-      const proc = spawn(harnessType, [
-        'run', '--model', runModelId,
-        '--dir', projectRoot,
-        '--print-logs', '--log-level', 'ERROR',
-        prompt,
-      ], {
-        detached: true,
-        stdio: ['ignore', logFd, logFd],
-      })
+      const proc = spawn(
+        harnessType,
+        [
+          'run',
+          '--model',
+          runModelId,
+          '--dir',
+          projectRoot,
+          '--print-logs',
+          '--log-level',
+          'ERROR',
+          prompt,
+        ],
+        {
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+        }
+      )
       fs.closeSync(logFd)
 
       let settled = false
@@ -705,17 +875,23 @@ export default class TackleAiController {
           try {
             const tail = fs.readFileSync(sessionLogPath, 'utf8').slice(-4000)
             if (VERIFY_FAIL_MARKERS.test(tail)) success = false
-          } catch { /* keep exit-code verdict */ }
+          } catch {
+            /* keep exit-code verdict */
+          }
         }
         try {
           if (success) {
-            await q('UPDATE models SET verified = $1, updated_at = $2 WHERE id = $3', [true, new Date().toISOString(), model_id], CONN)
-            const rearmed = await q(
-              `UPDATE config_bundle SET is_active = 1, updated_at = $2 WHERE model_id = $1`,
-              [model_id, new Date().toISOString()],
+            await q(
+              'UPDATE models SET verified = $1, updated_at = $2 WHERE id = $3',
+              [true, new Date().toISOString(), modelId],
               CONN
             )
-            console.log(`[verify] ${model_id} VERIFIED — ${rearmed.rowCount} bundle(s) re-armed`)
+            const rearmed = await q(
+              `UPDATE config_bundle SET is_active = 1, updated_at = $2 WHERE model_id = $1`,
+              [modelId, new Date().toISOString()],
+              CONN
+            )
+            console.log(`[verify] ${modelId} VERIFIED — ${rearmed.rowCount} bundle(s) re-armed`)
           }
           await q(
             `UPDATE sessions SET end_iso = $1, exit_code = $2, is_running = 0 WHERE id = $3`,
@@ -726,15 +902,23 @@ export default class TackleAiController {
           console.error(`[verify] ${sessionId} post-exit update failed:`, e.message)
         }
       }
-      proc.on('exit', (code) => { void onDone(code) })
+      proc.on('exit', (code) => {
+        void onDone(code)
+      })
       proc.on('error', (err) => {
         console.error(`[verify] ${sessionId} spawn error:`, err.message)
         void onDone(null)
       })
       watchdog = setTimeout(() => {
         if (settled) return
-        console.error(`[verify] ${sessionId} watchdog fired after ${VERIFY_WATCHDOG_MS / 60000}min — killing hung harness`)
-        try { proc.kill('SIGKILL') } catch { /* child gone */ }
+        console.error(
+          `[verify] ${sessionId} watchdog fired after ${VERIFY_WATCHDOG_MS / 60000}min — killing hung harness`
+        )
+        try {
+          proc.kill('SIGKILL')
+        } catch {
+          /* child gone */
+        }
       }, VERIFY_WATCHDOG_MS)
 
       if (proc.pid && proc.pid > 0) {
@@ -742,9 +926,14 @@ export default class TackleAiController {
       }
 
       return response.json({
-        started: true, verified: false, sessionId, model_id,
-        model_name: model.name, model_identifier: model.model_identifier,
-        harness: harnessType, logPath: `/log/${sessionId}`,
+        started: true,
+        verified: false,
+        sessionId,
+        model_id: modelId,
+        model_name: model.name,
+        model_identifier: model.model_identifier,
+        harness: harnessType,
+        logPath: `/log/${sessionId}`,
         message: 'Verification run started — the model flips to verified on a clean exit.',
         timestamp: new Date().toISOString(),
       })
@@ -793,13 +982,25 @@ export default class TackleAiController {
   async listToolAccess({ request, response }: HttpContext) {
     const { role } = request.qs()
     const r = role
-      ? await q('SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access WHERE role = $1 ORDER BY role, tool_slug', [role], CONN)
-      : await q('SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access ORDER BY role, tool_slug', [], CONN)
+      ? await q(
+          'SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access WHERE role = $1 ORDER BY role, tool_slug',
+          [role],
+          CONN
+        )
+      : await q(
+          'SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access ORDER BY role, tool_slug',
+          [],
+          CONN
+        )
     return response.json({ count: r.rows.length, access: r.rows })
   }
 
   async listRoleToolAccess({ params }: HttpContext) {
-    const r = await q('SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access WHERE role = $1 ORDER BY role, tool_slug', [params.role], CONN)
+    const r = await q(
+      'SELECT id, role, mcp_id, tool_slug, created_at FROM role_tool_access WHERE role = $1 ORDER BY role, tool_slug',
+      [params.role],
+      CONN
+    )
     return { count: r.rows.length, access: r.rows }
   }
 
@@ -810,11 +1011,17 @@ export default class TackleAiController {
     }
     if (allowed === false) {
       const r = await q('DELETE FROM role_tool_access WHERE id = $1', [params.id], CONN)
-      if (r.rowCount === 0) return response.status(404).json({ error: 'Tool access rule not found' })
+      if (r.rowCount === 0)
+        return response.status(404).json({ error: 'Tool access rule not found' })
       return response.json({ updated: true, id: params.id, deleted: true })
     }
-    const r = await q('SELECT id, role, mcp_id, tool_slug FROM role_tool_access WHERE id = $1', [params.id], CONN)
-    if (r.rows.length === 0) return response.status(404).json({ error: 'Tool access rule not found' })
+    const r = await q(
+      'SELECT id, role, mcp_id, tool_slug FROM role_tool_access WHERE id = $1',
+      [params.id],
+      CONN
+    )
+    if (r.rows.length === 0)
+      return response.status(404).json({ error: 'Tool access rule not found' })
     return response.json({ updated: true, ...r.rows[0] })
   }
 }
