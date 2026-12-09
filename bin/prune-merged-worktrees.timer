@@ -1,0 +1,29 @@
+# Source of truth for ~/.config/systemd/user/prune-merged-worktrees.timer
+#
+# Weekly, Sunday 05:55 UTC. Worktrees accumulate per unit of work (R8.0), and a
+# merged PR does not remove one. Weekly is enough: the disk cost grows with the
+# number of landed units, not with hours, and a daily sweep would delete
+# worktrees that an agent still had open for a post-merge check.
+#
+# The slot sits after the Sunday-night cluster (05:25 shrapnel, 05:37 Angular)
+# and before the 06:10-07:15 morning drift cluster, so it never competes with a
+# gate that reads the same checkout. Persistent=true catches up if the machine
+# was off; RandomizedDelaySec keeps it off the exact :55 boundary.
+#
+# What goes unseen if this timer dies: finished worktrees and merged branches
+# pile up again. That is not theoretical — on 2026-12-09 the canonical root held
+# 63 worktrees and 24 GB on a disk at 89%, while the CI queue was blocked on an
+# offline runner. Nothing else removes them, and the growth is invisible until
+# something needs the space.
+
+[Unit]
+Description=Prune clean worktrees and merged local branches weekly
+
+[Timer]
+OnCalendar=Sun *-*-* 05:55:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=prune-merged-worktrees.service
+
+[Install]
+WantedBy=timers.target

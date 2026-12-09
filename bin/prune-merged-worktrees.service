@@ -1,0 +1,50 @@
+# Source of truth for ~/.config/systemd/user/prune-merged-worktrees.service
+#
+# Deploy:
+#   cp bin/prune-merged-worktrees.service ~/.config/systemd/user/
+#   cp bin/prune-merged-worktrees.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now prune-merged-worktrees.timer
+#
+# Why this file is in the repo: same doctrine as the other units here — a
+# host-only copy drifts from the corpus, and the unit then runs a revision
+# nobody can see.
+#
+# Why the code comes from the janitor checkout, not the primary one: the
+# primary checkout (/home/codex/dev/nexus) is a scratch workspace and may sit
+# on any branch with local edits. The worktrees this job removes belong to that
+# repository, so --repo must point at it, but the *code* must be a revision of
+# main. ExecStartPre pins the janitor checkout to origin/main and ExecCondition
+# skips cleanly until the file exists there.
+#
+# Why this check is allowed to delete, when the registry normally says
+# "read and report only": it is the second, narrower exception beside the
+# attestation janitor. It never merges, never deploys, never writes production
+# data, and never forces. A worktree goes only when its tree is clean and its
+# branch is provably finished (tip on origin/main, or the head of a MERGED PR).
+# A branch goes by the same test. If `git fetch`, `gh`, or origin/main cannot be
+# verified, the run exits 3 before it removes anything.
+#
+# Failure model: exit 0 = sweep ran; exit 1 = git refused a removal (kept and
+# reported); exit 3 = merge state unverified, nothing removed. The tool prints
+# one line per removal and a summary; the journal holds the record.
+#
+# TimeoutStartSec bounds a very large sweep; worktree removal is filesystem
+# work, so a slow disk is the only reason to raise it.
+
+[Unit]
+Description=Prune clean merged worktrees and branches (gated, no force)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/codex/dev/nexus-janitor
+ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-janitor fetch --quiet origin main
+ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-janitor reset --hard --quiet origin/main
+ExecCondition=/usr/bin/test -f /home/codex/dev/nexus-janitor/bin/prune_merged_worktrees.py
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus-janitor/bin/prune_merged_worktrees.py --repo /home/codex/dev/nexus --worktree-root /home/codex/dev/nexus-worktrees --apply
+TimeoutStartSec=900
+SyslogIdentifier=prune-merged-worktrees
+
+[Install]
+WantedBy=default.target
