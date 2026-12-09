@@ -27,18 +27,24 @@
 # after the row was already posted. The fixture matrix has three cases and one
 # of them pins the direction that matters most: a rejection must not pass.
 #
-# WorkingDirectory is the primary checkout, as in pg-logging-check.service.
+# WorkingDirectory is the deploy checkout (~/dev/nexus-reconcile), not the
+# authoring checkout (~/dev/nexus). The authoring checkout can sit on a topic
+# branch with uncommitted edits: on 2026-12-09 it was 42 commits behind main and
+# its attestation_preflight.py did not have `--selftest` at all, so an installed
+# timer would have failed every day while still reading as "installed". The
+# deploy checkout is fetched and reset to origin/main every 15 minutes by
+# reconcile-blueprint-status.timer.
 # This unit only reads fixtures and imports the gate: no writes, no network, no
-# merge authority. A dirty checkout can therefore make it go RED by mistake,
-# but cannot make it go green by mistake — and red is the safe direction.
+# merge authority. A stale checkout can make it go RED by mistake, but cannot
+# make it go green by mistake — and red is the safe direction.
 
 [Unit]
 Description=Daily self-check of the attestation preflight against gate 3's parser
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/dev/nexus
-ExecStart=/usr/bin/python3 %h/dev/nexus/bin/attestation_preflight.py --selftest
+WorkingDirectory=%h/dev/nexus-reconcile
+ExecStart=/usr/bin/python3 %h/dev/nexus-reconcile/bin/attestation_preflight.py --selftest
 TimeoutStartSec=120
 SyslogIdentifier=attestation-preflight
 

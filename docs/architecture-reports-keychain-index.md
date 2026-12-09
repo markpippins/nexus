@@ -16,7 +16,7 @@
 | `resolution.keychain_event_outbox` | **336 rows** — the emitted keychain events |
 | `resolution.keychain_evaluation_manifest` | 0 rows — evaluation manifest, so far unused |
 | SOLScript keychains | `KeychainEvent` contracts with read-set digests — real, in `typescript/solscript` (TS core) and `python/SOLScript` (python core) |
-| MongoDB | `atomic-mongodb` (mongo:4.4.18) running and reachable on :27017; driver already a dependency of `typescript/tsp-eav-emitter`, `moleculer/nexus-broker`, `moleculer/search` |
+| MongoDB | `atomic-mongodb` (mongo:8.0.38, FCV 8.0 — the 4.4.18 server this report first described was upgraded; see `docs/mongodb-4.4-eol-upgrade-handoff.md` §2.1) running and reachable on :27017; driver already a dependency of `typescript/tsp-eav-emitter`, `moleculer/nexus-broker`, `moleculer/search` at `^7.8.0` |
 
 Two facts settle the framing:
 
@@ -152,7 +152,10 @@ a claim the index is allowed to make.
 
 1. **Upgrade MongoDB off 4.4.18 first.** 4.4 reached end-of-life in Feb 2024;
    building new governance storage on an EOL server, with a driver whose supported
-   server matrix excludes it, is the wrong order. → devops handoff.
+   server matrix excludes it, is the wrong order. → done: the deployment runs
+   8.0.38 (FCV 8.0) and the broker's `keychain-delta` suite passes against it
+   with the deployment's credentials; see
+   `docs/mongodb-4.4-eol-upgrade-handoff.md` §2.1.
 2. Create `architecture_reports` + indexes (§3) and the quarantine collection.
 3. Backfill the 2,801 existing reports (idempotent; re-runnable), building both
    chains as it goes.

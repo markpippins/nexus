@@ -1,9 +1,10 @@
 # Handoff: MongoDB 4.4.18 → 8.0 (devops)
 
-> **Status: HANDOFF — prepared by architect, nothing changed.** All numbers below
-> were measured on titanium on 2026-10-31 against the running `atomic-mongodb`
-> container. Commands are written for devops to execute; none were run as part of
-> preparing this document beyond read-only inspection.
+> **Status: DONE — the upgrade ran; the deployment is 8.0.38.** §1–§3 are the
+> handoff as the architect wrote it, measured on titanium on 2026-10-31 against
+> the then-running `mongo:4.4.18` container. Those numbers describe the
+> pre-upgrade server, not the deployment today. §2.1 records the state measured
+> after the cutover.
 >
 > Companion design: `docs/architecture-reports-keychain-index.md` (§8) gates the
 > keychain-index work on this upgrade.
@@ -12,7 +13,7 @@
 
 | Version | Released | End of life |
 |---|---|---|
-| 4.4 (running) | Jul 2020 | **Feb 2024** — 2.5 years past EOL |
+| 4.4 (pre-upgrade; volume kept as rollback) | Jul 2020 | **Feb 2024** — 2.5 years past EOL |
 | 5.0 | Jul 2021 | Oct 2024 |
 | 6.0 | Jul 2022 | 31 Jul 2025 |
 | 7.0 | Aug 2023 | 31 Aug 2027 |
@@ -33,7 +34,7 @@ Two independent reasons:
 on 6.0 only relocates the problem. Upgrading one major at a time is mandatory, so
 this is a four-hop mechanical sequence, not a decision.
 
-## 2. Measured state (2026-10-31)
+## 2. Measured state before the upgrade (2026-10-31)
 
 Server: `mongo:4.4.18`, WiredTiger, FCV **4.4**, auth enabled (root user in
 `admin`), uptime 19.6 h, data volume `mongodb_data` → `/data/db` (4.4 GB on
@@ -66,6 +67,32 @@ to be re-shaped for the upgrade.
 Host: 12 vCPU, 30 GB RAM with **5 GB available**, root filesystem 64% used
 (153 GB free). CPU has `avx2`, which satisfies MongoDB 5.0+'s AVX requirement —
 this upgrade is *possible* on this hardware, not just desirable.
+
+### 2.1 Current state (measured 2026-12-09)
+
+Server: `mongo:8.0.38`, WiredTiger, FCV **8.0**, auth enabled (root user in
+`admin`), data volume `mongodb_data_v8` → `/data/db`, published
+`0.0.0.0:27017`. The pre-upgrade volume `mongodb_data` is kept as the rollback
+copy and is pinned: `bin/start-mongodb-docker.sh` refuses to start any image
+against it (a newer mongod would upgrade it in place and destroy the rollback).
+
+**No 4.4 server is left to test against.** The premise that "the deployment runs
+4.4" was true at the handoff and is not true now; 4.4 exists only as that
+pinned volume. The version the deployed driver must work with is 8.0.
+
+**Live driver check, 2026-12-09.** The broker's `tests/keychain-delta.test.js`
+ran against the deployment store with the deployment's own root credentials, in
+a per-run database the harness creates and drops (`MONGO_URL` pointed at
+`127.0.0.1:27017`, `authSource=admin`; no database named in the URL). Result:
+1 passed, 0 failed. The same process reported `driver=7.8.0 server=8.0.38
+fcv=8.0`. Control: the identical run against the closed port 27018 failed with
+`ECONNREFUSED 127.0.0.1:27018` (exit 1), so the pass is a real connection to
+this store, not a fallback. The suite also proves its own non-writes: its
+shared-database guard reported `census unchanged across 9 table(s) in nexus`.
+
+GitHub CI still proves the driver against a container `mongo:7.0`, because the
+runner has no access to the deployment store. This run is the deployment-side
+complement; it is a manual check, not a scheduled job.
 
 ## 3. Four findings that matter more than the version number
 

@@ -14,7 +14,8 @@
 # The ladder is gone. There is exactly one image, and a recorded volume
 # version that refuses any image older than the data it would open:
 #
-#   MONGO_VERSION              image to run (default mongo:4.4.18)
+#   MONGO_VERSION              image to run (default mongo:8.0.38, the
+#                              version the live volume's data files are at)
 #   MONGO_VOLUME               data volume to open (default mongodb_data_v8,
 #                              the live volume since the 4.4 -> 8.0 cutover)
 #   MONGO_VOLUME_VERSION_FILE  where that volume's version is recorded
@@ -33,7 +34,7 @@ set -e
 
 CONTAINER_NAME="atomic-mongodb"
 MONGO_PORT="27017"
-MONGO_VERSION="${MONGO_VERSION:-mongo:4.4.18}"
+MONGO_VERSION="${MONGO_VERSION:-mongo:8.0.38}"
 # Which data volume this run would open. After the 8.0 cutover the live volume
 # is mongodb_data_v8; `mongodb_data` is the preserved 4.4 rollback.
 MONGO_VOLUME="${MONGO_VOLUME:-mongodb_data_v8}"

@@ -129,7 +129,14 @@ esac
 
     def test_image_is_single_and_configurable(self):
         body = SOURCE.read_text()
-        self.assertIn('MONGO_VERSION="${MONGO_VERSION:-mongo:4.4.18}"', body)
+        # The default must match the live volume's data version. While it said
+        # 4.4.18, a bare run (no override, e.g. after a host reboot) asked for an
+        # image older than the data it was about to open, and the guard refused
+        # the start — the deployment stayed down until someone passed the image
+        # by hand. Measured 2026-12-09: `mongodb_data_v8` is stamped 8.0.38.
+        self.assertIn('MONGO_VERSION="${MONGO_VERSION:-mongo:8.0.38}"', body)
+        self.assertNotIn('${MONGO_VERSION:-mongo:4.4.18}', body,
+                         "the 4.4.18 default is the post-cutover regression")
 
     # -- refusal -----------------------------------------------------------
     def test_refuses_image_older_than_data_volume(self):
