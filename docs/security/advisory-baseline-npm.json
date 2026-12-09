@@ -1,0 +1,72 @@
+{
+  "why": "The npm half of the tree as it stood when npm coverage was switched on for this scan (2026-12-09, at 88ffab938). Every entry here is a dated deferral, not a judgment that the advisory is harmless and not a claim that the code is safe. It exists so that the daily scan can tell 'the baseline we already know about' from 'something new arrived' — without it the job would be red every night and nobody would read it. Decisions about a real dependency go in advisory-allowlist.json; this file is only the starting line.",
+  "captured_on": "2026-12-09",
+  "captured_at": "88ffab9381b32a6993ef50a683f6bad00aa0c5e7",
+  "coverage_at_capture": "38 tracked package-lock.json files, 1520 unique name@version pairs, dev dependencies included. The Angular UIs have no committed lockfile (gitignored by the house opt-in list), so their packages are not in scope and the scan prints how many package.json files it could not resolve.",
+  "rules": [
+    "`match` is version-exact: one `name@version` string per affected pin. A new package or a new version picking up the same advisory is NOT covered by this entry and will fail the scan — that is the point of the exact list.",
+    "`reason` says what was checked and why the fix is deferred. Do not write 'not applicable' here: an entry that is genuinely not applicable belongs in advisory-allowlist.json with its reachability evidence.",
+    "`review_by` is a hard stop. When it passes, the scan fails until the driver is upgraded or the date is renewed with a fresh reason.",
+    "Remove the entry in the PR that lands the upgrade. Leaving it behind fails the scan as STALE, because the advisory no longer appears."
+  ],
+  "entries": [
+    {
+      "id": "GHSA-77w5-j825-v4qm",
+      "aliases": [
+        "CVE-2026-119179"
+      ],
+      "ecosystem": "npm",
+      "match": [
+        "mongodb@6.21.0",
+        "mongodb@7.6.0",
+        "mongodb@7.7.0"
+      ],
+      "seen_in": [
+        "moleculer/nexus-broker/package-lock.json",
+        "moleculer/search/package-lock.json",
+        "typescript/tsp-eav-emitter/package-lock.json"
+      ],
+      "severity": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N",
+      "summary": "MongoDB Node.js driver timeout can expose other users' database replies",
+      "affected_ranges": [
+        ">=6.11.0 <6.22.0",
+        ">=7.0.0 <7.8.0"
+      ],
+      "fixed_in": [
+        "mongodb 6.22.0",
+        "mongodb 7.8.0"
+      ],
+      "reason": "Deferred, not cleared. The driver's impact needs the experimental client-side operation timeout (`timeoutMS`) to be set: a write that spends almost its whole budget on a slow link throws after the command was sent, and in these versions the connection was not closed, so a later reply could reach the wrong operation. No `timeoutMS` appears anywhere in the tree today (grep over ts/js, 0 hits), which is why this is not urgent — but the affected behaviour is still in the shipped driver, so the entry stays a dated deferral. The fix is a lockfile change in three services (nexus-broker 6.21.0, search 7.6.0, tsp-eav-emitter 7.7.0) and needs its own PR with their tests.",
+      "owner": "engineer",
+      "review_by": "2027-01-31"
+    },
+    {
+      "id": "GHSA-qmhq-mh7j-xr7c",
+      "aliases": [
+        "CVE-2026-126837"
+      ],
+      "ecosystem": "npm",
+      "match": [
+        "mongodb@6.21.0",
+        "mongodb@7.6.0",
+        "mongodb@7.7.0"
+      ],
+      "seen_in": [
+        "moleculer/nexus-broker/package-lock.json",
+        "moleculer/search/package-lock.json",
+        "typescript/tsp-eav-emitter/package-lock.json"
+      ],
+      "severity": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+      "summary": "MongoDB Node.js driver SRV validation can redirect database traffic outside the expected domain",
+      "affected_ranges": [
+        ">=3.3.3 <7.8.0"
+      ],
+      "fixed_in": [
+        "mongodb 7.8.0"
+      ],
+      "reason": "Deferred, not cleared. The impact needs a `mongodb+srv://` connection string: a crafted SRV target can redirect traffic, and TLS does not help because the driver checks the certificate against the redirected host. The tree's configured MongoDB URIs are plain `mongodb://` (docker-compose, service configs), and the only `mongodb+srv` occurrence is a URL-parsing test fixture — so nothing here is exposed by that path today. It stays a dated deferral rather than a closure because a deployment could switch to `+srv` without touching this file. Fixed in 7.8.0; the same three lockfiles need the bump.",
+      "owner": "engineer",
+      "review_by": "2027-01-31"
+    }
+  ]
+}

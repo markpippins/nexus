@@ -25,20 +25,29 @@ same failure in its header comment.
   parent BOM or written as `${property}` cannot be resolved without a build, so
   those are counted as "unresolved" in the output instead of being silently
   dropped — coverage you can see is the point.
-* **npm (only with `--npm`).** Direct runtime `dependencies` of each
-  `angular/*/package.json`, resolved to the version pinned in its sibling
-  `package-lock.json`. Transitive packages are NOT covered. A 2026-12 probe of
-  the whole locked tree found 133 advisories; that is a fleet upgrade
-  programme, not a nightly check, so it stays out of this tool's green.
+* **npm (default; `--no-npm` disables).** Every package pinned by every
+  *tracked* `package-lock.json` — tree-wide, dev dependencies included. Tracked,
+  not globbed: `angular/*/package-lock.json` is gitignored (the opt-in list in
+  `.gitignore` decides which services ship a lock), so a glob would scan what a
+  developer happened to install here and CI would scan a different, often
+  empty, set. The inventory is the repository, not the working copy; the count
+  of `package.json` files with no committed lock is printed so the gap is
+  visible.
 
 A component set is only believable if it is non-empty and if the answer says
 something. Both are enforced (see the vacuous-pass guards below).
 
-## Allowlist
+## Allowlist and baseline
 
-`docs/security/advisory-allowlist.json`. Each entry is a decision with an
-`id`, an optional `package`/`ecosystem` narrowing, a `reason`, an `owner`, and
-a `review_by` date. Three ways it can go red:
+`docs/security/advisory-allowlist.json` holds decisions: an `id`, an optional
+`package`/`ecosystem` narrowing, a `reason`, an `owner`, and a `review_by`
+date. `docs/security/advisory-baseline-npm.json` holds the npm tree as it stood
+when npm coverage was enabled: for each advisory, the exact `package@version`
+pairs it was found on, why the fix is deferred, and a re-review date. The
+baseline is version-exact on purpose — a *new* package or version picking up an
+old advisory is a new finding, not the baseline.
+
+Three ways either file can go red:
 
   * a finding matches no entry                     → NEW
   * a matching entry's `review_by` has passed      → EXPIRED
@@ -58,8 +67,8 @@ that shape (`bin/tests-ci-manifest.json`).
 
 ## Usage
 
-    python3 bin/check_advisories.py                 # Maven, live OSV
-    python3 bin/check_advisories.py --npm           # + direct npm deps
+    python3 bin/check_advisories.py                 # Maven + npm, live OSV
+    python3 bin/check_advisories.py --no-npm        # Maven only
     python3 bin/check_advisories.py --report r.json # offline, reproducible
     python3 bin/check_advisories.py --json          # machine-readable
 
@@ -75,6 +84,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -86,6 +96,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 REPO = Path(__file__).resolve().parents[1]
 ALLOWLIST = REPO / "docs" / "security" / "advisory-allowlist.json"
+BASELINE = REPO / "docs" / "security" / "advisory-baseline-npm.json"
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 BATCH_LIMIT = 1000  # OSV rejects a batch larger than this (HTTP 400).
 
@@ -146,40 +157,84 @@ def load_pom_components(root: Path) -> Tuple[List[Dict[str, str]], List[str], in
     return components, manifests, unresolved
 
 
-def load_npm_components(root: Path) -> Tuple[List[Dict[str, str]], List[str], int]:
-    """(components, manifests, unresolved) from direct runtime npm deps.
+def _tracked(root: Path, pattern: str) -> List[Path]:
+    """Paths git knows about. The inventory must be the repository, not the disk."""
+    try:
+        ran = subprocess.run(
+            ["git", "-C", str(root), "ls-files", pattern],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ScanError(f"cannot list tracked {pattern} (git): {exc}")
+    if ran.returncode != 0:
+        raise ScanError(
+            f"cannot list tracked {pattern} (git rc={ran.returncode}): "
+            f"{ran.stderr.strip()[:200]}")
+    return [root / line for line in ran.stdout.splitlines() if line.strip()]
 
-    A direct dependency with no resolvable version in the sibling lockfile is
-    counted as unresolved, not guessed: `^1.2.3` is not a version OSV can judge.
+
+def npm_inventory(root: Path) -> Tuple[List[Path], int]:
+    """(tracked lockfiles, package.json manifests with no committed lock)."""
+    lockfiles = _tracked(root, "*package-lock.json")
+    manifests = _tracked(root, "*package.json")
+    locked_dirs = {path.parent for path in lockfiles}
+    uncovered = sum(1 for m in manifests if m.parent not in locked_dirs)
+    return lockfiles, uncovered
+
+
+def load_npm_components(root: Path, lockfiles: Optional[List[Path]] = None
+                        ) -> Tuple[List[Dict[str, str]], List[str], int]:
+    """(components, manifests, unresolved) from every tracked npm lockfile.
+
+    Tree-wide: every package the lockfiles pin, dev included.
+
+    Each file is checked against its own contents. A lockfile whose `packages`
+    map is absent, empty, or has an entry that cannot be read is a truncated
+    inventory and raises — "fewer packages" would otherwise look exactly like
+    "fewer vulnerabilities".
     """
+    files = lockfiles if lockfiles is not None else npm_inventory(root)[0]
+    if not files:
+        raise ScanError(
+            "no tracked package-lock.json files — npm coverage would be empty "
+            "(vacuous-pass guard 1)")
     components: List[Dict[str, str]] = []
     manifests: List[str] = []
     unresolved = 0
-    for manifest in sorted(root.glob("angular/*/package.json")):
+    for path in files:
         try:
-            pkg = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        manifests.append(str(manifest.relative_to(root)))
-        lock_path = manifest.parent / "package-lock.json"
-        locked: Dict[str, Any] = {}
-        if lock_path.exists():
-            try:
-                locked = json.loads(lock_path.read_text(encoding="utf-8")).get("packages") or {}
-            except (OSError, json.JSONDecodeError):
-                locked = {}
-        for name in sorted(pkg.get("dependencies") or {}):
-            entry = locked.get(f"node_modules/{name}") or {}
+            rel = str(path.relative_to(root))
+        except ValueError:
+            rel = str(path)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ScanError(f"cannot read lockfile {rel}: {exc}")
+        locked = doc.get("packages")
+        if not isinstance(locked, dict):
+            raise ScanError(
+                f"{rel}: no `packages` map (lockfileVersion "
+                f"{doc.get('lockfileVersion')!r}) — a lockfile this tool cannot "
+                f"read must not shrink coverage")
+        pinned = [(k, v) for k, v in locked.items() if "node_modules/" in k]
+        if not pinned:
+            raise ScanError(
+                f"{rel}: `packages` has no node_modules entries — truncated inventory")
+        manifests.append(rel)
+        for key, entry in pinned:
             version = entry.get("version") if isinstance(entry, dict) else None
             if not version:
                 unresolved += 1
                 continue
             components.append({
                 "ecosystem": "npm",
-                "name": name,
+                "name": key.split("node_modules/")[-1],
                 "version": str(version),
-                "source": str(manifest.relative_to(root)),
+                "source": rel,
             })
+    if not components:
+        raise ScanError(
+            "the tracked lockfiles pinned no readable versions — empty inventory, "
+            "not a clean result (vacuous-pass guard 1)")
     return components, manifests, unresolved
 
 
@@ -254,11 +309,11 @@ def check_canary(timeout: int) -> None:
 REQUIRED_ENTRY = ("id", "reason", "owner", "review_by")
 
 
-def load_allowlist(path: Path) -> List[Dict[str, Any]]:
+def load_entries(path: Path, source: str = "allowlist") -> List[Dict[str, Any]]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ScanError(f"cannot read allowlist {path}: {exc}")
+        raise ScanError(f"cannot read {source} {path}: {exc}")
     entries = doc.get("entries")
     if not isinstance(entries, list):
         raise ScanError(f"{path}: top-level `entries` must be a list")
@@ -268,14 +323,26 @@ def load_allowlist(path: Path) -> List[Dict[str, Any]]:
             raise ScanError(f"{path}: entry {i} is missing {', '.join(missing)}")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(entry["review_by"])):
             raise ScanError(f"{path}: entry {i} review_by must be YYYY-MM-DD")
+        if "match" in entry and not isinstance(entry["match"], list):
+            raise ScanError(f"{path}: entry {i} `match` must be a list of name@version")
+        entry["_source"] = source
     return entries
 
 
+def load_allowlist(path: Path) -> List[Dict[str, Any]]:
+    """One decision file (the historical single-file entry point)."""
+    return load_entries(path)
+
+
 def entry_matches(entry: Dict[str, Any], finding: Dict[str, str]) -> bool:
+    """`match` is version-exact; `package` (without it) covers every version."""
     if entry["id"] != finding["id"]:
         return False
     if entry.get("ecosystem") and entry["ecosystem"] != finding["ecosystem"]:
         return False
+    exact = entry.get("match")
+    if exact is not None:
+        return f"{finding['package']}@{finding['version']}" in exact
     if entry.get("package") and entry["package"] != finding["package"]:
         return False
     return True
@@ -326,9 +393,11 @@ def evaluate(findings: List[Dict[str, str]], entries: List[Dict[str, Any]],
         else:
             row["status"] = OK
             row["reason"] = match["reason"]
-            row["detail"] = (f"allowlisted to {match['review_by']}: "
+            row["via"] = match.get("_source", "allowlist")
+            record = f", record {match['record']}" if match.get("record") else ""
+            row["detail"] = (f"{row['via']} to {match['review_by']}: "
                              f"{_short(match['reason'])} "
-                             f"(owner {match['owner']}, record {match.get('record', '-')})")
+                             f"(owner {match['owner']}{record})")
             used.add(id(match))
         rows.append(row)
 
@@ -356,7 +425,7 @@ def evaluate(findings: List[Dict[str, str]], entries: List[Dict[str, Any]],
 def render(summary: Dict[str, Any], rows: List[Dict[str, str]]) -> str:
     lines = [
         "advisory scan: " + summary["coverage"],
-        f"allowlist: {summary['allowlist']} "
+        f"waivers: {summary['allowlist']} + {summary['baseline']} "
         f"({summary['entries']} entries, {summary['exercised']} exercised)",
     ]
     for row in rows:
@@ -382,9 +451,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Scan declared dependencies for advisories and apply the allowlist.")
     ap.add_argument("--root", default=str(REPO), help="repository root (default: this checkout)")
-    ap.add_argument("--npm", action="store_true",
-                    help="also scan direct runtime npm dependencies (needs lockfiles)")
+    ap.add_argument("--npm", action=argparse.BooleanOptionalAction, default=True,
+                    help="scan the tracked npm lockfiles too (default: on; "
+                         "--no-npm for a Maven-only run)")
     ap.add_argument("--allowlist", default=str(ALLOWLIST))
+    ap.add_argument("--baseline", default=str(BASELINE),
+                    help="npm baseline waivers (default: docs/security/advisory-baseline-npm.json)")
     ap.add_argument("--report", help="offline report JSON {components, results} instead of OSV")
     ap.add_argument("--timeout", type=int, default=60, help="per-request seconds")
     ap.add_argument("--no-canary", action="store_true",
@@ -415,9 +487,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             pom_components, manifests, unresolved = load_pom_components(root)
             components = list(pom_components)
-            npm_manifests: List[str] = []
+            uncovered = 0
             if args.npm:
-                npm_components, npm_manifests, npm_unresolved = load_npm_components(root)
+                lockfiles, uncovered = npm_inventory(root)
+                npm_components, npm_manifests, npm_unresolved = load_npm_components(
+                    root, lockfiles)
                 components.extend(npm_components)
                 unresolved += npm_unresolved
                 manifests = manifests + npm_manifests
@@ -433,11 +507,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"{sum(1 for c in components if c['ecosystem'] == eco)} {eco}"
                 for eco in sorted({c["ecosystem"] for c in components}))
             coverage = (f"{len(components)} components from {len(manifests)} manifests "
-                        f"({per_ecosystem}; {unresolved} unresolved versions not scanned)")
+                        f"({per_ecosystem}; {unresolved} unresolved versions not scanned; "
+                        f"{uncovered} package.json manifests have no committed lockfile)")
             if not args.no_canary:
                 coverage += f"; canary {CANARY['expect']} ok"
 
-        entries = load_allowlist(Path(args.allowlist))
+        entries = load_entries(Path(args.allowlist), "allowlist")
+        baseline_path = Path(args.baseline)
+        if baseline_path.exists():
+            baseline_entries = load_entries(baseline_path, "baseline")
+            entries = entries + baseline_entries
+        elif any(c["ecosystem"] == "npm" for c in components):
+            raise ScanError(
+                f"npm components are in scope but the baseline file is missing "
+                f"({baseline_path}) — without it the whole baseline reads as new")
         found = findings_from(components, results)
         scanned = {c["ecosystem"] for c in components}
         rows, code = evaluate(found, entries, scanned, date.today())
@@ -446,6 +529,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         summary = {
             "coverage": coverage,
             "allowlist": str(Path(args.allowlist)),
+            "baseline": str(baseline_path),
             "entries": len(entries),
             "exercised": exercised,
             "components": len(components),

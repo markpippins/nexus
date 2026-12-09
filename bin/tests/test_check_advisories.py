@@ -18,6 +18,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -55,14 +56,25 @@ def _write(tmp, payload, name):
     return str(path)
 
 
-def _allowlist(tmp, entries):
-    return _write(tmp, {"why": "test", "entries": entries}, "allowlist.json")
+def _allowlist(tmp, entries, name="allowlist.json"):
+    return _write(tmp, {"why": "test", "entries": entries}, name)
 
 
-def _run(report_path, allowlist_path):
+def _run(report_path, allowlist_path, baseline_path=None):
+    """Drive the CLI over an offline report.
+
+    The baseline is always passed explicitly: without it, npm components would
+    be judged against the repository's real baseline file, and a test would
+    depend on what happens to be shipped today.
+    """
+    if baseline_path is None:
+        empty = Path(report_path).parent / "_empty-baseline.json"
+        empty.write_text(json.dumps({"why": "test", "entries": []}), encoding="utf-8")
+        baseline_path = str(empty)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = ca.main(["--report", report_path, "--allowlist", allowlist_path])
+        code = ca.main(["--report", report_path, "--allowlist", allowlist_path,
+                        "--baseline", baseline_path])
     return code, out.getvalue(), err.getvalue()
 
 
@@ -206,28 +218,162 @@ def test_pom_components_use_literal_versions_and_count_the_rest():
     assert manifests == ["jvm/a/pom.xml"]
 
 
-def test_npm_components_resolve_through_the_lockfile():
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        ui = root / "angular" / "x"
-        ui.mkdir(parents=True)
-        (ui / "package.json").write_text(json.dumps(
-            {"dependencies": {"pinned": "^1.0.0", "unlocked": "^2.0.0"}}), encoding="utf-8")
-        (ui / "package-lock.json").write_text(json.dumps(
-            {"packages": {"node_modules/pinned": {"version": "1.0.9"}}}), encoding="utf-8")
-        components, manifests, unresolved = ca.load_npm_components(root)
-    assert [(c["name"], c["version"]) for c in components] == [("pinned", "1.0.9")]
-    assert unresolved == 1
-    assert manifests == ["angular/x/package.json"]
-
-
 def test_dedupe_collapses_one_package_in_many_manifests():
     a = _component()
     b = dict(_component(), source="other/pom.xml")
     assert len(ca.dedupe([a, b])) == 1
 
 
-# ── the shipped allowlist ────────────────────────────────────────────────────
+# ── the npm baseline: version-exact, so a new pin is distinguishable ──────
+
+
+def _mongo(version="6.21.0"):
+    return {"ecosystem": "npm", "name": "mongodb", "version": version,
+            "source": "moleculer/nexus-broker/package-lock.json"}
+
+
+MONGO_BASELINE = {
+    "id": "GHSA-77w5-j825-v4qm",
+    "ecosystem": "npm",
+    "match": ["mongodb@6.21.0"],
+    "reason": "deferred: fix needs its own lockfile PR",
+    "owner": "engineer",
+    "review_by": "2099-12-31",
+}
+
+
+def test_a_baseline_entry_covers_its_exact_pin():
+    with tempfile.TemporaryDirectory() as tmp:
+        report = _write(tmp, {"components": [_mongo()],
+                              "results": [{"vulns": [{"id": "GHSA-77w5-j825-v4qm"}]}]},
+                       "r.json")
+        code, out, _ = _run(report, _allowlist(tmp, []),
+                            _allowlist(tmp, [MONGO_BASELINE], "baseline.json"))
+    assert code == 0, out
+    assert "baseline to 2099-12-31" in out, out
+
+
+def test_the_same_advisory_on_a_new_version_is_new():
+    """The baseline is a starting line, not a licence for every future pin."""
+    with tempfile.TemporaryDirectory() as tmp:
+        report = _write(tmp, {"components": [_mongo("7.9.0")],
+                              "results": [{"vulns": [{"id": "GHSA-77w5-j825-v4qm"}]}]},
+                       "r.json")
+        code, out, _ = _run(report, _allowlist(tmp, []),
+                            _allowlist(tmp, [MONGO_BASELINE], "baseline.json"))
+    assert code == 1, out
+    assert "1 new" in out
+
+
+def test_a_baseline_entry_goes_stale_when_its_pin_disappears():
+    with tempfile.TemporaryDirectory() as tmp:
+        report = _write(tmp, {"components": [_mongo()], "results": [{}]}, "r.json")
+        code, out, _ = _run(report, _allowlist(tmp, []),
+                            _allowlist(tmp, [MONGO_BASELINE], "baseline.json"))
+    assert code == 1, out
+    assert "STALE" in out
+
+
+def test_npm_components_and_a_missing_baseline_is_an_error():
+    """Without the baseline every npm finding would read as new; say so instead
+    of reporting a red tree that nobody can act on."""
+    with tempfile.TemporaryDirectory() as tmp:
+        report = _write(tmp, {"components": [_mongo()],
+                              "results": [{"vulns": [{"id": "GHSA-77w5-j825-v4qm"}]}]},
+                       "r.json")
+        code, _, err = _run(report, _allowlist(tmp, []), str(Path(tmp) / "absent.json"))
+    assert code == 2, err
+    assert "baseline file is missing" in err
+
+
+# ── npm discovery: the inventory must be the repository ────────────────
+
+
+def _write_lock(path: Path, packages: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}), encoding="utf-8")
+
+
+def test_npm_components_come_from_every_pinned_package():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        lock = root / "svc" / "package-lock.json"
+        _write_lock(lock, {
+            "": {"name": "svc"},
+            "node_modules/a": {"version": "1.0.0"},
+            "node_modules/a/node_modules/b": {"version": "2.0.0", "dev": True},
+        })
+        components, manifests, unresolved = ca.load_npm_components(root, [lock])
+    assert {(c["name"], c["version"]) for c in components} == {
+        ("a", "1.0.0"), ("b", "2.0.0")}
+    assert unresolved == 0
+    assert manifests == ["svc/package-lock.json"]
+
+
+def test_an_empty_lockfile_is_an_error_not_a_clean_sweep():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        lock = root / "svc" / "package-lock.json"
+        _write_lock(lock, {})
+        try:
+            ca.load_npm_components(root, [lock])
+        except ca.ScanError as exc:
+            assert "truncated inventory" in str(exc), exc
+        else:
+            raise AssertionError("an empty lockfile was accepted")
+
+
+def test_a_lockfile_without_a_packages_map_is_an_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        lock = root / "svc" / "package-lock.json"
+        lock.parent.mkdir(parents=True)
+        lock.write_text(json.dumps({"lockfileVersion": 1, "dependencies": {}}), encoding="utf-8")
+        try:
+            ca.load_npm_components(root, [lock])
+        except ca.ScanError as exc:
+            assert "packages" in str(exc) and "shrink coverage" in str(exc), exc
+        else:
+            raise AssertionError("a lockfile the tool cannot read was accepted")
+
+
+def test_pins_without_a_version_are_counted_not_dropped():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        lock = root / "svc" / "package-lock.json"
+        _write_lock(lock, {
+            "node_modules/a": {"version": "1.0.0"},
+            "node_modules/link": {"resolved": "file:../link"},
+        })
+        components, _, unresolved = ca.load_npm_components(root, [lock])
+    assert [c["name"] for c in components] == ["a"]
+    assert unresolved == 1, "an unversioned pin must be visible, not silent"
+
+
+def test_no_lockfiles_at_all_is_an_error():
+    try:
+        ca.load_npm_components(Path("/nonexistent-root"), [])
+    except ca.ScanError as exc:
+        assert "empty" in str(exc), exc
+    else:
+        raise AssertionError("an empty inventory was accepted")
+
+
+def test_the_inventory_lists_tracked_lockfiles_and_the_uncovered_manifests():
+    """The git backing is what makes the inventory the repository."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _write_lock(root / "svc" / "package-lock.json", {"node_modules/a": {"version": "1.0.0"}})
+        (root / "ui").mkdir()
+        (root / "ui" / "package.json").write_text(json.dumps({"name": "ui"}), encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        lockfiles, uncovered = ca.npm_inventory(root)
+    assert [p.name for p in lockfiles] == ["package-lock.json"]
+    assert uncovered == 1, "ui/package.json has no committed lock of its own"
+
+
+# ── the shipped allowlist ────────────────────────────────────────────────
 
 
 def test_shipped_allowlist_parses_and_is_not_expired():
@@ -240,6 +386,24 @@ def test_shipped_allowlist_parses_and_is_not_expired():
         "the jasypt closure has passed its re-review date — re-check the "
         "evidence in record 9720e9bb and either re-date it or fix the dependency")
     assert "not applicable" in jasypt["reason"].lower()
+
+
+def test_shipped_npm_baseline_parses_is_exact_and_is_not_expired():
+    from datetime import date
+
+    assert ca.BASELINE.exists(), "npm is in scope, so the baseline file must exist"
+    entries = ca.load_entries(ca.BASELINE, "baseline")
+    assert entries, "an empty baseline cannot cover the tree npm coverage just added"
+    for entry in entries:
+        assert entry["review_by"] >= date.today().isoformat(), (
+            f"{entry['id']} passed its re-review date — upgrade the pin or renew "
+            f"the reason; a silent deferral is what this date exists to stop")
+        assert entry.get("match"), f"{entry['id']} must list the exact pins it covers"
+        assert all("@" in m for m in entry["match"]), (
+            f"{entry['id']} has a non-exact match entry; a baseline that matches "
+            f"by name would swallow the next version too")
+        assert "not applicable" not in entry["reason"].lower(), (
+            f"{entry['id']} reads as a closure — closures belong in the allowlist")
 
 
 def test_the_canary_target_is_still_affected_by_its_advisory():

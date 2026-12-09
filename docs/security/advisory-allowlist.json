@@ -4,7 +4,8 @@
     "A closure that follows from reachability is written in `reason` with the evidence, and cites the agent record that holds the full argument.",
     "A closure that is a risk acceptance says so in `reason` and still cites a record; do not describe an acceptance as 'not applicable'.",
     "`review_by` is the date the reason stops being trustworthy on its own: an upgrade of the package, a change to the deployment, or a fixed release. The scan fails on that date, on purpose.",
-    "A waiver whose advisory no longer appears in the scan fails as STALE. Delete it in the PR that removes the dependency or lands the fix."
+    "A waiver whose advisory no longer appears in the scan fails as STALE. Delete it in the PR that removes the dependency or lands the fix.",
+    "The npm tree's starting line is not here: it is in advisory-baseline-npm.json, which records what was already known when npm coverage was switched on. An entry there is a dated deferral, not a decision. Promote it to this file only when the reachability argument has been made."
   ],
   "entries": [
     {
