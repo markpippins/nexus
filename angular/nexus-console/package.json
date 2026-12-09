@@ -32,6 +32,7 @@
     "@angular/router": "^20.3.0",
     "@types/three": "^0.182.0",
     "@xterm/addon-fit": "^0.11.0",
+    "fflate": "^0.8.4",
     "idb": "^8.0.0",
     "just-bash": "^2.14.2",
     "nexus-lookup-client": "file:../../typespec/tsp-output/clients/js",
@@ -62,12 +63,15 @@
   "module": "index.tsx",
   "type": "module",
   "overrides": {
-    "tar": "^7.5.19",
+    "tar": "^8.0.2",
     "glob": "^14.0.8",
     "minimatch": "^11.0.10",
     "http-proxy-middleware": "^3.0.11",
     "terser": "^5.51.3",
     "websocket-driver": "^0.8.3",
     "uuid": "^11.1.1"
+  },
+  "browser": {
+    "node:zlib": "./src/shims/node-zlib.ts"
   }
 }
