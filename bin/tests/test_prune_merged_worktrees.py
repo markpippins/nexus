@@ -133,6 +133,16 @@ def branch_exists(fx, name):
     return proc.returncode == 0
 
 
+def load_tool():
+    """Import the script as a module so a test can hold a stale plan."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("prune_merged_worktrees", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 # ── the happy path ──────────────────────────────────────────────────────────
 
 
@@ -299,6 +309,35 @@ def test_gh_failure_removes_nothing_and_exits_3(fx):
     assert path.exists()
     assert branch_exists(fx, "feat-merged")
     assert "nothing removed" in out.stderr
+
+
+def test_commit_after_plan_keeps_worktree_and_branch(fx, capsys):
+    # The plan says "finished" at merged commit A. A commit B lands before
+    # apply. B is not merged, so neither the worktree nor the branch may go.
+    path, head_a = fx.worktree("feat-merged")
+    fx.merged_pr("feat-merged", head_a)
+    tool = load_tool()
+    main_sha = git(fx.repo, "rev-parse", "origin/main")
+    removals, keeps, branch_deletes = tool.plan(
+        fx.repo, fx.root, main_sha, fx.prs)
+
+    assert [entry["path"] for entry in removals] == [path]
+    assert branch_deletes == ["feat-merged"]
+
+    (path / "later.txt").write_text("unmerged\n")
+    git(path, "add", "later.txt")
+    git(path, "commit", "-qm", "B: work after the plan")
+    head_b = git(path, "rev-parse", "HEAD")
+    assert head_b != head_a
+
+    refused = tool.apply_plan(fx.repo, removals, branch_deletes)
+
+    assert refused >= 1
+    assert path.exists(), "the worktree at B must survive"
+    assert git(fx.repo, "rev-parse", "--verify",
+               "refs/heads/feat-merged") == head_b, "the branch at B must survive"
+    captured = capsys.readouterr()
+    assert "REFUSED" in captured.out + captured.err
 
 
 def test_primary_checkout_branch_is_protected_even_if_merged(fx):

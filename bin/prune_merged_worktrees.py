@@ -22,6 +22,12 @@ Safety rules, in order. A worktree is removed only when ALL hold:
 A branch is deleted only when it is finished by the same test as rule 3, is not
 `main`, is not checked out in any remaining worktree, and has no OPEN PR.
 
+Plan and apply are separate: a worktree can be clean at merged commit A when
+the plan is built, then take an unmerged commit B before removal. Apply
+re-reads the worktree HEAD, the tree state and the branch tip immediately
+before each removal, and refuses both the worktree and the branch when either
+moved since the plan. A plan is never trusted for a destructive step.
+
 Fail-closed behaviour: if the remote cannot be fetched, if `gh` cannot list
 PRs, or if origin/main is missing, the tool exits 3 and removes nothing. It
 never guesses that a branch is merged.
@@ -145,6 +151,14 @@ def index_prs(prs: list[dict]) -> dict[str, list[dict]]:
     return index
 
 
+def branch_tip(repo: Path, branch: str) -> str | None:
+    """Current tip of a local branch, or None when it does not exist."""
+    try:
+        return git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+    except RuntimeError:
+        return None
+
+
 def finished_reason(
     repo: Path,
     branch: str,
@@ -217,6 +231,19 @@ def plan(
         if wt.get("detached") or not branch or not wt.get("head"):
             keeps.append({"path": path, "branch": branch, "why": "detached HEAD"})
             continue
+        tip = branches.get(branch)
+        if tip is None:
+            keeps.append({"path": path, "branch": branch,
+                          "why": "branch no longer exists"})
+            continue
+        if tip != wt["head"]:
+            # A worktree that reports an older HEAD than its branch is mid
+            # operation (or the records disagree). The tip is what a branch
+            # delete would destroy, so the plan cannot call this finished.
+            keeps.append({"path": path, "branch": branch,
+                          "why": f"worktree HEAD {wt['head'][:8]} differs "
+                                 f"from branch tip {tip[:8]}"})
+            continue
         finished, why = finished_reason(repo, branch, wt["head"], main_sha, prs_by_branch)
         if not finished:
             keeps.append({"path": path, "branch": branch, "why": why})
@@ -246,10 +273,55 @@ def plan(
 
 
 def apply_plan(repo: Path, removals: list[dict], branch_deletes: list[str]) -> int:
-    """Remove what the plan allows. Returns the count of refused removals."""
+    """Remove what the plan allows. Returns the count of refused removals.
+
+    Every destructive step re-reads live state first. A commit that lands
+    after planning must survive: if the worktree HEAD or the branch tip no
+    longer equals the planned SHA, the worktree is kept, the branch is kept,
+    and both are reported as refusals.
+    """
     refused = 0
+    planned_heads = {
+        item["branch"]: item.get("head")
+        for item in removals if item.get("branch")
+    }
+    blocked: set[str] = set()
+
     for item in removals:
         if item["path"] is None:
+            continue
+        branch = item["branch"]
+        expected = item.get("head")
+        tip = branch_tip(repo, branch)
+        if tip is None:
+            print(f"REFUSED worktree {item['path']} ({branch}): "
+                  "branch disappeared since planning")
+            refused += 1
+            blocked.add(branch)
+            continue
+        if not expected or tip != expected:
+            print(f"REFUSED worktree {item['path']} ({branch}): "
+                  f"branch tip moved since planning "
+                  f"({(expected or '?')[:8]} -> {tip[:8]})")
+            refused += 1
+            blocked.add(branch)
+            continue
+        try:
+            worktree_head = git(Path(item["path"]), "rev-parse", "HEAD")
+        except RuntimeError:
+            worktree_head = None
+        if worktree_head != expected:
+            print(f"REFUSED worktree {item['path']} ({branch}): "
+                  f"worktree HEAD moved since planning "
+                  f"({expected[:8]} -> {(worktree_head or '?')[:8]})")
+            refused += 1
+            blocked.add(branch)
+            continue
+        if not is_clean(Path(item["path"])):
+            print(f"REFUSED worktree {item['path']} ({branch}): "
+                  "has local changes or untracked files")
+            refused += 1
+            blocked.add(branch)
             continue
         proc = subprocess.run(
             ["git", "-C", str(repo), "worktree", "remove", str(item["path"])],
@@ -260,10 +332,26 @@ def apply_plan(repo: Path, removals: list[dict], branch_deletes: list[str]) -> i
             print(f"REFUSED worktree {item['path']} ({item['branch']}): "
                   f"{proc.stderr.strip() or proc.stdout.strip()}")
             refused += 1
+            blocked.add(branch)
             continue
         print(f"removed worktree {item['path']} ({item['branch']}: {item['why']})")
 
     for branch in branch_deletes:
+        if branch in blocked:
+            print(f"REFUSED branch {branch}: its worktree was kept")
+            refused += 1
+            continue
+        expected = planned_heads.get(branch)
+        tip = branch_tip(repo, branch)
+        if tip is None:
+            print(f"REFUSED branch {branch}: branch disappeared since planning")
+            refused += 1
+            continue
+        if expected and tip != expected:
+            print(f"REFUSED branch {branch}: tip moved since planning "
+                  f"({expected[:8]} -> {tip[:8]})")
+            refused += 1
+            continue
         proc = subprocess.run(
             ["git", "-C", str(repo), "branch", "-D", branch],
             capture_output=True,
