@@ -1,0 +1,78 @@
+# Angular production builds and the tar floor
+#
+# Three Angular UIs pin `tar` through a package.json `overrides` entry because
+# @angular/cli -> pacote -> tar shipped a vulnerable 7.x line (finding
+# 9720e9bb, fixed in #1179). Nothing imports tar, so a regression to 7.x would
+# build green: no type error, no test, no warning. This workflow closes that
+# hole in two steps per UI:
+#
+#   1. check-tar-floor.mjs reads the version npm ACTUALLY installed and fails
+#      below 8.0.2. A project that declares the pin but where tar cannot be
+#      resolved also fails — the pin is then not in effect.
+#   2. `npm run build` is the production build. It proves the pinned tar still
+#      works with the CLI and devkit, which the version check alone cannot:
+#      the 8.x line is a major bump, so compatibility is exercised, not
+#      assumed.
+#
+# The matrix is every committed Angular CLI project under angular/* — the same
+# set `check-tar-floor.mjs` discovers, and the same set bin/tests/
+# test_angular_tar_floor.py asserts here. A fourth UI cannot be added without
+# joining the matrix.
+#
+# `pull_request` carries no `branches:` base filter, deliberately: a stacked PR
+# on any base must run the gate (the same failure mode bin-tests.yml documents).
+# The weekly run catches rot in the runner image and the npm registry, which no
+# repository edit would reveal.
+name: Angular production builds
+
+on:
+  push:
+    branches: [main, master, feature/*, dev]
+    paths:
+      - 'angular/**'
+      - '.github/workflows/angular-builds.yml'
+  pull_request:
+    branches: ['**']
+    paths:
+      - 'angular/**'
+      - '.github/workflows/angular-builds.yml'
+  workflow_dispatch:
+  schedule:
+    # Weekly, so a silently broken gate is noticed without a code change.
+    - cron: '37 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: production build + tar floor (${{ matrix.ui }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ui: [cascade-ui, conduit-ui-legacy, nexus-console]
+    defaults:
+      run:
+        working-directory: angular/${{ matrix.ui }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # Angular 19 and 20 both accept Node >= 22 (19: ^18.19/^20.11/>=22,
+          # 20: ^20.19/^22.12/>=24). Node 24 is the current LTS and matches the
+          # runtime the three production builds were verified on.
+          node-version: '24'
+      - name: Install dependencies
+        # No lockfile is committed for the Angular UIs on purpose, so `npm ci`
+        # cannot run here (and wf-lint's npm-ci rule only applies where a
+        # lockfile is committed).
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Check the resolved tar floor
+        # Before the build: a 7.x regression should be named directly, not
+        # surface as a cryptic build failure.
+        run: node ../tools/check-tar-floor.mjs .
+      - name: Production build
+        run: npm run build
