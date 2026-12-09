@@ -22,9 +22,9 @@ Two independent reasons:
 
 1. **No security patches for 2.5 years** on a server that holds 3.4M keychain
    checkpoint records and all work-request history.
-2. **The repo's drivers are ahead of the server.** `typescript/tsp-eav-emitter`
-   and `moleculer/search` declare `mongodb@^7.6.0`; `moleculer/nexus-broker`
-   declares `^6.8.0`. They currently work by tolerating an older server, but the
+2. **The repo's drivers are ahead of the server.** `typescript/tsp-eav-emitter`,
+   `moleculer/search` and `moleculer/nexus-broker` all declare
+   `mongodb@^7.8.0`. They currently work by tolerating an older server, but the
    version gap is growing in the unsupported direction, and an unannounced
    breaking change in a driver patch release would surface as a runtime failure
    in the broker rather than as a dependency error.
@@ -179,7 +179,7 @@ specific to later hops:
   using `$where`, `mapReduce`, or the removed index types fails here rather than
   earlier. Grep the consumers before Phase 2 rather than discovering it after.
 - **8.0** drops the legacy shell and old wire-protocol support; containers must
-  be running a driver that speaks the current protocol. The repo's `^7.6.0`
+  be running a driver that speaks the current protocol. The repo's `^7.8.0`
   driver is fine; any Python service pinned to `pymongo<4` is not — check before
   hop 4, not during it.
 

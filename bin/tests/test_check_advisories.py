@@ -393,7 +393,9 @@ def test_shipped_npm_baseline_parses_is_exact_and_is_not_expired():
 
     assert ca.BASELINE.exists(), "npm is in scope, so the baseline file must exist"
     entries = ca.load_entries(ca.BASELINE, "baseline")
-    assert entries, "an empty baseline cannot cover the tree npm coverage just added"
+    # An empty baseline is the goal state, not a gap: after the mongodb driver
+    # bump (6.22.0 / 7.8.0) the tree has no deferred npm advisory left. The
+    # vacuous-pass guard lives in the scan (empty inventory -> exit 2), not here.
     for entry in entries:
         assert entry["review_by"] >= date.today().isoformat(), (
             f"{entry['id']} passed its re-review date — upgrade the pin or renew "
