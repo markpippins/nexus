@@ -15,7 +15,7 @@ Where a runtime implementation and a TypeSpec contract disagree, **the contract 
 
 | Path | Scope | Contents |
 | :--- | :--- | :--- |
-| [`typespec/v1/`](v1/README.md) | Core Platform & Service Contracts (`@typespec/compiler 1.16.0`) | **52 domain/service packages**:<br>• **44 `org.nexus.*` namespaces** (`nebula-srv`, `conduit-kernel`, `resolution-srv`, `aegis-srv`, `peb-kernel`, `harness-srv`, `wind-srv`, `tackle-mcp`, `assembly-srv`, `solscript`, `expression`, `aspects`, `structure`, `shrapnel`, `ccnf-ref`, `ccnf-verifier`, `workrequest`, `write-queue`, `nats-envelope`, etc.)<br>• **7 `com.aibizarchitect.nexus.*` & `Governance.*` namespaces** (`core`, `service-broker` [41 `.tsp` files across 18 sub-namespaces], `service-registry`, `terrain`, `atlas`, `user-api`, `governance-envelope`) |
+| [`typespec/v1/`](v1/README.md) | Core Platform & Service Contracts (`@typespec/compiler 1.16.0`) | **Domain and service packages**:<br>• **44 `org.nexus.*` namespaces** (`nebula-srv`, `conduit-kernel`, `resolution-srv`, `aegis-srv`, `peb-kernel`, `harness-srv`, `wind-srv`, `tackle-mcp`, `assembly-srv`, `solscript`, `expression`, `aspects`, `structure`, `shrapnel`, `ccnf-ref`, `ccnf-verifier`, `workrequest`, `write-queue`, `nats-envelope`, etc.)<br>• **7 `com.aibizarchitect.nexus.*` & `Governance.*` namespaces** (`core`, `service-broker` [41 `.tsp` files], `service-registry`, `terrain`, `atlas`, `user-api`, `governance-envelope`) |
 | `typespec/integrations/` | External API Moat Specs | `jenkins/main.tsp` (`Jenkins`) and `sonarqube/main.tsp` (`SonarQube`) backing the Ballerina integration tier (`../ballerina/`) |
 | `typespec/convergence/` | Frozen Projection Contracts | `kg-projection-contract-freeze.v1.json` (PC6 Knowledge Graph projection contract freeze) |
 
