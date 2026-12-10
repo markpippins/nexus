@@ -17,9 +17,17 @@
 # main. ExecStartPre pins the janitor checkout to origin/main and ExecCondition
 # skips cleanly until the file exists there.
 #
-# Why this check is allowed to delete, when the registry normally says
-# "read and report only": it is the second, narrower exception beside the
-# attestation janitor. It never merges, never deploys, never writes production
+# Why this unit runs in report-only mode: on 2026-12-10 Dot reproduced a
+# data-loss path at e0f40e0 in a disposable repo. The plan was built at merged
+# commit A; an unmerged commit B landed in the clean worktree before apply; the
+# run removed the worktree and deleted the branch that pointed at B without a
+# refusal. PR #1189 added the guard and the regression test
+# (test_commit_after_plan_keeps_worktree_and_branch), but the guard has not yet
+# run on a real weekly sweep. Until the operator promotes it, the timer runs
+# without --apply: it lists what it would remove and changes nothing.
+#
+# The delete path still exists in the script behind --apply, for a manual run
+# under supervision. It never merges, never deploys, never writes production
 # data, and never forces. A worktree goes only when its tree is clean and its
 # branch is provably finished (tip on origin/main, or the head of a MERGED PR).
 # A branch goes by the same test. If `git fetch`, `gh`, or origin/main cannot be
@@ -42,7 +50,7 @@ WorkingDirectory=/home/codex/dev/nexus-janitor
 ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-janitor fetch --quiet origin main
 ExecStartPre=/usr/bin/git -C /home/codex/dev/nexus-janitor reset --hard --quiet origin/main
 ExecCondition=/usr/bin/test -f /home/codex/dev/nexus-janitor/bin/prune_merged_worktrees.py
-ExecStart=/usr/bin/python3 /home/codex/dev/nexus-janitor/bin/prune_merged_worktrees.py --repo /home/codex/dev/nexus --worktree-root /home/codex/dev/nexus-worktrees --apply
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus-janitor/bin/prune_merged_worktrees.py --repo /home/codex/dev/nexus --worktree-root /home/codex/dev/nexus-worktrees
 TimeoutStartSec=900
 SyslogIdentifier=prune-merged-worktrees
 

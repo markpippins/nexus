@@ -35,10 +35,13 @@ A check is promoted to a schedule only when all four hold:
    only through `bin/merge_pr.py`, only attested work, and only under its cap —
    it is listed with that caveat rather than removed, because pretending it is
    not a merger would be the kind of silent exception this registry exists to
-   prevent. `prune-merged-worktrees` is the second, narrower exception: it never
-   merges or deploys, it deletes only clean local worktrees and local branches
-   whose work is provably on `origin/main`, and it removes nothing when that
-   proof cannot be read.
+   prevent. `prune-merged-worktrees` is not that exception: its timer runs
+   report-only and deletes nothing. The script keeps an opt-in `--apply` path
+   for a supervised manual run; it never merges or deploys, it deletes only
+   clean local worktrees and local branches whose work is provably on
+   `origin/main`, and it refuses when a branch moved after the plan was built
+   (regression test `test_commit_after_plan_keeps_worktree_and_branch`) or when
+   that proof cannot be read.
 
 A check that needs a decision stays manual. So does a check whose *answer* is a
 human action.
@@ -88,7 +91,7 @@ changes, and their home is the workflow that defines them.
 | Shrapnel catalog replay — applies the compiled catalog twice to a disposable postgres and fails if the second application mints a revision | `.github/workflows/shrapnel-catalog-replay.yml` | weekly, Monday 05:25 UTC (`25 5 * * 1`) | engineer | The standing evidence that the compiled catalog is replay-safe goes stale, and a non-idempotent emitter change waits for the next catalog change to be discovered. |
 | Governed doc projection drift — governed docs match their rendered baseline (with a live-database variant where the runner has one) | `.github/workflows/projection-drift.yml` | daily 08:17 UTC (`17 8 * * *`) | engineer | A hand edit to a rendered projection, or a renderer change, diverges from the database until somebody regenerates and gets a surprise diff. |
 | Workflow lint family — PG pins, dead Docker bases, EOL runtimes, floating action refs, job hardening, `npm install` vs lockfiles | `.github/workflows/wf-lint.yml` | weekly, Monday 04:23 UTC (`23 4 * * 1`) | engineer | EOL runtime rollovers and standard drift accumulate. Weekly because a daily gate on its own rules would be churn; per-line `# wf-lint-allow` markers are the escape, so a real violation has nowhere to hide. |
-| Merged-worktree prune — removes linked worktrees and local branches that are clean and provably finished (tip on `origin/main`, or the head of a MERGED PR); report-only unless `--apply`, never forces, exits 3 and removes nothing when `git fetch`, `gh`, or `origin/main` cannot be read | `bin/prune-merged-worktrees.timer` | weekly, Sunday 05:55 UTC (`Sun *-*-* 05:55:00 UTC`) | engineer | Finished worktrees and merged branches pile up again. On 2026-12-09 the canonical root held 63 worktrees and 24 GB on a disk at 89%, while the queue was blocked; nothing else removes them, and the growth stays invisible until something needs the space. |
+| Merged-worktree prune — lists linked worktrees and local branches that are clean and provably finished (tip on `origin/main`, or the head of a MERGED PR); the timer runs report-only and changes nothing (deletion needs `--apply`, a supervised manual run); never forces, exits 3 and reports nothing removable when `git fetch`, `gh`, or `origin/main` cannot be read | `bin/prune-merged-worktrees.timer` | weekly, Sunday 05:55 UTC (`Sun *-*-* 05:55:00 UTC`) | engineer | Finished worktrees and merged branches pile up again. On 2026-12-09 the canonical root held 63 worktrees and 24 GB on a disk at 89%, while the queue was blocked; nothing else removes them, and the growth stays invisible until something needs the space. |
 <!-- registry-table:end -->
 
 ## Reading a row
