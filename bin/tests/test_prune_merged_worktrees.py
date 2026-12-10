@@ -5,6 +5,7 @@ worktrees and a fake `gh` on PATH, then runs the tool end to end. The tool is
 destructive, so the tests pin the refusals as hard as the removals:
 
   * a dirty worktree is kept, even when its PR is merged;
+  * a worktree whose HEAD differs from its branch tip is kept;
   * an unmerged branch, an open PR, or a local commit that the merged PR does
     not contain all keep the worktree and the branch;
   * the primary checkout and `main` are never touched;
@@ -338,6 +339,41 @@ def test_commit_after_plan_keeps_worktree_and_branch(fx, capsys):
                "refs/heads/feat-merged") == head_b, "the branch at B must survive"
     captured = capsys.readouterr()
     assert "REFUSED" in captured.out + captured.err
+
+
+def test_worktree_head_behind_its_branch_tip_is_kept(fx, monkeypatch):
+    # The worktree listing and the branch tips are two reads. A branch can
+    # move between them. A stale listing says HEAD is merged commit A while
+    # the branch tip is unmerged commit B. plan() must keep both: A is not the
+    # tip of the branch, so a removal or branch delete would lose B.
+    path, head_a = fx.worktree("feat-merged")
+    fx.merged_pr("feat-merged", head_a)
+    tool = load_tool()
+    real_git = tool.git
+    listing_at_a = real_git(fx.repo, "worktree", "list", "--porcelain")
+
+    (path / "later.txt").write_text("unmerged\n")
+    git(path, "add", "later.txt")
+    git(path, "commit", "-qm", "B: branch tip after the listing")
+    head_b = git(path, "rev-parse", "HEAD")
+    assert head_b != head_a
+
+    def git_with_stale_listing(repo, *args):
+        if args == ("worktree", "list", "--porcelain"):
+            return listing_at_a
+        return real_git(repo, *args)
+
+    monkeypatch.setattr(tool, "git", git_with_stale_listing)
+    main_sha = git(fx.repo, "rev-parse", "origin/main")
+    removals, keeps, branch_deletes = tool.plan(
+        fx.repo, fx.root, main_sha, fx.prs)
+
+    assert removals == []
+    assert branch_deletes == []
+    assert any(entry["path"] == path and "differs" in entry["why"]
+               for entry in keeps)
+    assert path.exists()
+    assert git(fx.repo, "rev-parse", "--verify", "refs/heads/feat-merged") == head_b
 
 
 def test_primary_checkout_branch_is_protected_even_if_merged(fx):
