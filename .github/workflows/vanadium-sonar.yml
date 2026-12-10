@@ -29,7 +29,16 @@ concurrency:
 
 jobs:
   sonar:
-    runs-on: [self-hosted, vanadium]
+    # Any self-hosted Linux runner may take this job: vanadium (ARM64, the box
+    # that hosts the SonarQube server) or titanium (x64) when vanadium is away.
+    # Pinning the `vanadium` label left the required `sonar` check queued with
+    # no runner and no verdict for as long as that box was down (PR #1193,
+    # 2026-12-10: queued 35+ min, runner offline). The pre-flight below is what
+    # makes the wider label safe — on titanium the server is unreachable, the
+    # scan is skipped with a warning, and the job reports that skip instead of
+    # a false code failure (DBA record f8b7f689). A real scan, with a real
+    # quality-gate verdict, still needs vanadium up.
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -41,8 +50,8 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         # DBA resilience fix (record f8b7f689): the job runs on label
-        # [self-hosted, vanadium]; when the vanadium runner is offline
-        # (laptop off the home network) a titanium runner may pick it up,
+        # [self-hosted, Linux]; when the vanadium runner is offline
+        # (laptop off the home network) the titanium runner picks it up,
         # and sonar-scanner then fails against the unreachable server —
         # a network condition masquerading as a code failure, red on every
         # PR and on main. The preflight must receive SONAR_HOST_URL just like
