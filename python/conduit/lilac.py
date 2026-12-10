@@ -84,6 +84,67 @@ def payload_fingerprint(payload: Dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+# Receipt id namespaces that declare the write to be a PROBE. A probe checks
+# that the receipt path can emit; it is not a lifecycle fact about the plan.
+# V225 makes the plan-status views skip receipts that declare
+# payload.metadata.probe, so a probe MUST carry that flag.
+PROBE_RECEIPT_ID_PREFIXES = ("probe-", "receipt-issued-probe-")
+
+
+def declares_probe(payload: Dict[str, Any]) -> bool:
+    """True when the payload declares itself a probe (``metadata.probe``).
+
+    Accepts JSON ``true`` and the string forms ``"true"``/``"TRUE"`` so the
+    flag agrees with the V225 view, which compares the value as lowercase text.
+    """
+    if not isinstance(payload, dict):
+        return False
+    meta = payload.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    value = meta.get("probe")
+    if value is True:
+        return True
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def probe_id(source_receipt_id: str, payload: Dict[str, Any]) -> Optional[str]:
+    """Return the probe id when this write declares itself a probe, else None.
+
+    Detection uses the id namespace or the payload correlation id — both are
+    producer-chosen *namespace* markers, not free text. Summary wording is
+    deliberately ignored: wording is not a contract.
+    """
+    candidates = [source_receipt_id]
+    if isinstance(payload, dict):
+        corr = payload.get("correlation_id")
+        if isinstance(corr, str):
+            candidates.append(corr)
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        lowered = candidate.strip().lower()
+        if lowered.startswith(PROBE_RECEIPT_ID_PREFIXES):
+            return candidate
+    return None
+
+
+def require_probe_declaration(source_receipt_id: str, payload: Dict[str, Any]) -> None:
+    """Fail closed when a probe-shaped write omits ``payload.metadata.probe``.
+
+    This is the emitter half of V225. Without it the view's filter only
+    protects probes that remember to declare themselves; a probe written
+    through this adapter could still win the plan-status pick.
+    """
+    pid = probe_id(source_receipt_id, payload)
+    if pid is not None and not declares_probe(payload):
+        raise LilacPersistenceError(
+            f"refused: probe receipt {pid!r} must set payload.metadata.probe=true "
+            "— a probe tests the emitter and must not be readable as a plan "
+            "lifecycle fact (V225)"
+        )
+
+
 def receipt_type_to_kind(receipt_type: str) -> Optional[str]:
     return RECEIPT_KIND_BY_TYPE.get(receipt_type)
 
@@ -143,6 +204,8 @@ class LilacAdapter:
         ``manage_transaction`` is false, this method uses a savepoint and
         leaves commit/rollback ownership to the caller's transaction.
         """
+        # Fail closed before any DB work: a probe must say it is a probe.
+        require_probe_declaration(source_receipt_id, payload)
         fp = payload_fingerprint(payload)
         cur = conn.cursor()
         savepoint = "conduit_lilac_insert_receipt"
