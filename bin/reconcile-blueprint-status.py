@@ -14,6 +14,13 @@ This job compares the two surfaces and, with `--apply`, calls the setter once pe
 drifted plan. It never updates `blueprint_status` in place and never touches the
 receipt stream.
 
+Probe receipts are not lifecycle facts. A receipt that declares
+`payload.metadata.probe` true only checks that the emitter can emit; V225 makes
+`nebula.v_plan_status_live` skip it, so this job never sees probe-driven drift.
+The filter lives in the view, not here: one definition for every reader. Do not
+add a second receipt query to this script.
+
+
 Usage:
   bin/reconcile-blueprint-status.py            # same as --dry-run
   bin/reconcile-blueprint-status.py --dry-run  # report drift, write nothing
