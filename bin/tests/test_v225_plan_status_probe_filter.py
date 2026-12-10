@@ -18,6 +18,9 @@ Pinned promises:
 
 The DB half runs against a throwaway PostgreSQL database, never live.
 
+topology-inventory: ignore-file — this file's SQL fixtures are test data, not
+producers, and must not appear in the inventory it guards.
+
 DB tier: bin/tests-ci-manifest.json -> tiers.db
 """
 from __future__ import annotations
