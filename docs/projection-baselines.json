@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T20:33:13Z",
+  "generated_at": "2026-12-10T04:27:43Z",
   "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
   "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
   "projections": [
@@ -21,7 +21,7 @@
     {
       "name": "nexus-go-readme",
       "path": "go/README.md",
-      "sha256": "d7d8e77af284fb587eaa78c42ff429897be2244b650f4bad5ef4a88ef0333ddc"
+      "sha256": "929797b35a6798b24eda7675c9cbafc8b972a0eb49ab36cad3f2ef5f829e1163"
     },
     {
       "name": "nexus-jvm-readme",
@@ -36,7 +36,7 @@
     {
       "name": "nexus-python-readme",
       "path": "python/README.md",
-      "sha256": "c9a75cd2f324a7026dcf921b8c51847db4826c5202bed7f13e01fb4cb242974e"
+      "sha256": "39378aade2e2c704103f3365b0f405aa4b2a5c83935c8df9e23548490ea790ec"
     },
     {
       "name": "nexus-readme",
@@ -51,17 +51,17 @@
     {
       "name": "nexus-typescript-readme",
       "path": "typescript/README.md",
-      "sha256": "940bbff9f4f445ab5034769b646831d68c52dcc60dae8b7d33f95cb1dc62dd37"
+      "sha256": "3384acc9e7776ded466e341ad71fbf088a624209d10f5024e4699469b2f0948d"
     },
     {
       "name": "nexus-typespec-readme",
       "path": "typespec/README.md",
-      "sha256": "d6253fa02c255184f2d414b5a2f9c00df5f95fa38825666d5e25391c31f52bdb"
+      "sha256": "6d4f6a8f7689df70470a7788c28ce206c791cfe88f871c2028d446c213332871"
     },
     {
       "name": "nexus-typespec-v1-readme",
       "path": "typespec/v1/README.md",
-      "sha256": "cd2c79ffe4b584454fc9fbb729520233de0d35abcbaf4c628ef8bb6d1ce59201"
+      "sha256": "9537b35d2769706142ddb256b0e37662bd43ca8bd8a495c5ecec64900df68283"
     }
   ]
 }

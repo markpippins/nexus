@@ -1,7 +1,7 @@
 """Hermetic pre-flight gate tests for bin/ci/sonar_preflight.py.
 
 Background (DBA record f8b7f689): the vanadium-sonar workflow runs on label
-[self-hosted, vanadium]; when the vanadium runner is offline, a titanium
+[self-hosted, Linux]; when the vanadium runner is offline, the titanium
 runner picks the job up and sonar-scanner then fails against the unreachable
 SonarQube server — a network condition masquerading as a code failure, red
 on every PR and on main while off the home network. The pre-flight script
@@ -339,6 +339,21 @@ class WorkflowWiringTest(unittest.TestCase):
         # non-zero when the probe script itself crashes (set -e semantics
         # via continuing-on-error NOT set on the preflight step)
         self.assertNotIn("continue-on-error: true", wf)
+
+    def test_job_takes_any_self_hosted_linux_runner(self):
+        """The `sonar` check must never queue forever on one offline box.
+
+        Pinning the `vanadium` label meant no runner could take the job while
+        that box was down (PR #1193, 2026-12-10: queued 35+ minutes, runner
+        offline, no verdict either way). The label is now the generic
+        [self-hosted, Linux], which both runners carry; the pre-flight above
+        keeps the fallback run honest by skipping the scan with a warning.
+        """
+        wf_path = os.path.join(REPO_ROOT, ".github", "workflows", "vanadium-sonar.yml")
+        with open(wf_path, "r", encoding="utf-8") as fh:
+            wf = fh.read()
+        self.assertIn("runs-on: [self-hosted, Linux]", wf)
+        self.assertNotIn("runs-on: [self-hosted, vanadium]", wf)
 
 
 class ScriptExecutesTest(unittest.TestCase):
