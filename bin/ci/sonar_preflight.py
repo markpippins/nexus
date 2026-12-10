@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Pre-flight reachability gate for the vanadium-sonar workflow.
 
-Why this exists (2026-09-15, DBA): the job runs on label [self-hosted,
-vanadium]; when the vanadium runner is offline (laptop away from the home
-network), a titanium runner picks the job up, runs the coverage steps, and
-then sonar-scanner fails against the unreachable SonarQube server on
+Why this exists (2026-09-15, DBA): the job runs on label [self-hosted, Linux]
+since 2026-12-10 (it was [self-hosted, vanadium] before; pinning vanadium
+left the required check queued with no runner whenever that box was down —
+PR #1193). When the vanadium runner is offline (laptop away from the home
+network), the titanium runner picks the job up, runs the coverage steps, and
+then sonar-scanner would fail against the unreachable SonarQube server on
 vanadium — a network condition masquerading as a code failure, red on every
 PR and on main (observed on PRs #251/#252/#253/#254 and main's own push
 runs).
