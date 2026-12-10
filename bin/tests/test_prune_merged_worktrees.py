@@ -313,8 +313,10 @@ def test_gh_failure_removes_nothing_and_exits_3(fx):
 
 
 def test_commit_after_plan_keeps_worktree_and_branch(fx, capsys):
-    # The plan says "finished" at merged commit A. A commit B lands before
-    # apply. B is not merged, so neither the worktree nor the branch may go.
+    # Dot's data-loss reproduction (2026-12-10, at e0f40e0): the plan says
+    # "finished" at merged commit A, an unmerged commit B lands in the clean
+    # worktree before apply, and the run removed the worktree and deleted the
+    # branch that pointed at B without a refusal. Both must survive.
     path, head_a = fx.worktree("feat-merged")
     fx.merged_pr("feat-merged", head_a)
     tool = load_tool()
@@ -330,6 +332,8 @@ def test_commit_after_plan_keeps_worktree_and_branch(fx, capsys):
     git(path, "commit", "-qm", "B: work after the plan")
     head_b = git(path, "rev-parse", "HEAD")
     assert head_b != head_a
+    # The worktree is clean, which is what let the old code remove it.
+    assert git(path, "status", "--porcelain") == ""
 
     refused = tool.apply_plan(fx.repo, removals, branch_deletes)
 
