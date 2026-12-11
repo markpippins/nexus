@@ -37,10 +37,23 @@ SELECT 'prov-nightshift', 'Nightshift placeholder provider', 'openai',
        '{"opencodeProvider": "nvidia"}', now(), now()
 WHERE NOT EXISTS (SELECT 1 FROM tackle.providers WHERE id='prov-nightshift');
 
+-- model_identifier must be a model the harness knows: opencode resolves
+-- `provider/model` ids (and only then can the Planner's first turn start).
+-- `opencode/deepseek-v4.1-flash` is on the host's model list; the earlier
+-- `deepseek-ai/deepseek-v4-flash-0731` was a placeholder that no harness
+-- resolved, so every launch died before its first token.
 INSERT INTO tackle.models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at, verified)
-SELECT 'mod-nightshift-deepseek-v4-flash', 'DeepSeek V4 Flash 0731 (nightshift)', 'harn-opencode',
-       'prov-nightshift', 'deepseek-ai/deepseek-v4-flash-0731', now(), now(), true
+SELECT 'mod-nightshift-deepseek-v4-flash', 'DeepSeek V4.1 Flash (nightshift)', 'harn-opencode',
+       'prov-nightshift', 'opencode/deepseek-v4.1-flash', now(), now(), true
 WHERE NOT EXISTS (SELECT 1 FROM tackle.models WHERE id='mod-nightshift-deepseek-v4-flash');
+
+-- Correct a placeholder identifier left by an earlier seed run (idempotent).
+UPDATE tackle.models
+   SET model_identifier = 'opencode/deepseek-v4.1-flash',
+       name = 'DeepSeek V4.1 Flash (nightshift)',
+       updated_at = now()
+ WHERE id = 'mod-nightshift-deepseek-v4-flash'
+   AND model_identifier <> 'opencode/deepseek-v4.1-flash';
 
 -- ── 2. config_bundle: CLI/harn-opencode rows for the cycle roles ─────────
 -- The runner refuses to launch a role unless an ACTIVE config_bundle with

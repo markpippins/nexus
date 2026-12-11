@@ -137,6 +137,111 @@ class TestLaunchCommand:
         assert cmd[-1] == "--dry-run"
 
 
+# ── model resolution (tackle id -> harness id) ────────────────────────
+
+
+class _StubCursor:
+    def __init__(self, row):
+        self._row = row
+
+    def execute(self, *_args, **_kwargs):
+        pass
+
+    def fetchone(self):
+        return self._row
+
+    def close(self):
+        pass
+
+
+class _StubConn:
+    def __init__(self, row):
+        self._row = row
+
+    def cursor(self):
+        return _StubCursor(self._row)
+
+
+def _entry(model_id):
+    return {
+        "id": 21, "role": "planner", "model_id": model_id, "harness": "opencode",
+        "agent_config": "{}", "project_dir": "/home/codex/dev",
+    }
+
+
+class TestModelResolution:
+    """The scheduler stores a tackle.models id; the harness needs its identifier.
+
+    Regression: every scheduled launch passed `mod-nightshift-deepseek-v4-flash`
+    straight to opencode, which knows models as `provider/model`, so the child
+    died before its first turn.
+    """
+
+    def test_tackle_id_maps_to_the_harness_model(self):
+        runner = Runner()
+        runner._conn = _StubConn(("opencode/deepseek-v4.1-flash",))
+        cmd, _ = runner._launch_command(_entry("mod-nightshift-deepseek-v4-flash"))
+        assert "opencode/deepseek-v4.1-flash" in cmd
+        assert "mod-nightshift-deepseek-v4-flash" not in cmd
+
+    def test_missing_row_keeps_the_id(self):
+        runner = Runner()
+        runner._conn = _StubConn(None)
+        cmd, _ = runner._launch_command(_entry("mod-unknown"))
+        assert "mod-unknown" in cmd
+
+    def test_blank_identifier_keeps_the_id(self):
+        runner = Runner()
+        runner._conn = _StubConn(("   ",))
+        cmd, _ = runner._launch_command(_entry("mod-blank"))
+        assert "mod-blank" in cmd
+
+    def test_no_connection_keeps_the_id(self):
+        cmd, _ = Runner()._launch_command(_entry("mod-offline"))
+        assert "mod-offline" in cmd
+
+
+# ── PTY launch (transcript survives the oneshot runner) ───────────────
+
+
+class TestPtyLaunch:
+    def test_wrapper_uses_script_and_keeps_the_prompt(self):
+        wrapped = asr.pty_wrapper(
+            ["/bin/opencode", "run", "--model", "m", "line1\nline2"],
+            "/tmp/a.log",
+        )
+        assert wrapped[0] == "script"
+        assert wrapped[-1] == "/tmp/a.log"
+        payload = wrapped[wrapped.index("-c") + 1]
+        assert "--model" in payload and "line1" in payload
+
+    def test_agent_log_path_names_the_role_and_time(self):
+        path = asr.agent_log_path("planner", now=NOW)
+        assert path == os.path.join(
+            asr.AGENT_LOG_DIR, "nightshift-agent-planner-20260809T123000Z.log"
+        )
+
+    def test_launch_spawns_script_without_pipes(self, monkeypatch):
+        captured = {}
+
+        class FakeProc:
+            pid = 4242
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return FakeProc()
+
+        monkeypatch.setattr(asr.subprocess, "Popen", fake_popen)
+        result = Runner().launch_agent(_entry("m"))
+        assert result["status"] == "launched"
+        assert result["pid"] == 4242
+        assert result["log"].startswith(asr.AGENT_LOG_DIR)
+        assert captured["cmd"][0] == "script"
+        assert captured["kwargs"]["stdout"] == asr.subprocess.DEVNULL
+        assert captured["kwargs"]["start_new_session"] is True
+
+
 # ── event matching (T15) ──────────────────────────────────────────────
 
 
