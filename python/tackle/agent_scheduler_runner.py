@@ -102,7 +102,12 @@ SONAR_TASK_SCOPES = frozenset({"sonar-triage"})
 # queue row in this database. Launching it without that check is what the
 # `interval` rows did — a Planner every 30 minutes whether or not there was
 # anything to triage, and even when SonarQube was unreachable.
-AGENT_LOG_DIR = os.environ.get("NEXUS_AGENT_LOG_DIR", "/tmp")
+#: Per-user directory for agent transcripts. Deliberately NOT a shared
+#: world-writable location: the transcript carries the full task prompt.
+AGENT_LOG_DIR = os.environ.get(
+    "NEXUS_AGENT_LOG_DIR",
+    os.path.join(os.path.expanduser("~"), ".cache", "nexus", "nightshift-agents"),
+)
 
 
 SONAR_PROJECT_KEY = os.environ.get("NIGHT_SHIFT_SONAR_PROJECT", "nexus")
@@ -151,6 +156,7 @@ def agent_log_path(role: str, now: datetime | None = None) -> str:
     """Path of the transcript for one scheduled launch."""
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in role)
+    os.makedirs(AGENT_LOG_DIR, mode=0o700, exist_ok=True)
     return os.path.join(AGENT_LOG_DIR, f"nightshift-agent-{safe}-{stamp}.log")
 
 

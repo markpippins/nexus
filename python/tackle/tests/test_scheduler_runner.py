@@ -206,12 +206,13 @@ class TestModelResolution:
 
 class TestPtyLaunch:
     def test_wrapper_uses_script_and_keeps_the_prompt(self):
+        log_path = os.path.join(asr.AGENT_LOG_DIR, "a.log")
         wrapped = asr.pty_wrapper(
             ["/bin/opencode", "run", "--model", "m", "line1\nline2"],
-            "/tmp/a.log",
+            log_path,
         )
         assert wrapped[0] == "script"
-        assert wrapped[-1] == "/tmp/a.log"
+        assert wrapped[-1] == log_path
         payload = wrapped[wrapped.index("-c") + 1]
         assert "--model" in payload and "line1" in payload
 
