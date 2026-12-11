@@ -56,6 +56,7 @@ import calendar
 import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -101,6 +102,14 @@ SONAR_TASK_SCOPES = frozenset({"sonar-triage"})
 # queue row in this database. Launching it without that check is what the
 # `interval` rows did — a Planner every 30 minutes whether or not there was
 # anything to triage, and even when SonarQube was unreachable.
+#: Per-user directory for agent transcripts. Deliberately NOT a shared
+#: world-writable location: the transcript carries the full task prompt.
+AGENT_LOG_DIR = os.environ.get(
+    "NEXUS_AGENT_LOG_DIR",
+    os.path.join(os.path.expanduser("~"), ".cache", "nexus", "nightshift-agents"),
+)
+
+
 SONAR_PROJECT_KEY = os.environ.get("NIGHT_SHIFT_SONAR_PROJECT", "nexus")
 SONAR_STATUS_PATH = "/api/system/status"
 SONAR_ISSUES_PATH = "/api/issues/search"
@@ -139,6 +148,30 @@ def _get_dsn() -> str:
     if not dsn:
         raise RuntimeError("CONDUIT_PG_DSN must be set")
     return dsn
+
+
+# ── Agent launch: PTY + transcript file ───────────────────────────────
+
+def agent_log_path(role: str, now: datetime | None = None) -> str:
+    """Path of the transcript for one scheduled launch."""
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in role)
+    os.makedirs(AGENT_LOG_DIR, mode=0o700, exist_ok=True)
+    return os.path.join(AGENT_LOG_DIR, f"nightshift-agent-{safe}-{stamp}.log")
+
+
+def pty_wrapper(cmd: list[str], log_path: str) -> list[str]:
+    """Run a harness command on a pseudo-terminal, keeping a transcript.
+
+    opencode's ``run`` subcommand waits for a terminal when stdout is a pipe;
+    it produced no output and never reached its first model call. The old
+    spawn also held the pipe's read end in the oneshot runner, so the child
+    died when the tick ended.
+
+    ``script`` supplies the PTY and writes the transcript to ``log_path``, so
+    the launch outlives the runner and the output survives for inspection.
+    """
+    return ["script", "-q", "-e", "-c", shlex.join(cmd), log_path]
 
 
 # ── SonarQube work-source probe (read-only) ────────────────────────────
@@ -533,6 +566,38 @@ class Runner:
                           f"body_md — launching would carry no task instructions")
         return task, None
 
+    def _resolve_model_identifier(self, model_id: str) -> str:
+        """Translate a ``tackle.models`` id into the harness's model id.
+
+        The scheduler rows store a Tackle model id (e.g.
+        ``mod-nightshift-deepseek-v4-flash``), but opencode resolves models as
+        ``provider/model`` (e.g. ``opencode/deepseek-v4.1-flash``). Passing the
+        Tackle id straight through made every scheduled launch die at model
+        resolution before the first turn.
+
+        Falls back to the id as given when there is no row, no connection, or
+        the lookup fails: an unfound mapping must not kill the tick.
+        """
+        if not model_id:
+            return model_id
+        if self._conn is None:
+            return model_id
+        try:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT model_identifier FROM tackle.models WHERE id = %s",
+                (model_id,),
+            )
+            row = cur.fetchone()
+            cur.close()
+        except Exception as e:  # noqa: BLE001 — a lookup miss must not kill the tick
+            _log.warning("model lookup failed for %r: %s — using the id as given", model_id, e)
+            return model_id
+        identifier = (row[0] or "").strip() if row else ""
+        if identifier and identifier != model_id:
+            _log.info("model %s -> %s", model_id, identifier)
+        return identifier or model_id
+
     def _launch_command(self, entry: dict, task: dict | None = None) -> tuple[list[str], str]:
         """Build the launch command via nexus_core.harness.launcher.
 
@@ -569,6 +634,7 @@ class Runner:
 
         # opencode (default): delegate construction to the canonical launcher.
         model_id = entry.get("model_id") or agent_config.get("model_id") or ""
+        model_id = self._resolve_model_identifier(model_id)
         project_dir = entry.get("project_dir") or "/home/codex/dev"
         run_title = agent_config.get("title", f"scheduled-{role}")
 
@@ -607,17 +673,20 @@ class Runner:
             _log.error("Failed to build launch command for entry %d: %s", entry["id"], e)
             return {"status": "error", "error": str(e)}
 
+        log_path = agent_log_path(role)
         _log.info("Launching: %s (entry=%d role=%s)", " ".join(cmd), entry["id"], role)
+        _log.info("Agent transcript: %s", log_path)
         try:
             proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                pty_wrapper(cmd, log_path),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 cwd=launch_cwd,
                 start_new_session=True,
             )
             _log.info("Launched PID %d for entry %d (role=%s)", proc.pid, entry["id"], role)
-            return {"status": "launched", "pid": proc.pid}
+            return {"status": "launched", "pid": proc.pid, "log": log_path}
         except FileNotFoundError:
             _log.error("Binary not found for: %s", cmd[0])
             return {"status": "error", "error": f"{cmd[0]} not found"}

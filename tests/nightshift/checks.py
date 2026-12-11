@@ -142,6 +142,31 @@ def test_flip_script():
         check("all drop-ins target nexus_nightshift", not wrong_targets,
               "\n".join(wrong_targets))
 
+        # PG_DB_NAME takes a database name, never a DSN. Passing the DSN here
+        # made nebula-srv crash-loop with
+        #   database "postgresql://...nexus_nightshift" does not exist
+        # for the whole flip window.
+        nebula_bad = []
+        for svc in ("nebula-mcp", "nebula-srv"):
+            p = os.path.join(tmp, "cfg", "systemd", "user", f"{svc}.service.d", "nightshift.conf")
+            with open(p) as f:
+                txt = f.read()
+            if f"Environment=PG_DB_NAME={TARGET_DB}" not in txt or "postgresql://" in txt:
+                nebula_bad.append(f"{svc}: {txt.strip()}")
+        check("nebula drop-ins carry the bare DB name, not the DSN",
+              not nebula_bad, "\n".join(nebula_bad))
+
+        # CONDUIT_PG_DSN takes the full DSN.
+        conduit_bad = []
+        for svc in ("conduit-mcp", "wrp-bridge-daemon"):
+            p = os.path.join(tmp, "cfg", "systemd", "user", f"{svc}.service.d", "nightshift.conf")
+            with open(p) as f:
+                txt = f.read()
+            if f"Environment=CONDUIT_PG_DSN={CONDUIT_DSN_TARGET}" not in txt:
+                conduit_bad.append(f"{svc}: {txt.strip()}")
+        check("conduit drop-ins carry the full DSN", not conduit_bad,
+              "\n".join(conduit_bad))
+
         # daemon-reload + restarts happened (log has entries)
         log_txt = ""
         if os.path.exists(log):

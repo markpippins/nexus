@@ -69,7 +69,7 @@ EOF
     log "drop-in: ${svc}.service.d/${DROPIN_EXT} -> CONDUIT_PG_DSN=${dsn}"
   done
   for svc in "${NEBULA_SERVICES[@]}"; do
-    k="$1"   # db name for PG_DB_NAME services
+    k="$2"   # bare db name for PG_DB_NAME services (never the DSN)
     mkdir -p "${USER_UNIT_DIR}/${svc}.service.d"
     cat > "${USER_UNIT_DIR}/${svc}.service.d/${DROPIN_EXT}" <<EOF
 [Service]
