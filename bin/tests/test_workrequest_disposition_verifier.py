@@ -23,7 +23,6 @@ import json
 import re
 import unittest
 from pathlib import Path
-from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
 REPO = BIN.parent
@@ -136,12 +135,21 @@ class ArtifactValidationTest(unittest.TestCase):
             any(e.startswith("plan_status_counts is") for e in mod.validate_artifact(doc))
         )
 
-    def test_live_queue_row_must_project_pending_8261650(self):
+    def test_live_queue_row_identity_is_the_only_constant(self):
+        # The row is identified in code; its plan status is the artifact's.
+        self.assertFalse(hasattr(mod, "LIVE_QUEUE_EXPECTED_STATUS"))
+        doc = _doc()
+        row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
+        row["plan_number"] = "8261651"
+        errors = mod.validate_artifact(doc)
+        self.assertTrue(any("must project plan 8261650" in e for e in errors), errors)
+
+    def test_live_queue_row_status_is_not_pinned_in_code(self):
+        # Moving the artifact's row moves the expectation with it.
         doc = _doc()
         row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
         row["plan_status"] = "completed"
-        errors = mod.validate_artifact(doc)
-        self.assertTrue(any("6217db7f" in e for e in errors), errors)
+        self.assertEqual([], mod.validate_artifact(doc))
 
     def test_expected_counts_are_derived_from_the_artifact(self):
         # No number is repeated in code: the artifact's rows are the source.
@@ -164,13 +172,7 @@ class ArtifactValidationTest(unittest.TestCase):
             mod.expected_counts(doc)["business_status_counts"],
         )
 
-    def test_row_assertion_follows_the_constant(self):
-        doc = _doc()
-        with mock.patch.object(mod, "LIVE_QUEUE_EXPECTED_STATUS", "completed"):
-            errors = mod.validate_artifact(doc)
-        self.assertTrue(
-            any("must project plan 8261650 as completed" in e for e in errors), errors
-        )
+
 
     def test_architecture_rules_are_pinned(self):
         doc = _doc()
@@ -213,6 +215,20 @@ class LiveValidationTest(unittest.TestCase):
         row["plan_status"] = "completed"
         errors, _ = mod.validate_live(doc, rows, ["8261668"])
         self.assertTrue(any("plan_status" in e for e in errors), errors)
+
+    def test_live_queue_status_expectation_follows_the_artifact(self):
+        doc = _doc()
+        rows = _rows(doc)
+        row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
+        row["plan_status"] = "completed"
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any(
+                "6217db7f" in e and "the artifact records ('completed')" in e
+                for e in errors
+            ),
+            errors,
+        )
 
     def test_missing_8261668_gap_is_an_error(self):
         doc = _doc()

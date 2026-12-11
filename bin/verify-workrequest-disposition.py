@@ -16,8 +16,8 @@ What this verifies
    statuses and plan mappings are unchanged, and no unrecorded `plan_id`
    backfill has happened (it is deferred to the admin-gated apply step).
 3. The live queue is still correctly described: plan 8261650 projects through
-   `6217db7f` at `LIVE_QUEUE_EXPECTED_STATUS`, and pending plan 8261668 is
-   reported as the known gap (it has no WorkRequest).
+   `6217db7f` at the status the artifact records for it, and pending plan
+   8261668 is reported as the known gap (it has no WorkRequest).
 
 Expected counts are read from the artifact, never repeated in code
 -----------------------------------------------------------------
@@ -82,12 +82,11 @@ ARTIFACT = "work_request_disposition_ledger"
 VERSION = 2
 SUPERSEDES = "39443dee-5787-4dc7-a450-1bedc218a08e"
 
-# The live queue row is the one ledger row whose plan may still be pending.
-# Only its identity and the status it must project live in code; every
-# distribution comes from the artifact (see `expected_counts`).
+# The live queue row is the one ledger row whose plan is the queue under watch.
+# Only its identity lives in code; the status it must project, and every
+# distribution, comes from the artifact (see `expected_counts`).
 LIVE_QUEUE_PLAN = "8261650"
 LIVE_QUEUE_ROW_ID = "6217db7f-577d-4a6d-9708-61167279aa2e"
-LIVE_QUEUE_EXPECTED_STATUS = "pending"
 
 # The verdict vocabulary. The distribution is not pinned here: the artifact's
 # rows decide it and its own summary block is checked against them.
@@ -323,13 +322,9 @@ def validate_artifact(doc: dict[str, Any]) -> list[str]:
     live = by_id.get(LIVE_QUEUE_ROW_ID)
     if live is None:
         errors.append(f"the live queue row {LIVE_QUEUE_ROW_ID[:8]} is missing")
-    elif (live.get("plan_number"), live.get("plan_status")) != (
-        LIVE_QUEUE_PLAN,
-        LIVE_QUEUE_EXPECTED_STATUS,
-    ):
+    elif live.get("plan_number") != LIVE_QUEUE_PLAN:
         errors.append(
-            f"row {LIVE_QUEUE_ROW_ID[:8]} must project plan {LIVE_QUEUE_PLAN} "
-            f"as {LIVE_QUEUE_EXPECTED_STATUS}"
+            f"row {LIVE_QUEUE_ROW_ID[:8]} must project plan {LIVE_QUEUE_PLAN}"
         )
 
     return errors
@@ -509,10 +504,11 @@ def validate_live(
         errors.append("no pending plan without a WorkRequest; the recorded 8261668 gap disappeared")
 
     live = actual.get(LIVE_QUEUE_ROW_ID)
-    if live is None or live.get("plan_status") != LIVE_QUEUE_EXPECTED_STATUS:
+    expected_status = (expected.get(LIVE_QUEUE_ROW_ID) or {}).get("plan_status") or ""
+    if live is None or (live.get("plan_status") or "") != expected_status:
         errors.append(
-            f"row {LIVE_QUEUE_ROW_ID[:8]} no longer projects a "
-            f"{LIVE_QUEUE_EXPECTED_STATUS} plan"
+            f"row {LIVE_QUEUE_ROW_ID[:8]} no longer projects the plan status "
+            f"the artifact records ({expected_status!r})"
         )
 
     return errors, warnings

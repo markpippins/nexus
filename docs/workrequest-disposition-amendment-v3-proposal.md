@@ -108,12 +108,15 @@ check any summary block the artifact declares against those rows. `EXPECTED_*`
 and `derive_plan_status_counts` are gone, so v3 needs no count edit in code and
 a later amendment needs none either. The artifact now declares `total`,
 `counts`, `business_status_counts` and `plan_status_counts` so the summary is
-checked, not trusted.
+checked, not trusted. The single-status constant `LIVE_QUEUE_EXPECTED_STATUS`
+is gone too: row `6217db7f`'s plan status is read from its artifact row, and
+only the row's identity stays in code.
 
 Then one applying change when the Planner ratifies:
 
 1. `VERSION` → 3; `SUPERSEDES` → the `supersedes` object in the v3 file.
-2. `LIVE_QUEUE_EXPECTED_STATUS` → `completed` (plan 8261650 is closed).
+2. No status edit: v3 records `6217db7f` at `completed` (plan 8261650 is
+   closed), and the guard now takes that value from the artifact.
 3. Replace the "no pending plan without a WorkRequest" **error** with a warning:
    the recorded 8261668 gap is closed and no plan is pending, so an empty gap
    list is now the expected state. (The per-row plan-status check already fails
