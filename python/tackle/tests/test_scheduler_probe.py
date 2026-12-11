@@ -24,6 +24,7 @@ No network: ``urlopen`` is monkeypatched with an in-memory response.
 """
 
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -314,7 +315,10 @@ class TestBindingRefusals:
             pid = 4242
 
         monkeypatch.setattr(asr.subprocess, "Popen", lambda *a, **kw: _Proc())
-        assert runner.launch_agent({"id": 13, "role": "planner"}) == {
-            "status": "launched",
-            "pid": 4242,
-        }
+        result = runner.launch_agent({"id": 13, "role": "planner"})
+        assert result["status"] == "launched"
+        assert result["pid"] == 4242
+        # The launch now keeps a PTY transcript; the path travels with the result
+        # so an operator can find the agent's output after the oneshot tick.
+        assert result["log"].startswith(asr.AGENT_LOG_DIR)
+        assert "planner" in os.path.basename(result["log"])
