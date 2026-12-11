@@ -222,9 +222,10 @@ class PinnedRowClassificationTest(unittest.TestCase):
         row.update(overrides)
         return row
 
-    def test_8261674_pins_match_the_ac13_guard(self):
-        # The two rows ac13_verify_8261650.py pins as OUT_OF_WINDOW_WORK_REQUESTS
-        # are pinned identically here; no other row may claim that scope.
+    def test_8261674_rows_are_dispositioned_not_pinned(self):
+        # These rows kept ac13_verify_8261650.py's legacy ids, but on 2026-12-11
+        # they were linked/superseded against plans with implementation_plan
+        # parents, so they left the pin set and carry an asserted state.
         self.assertEqual(
             {
                 "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f": "wr-8261674-1794954783-7b623473",
@@ -233,10 +234,17 @@ class PinnedRowClassificationTest(unittest.TestCase):
                 ),
             },
             {
-                rid: legacy
-                for rid, legacy in mod.PINNED_OUT_OF_WINDOW_ROWS.items()
-                if "#8261674" in mod.PINNED_ROW_REASONS[rid]
+                rid: want["legacy_id"]
+                for rid, want in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS.items()
+                if want["plan_id"] == "8261674"
             },
+        )
+        for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS:
+            self.assertNotIn(rid, mod.PINNED_OUT_OF_WINDOW_ROWS)
+
+    def test_pins_and_dispositions_do_not_overlap(self):
+        self.assertFalse(
+            set(mod.PINNED_OUT_OF_WINDOW_ROWS) & set(mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS)
         )
 
     def test_pins_and_reasons_are_paired(self):
@@ -265,6 +273,49 @@ class PinnedRowClassificationTest(unittest.TestCase):
         self.assertEqual([], errors)
         self.assertTrue(
             any("66b9d2e0" in w and "none dispositioned" in w for w in warnings), warnings
+        )
+
+    def _dispositioned_row(self, rid: str, **overrides) -> dict:
+        want = mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS[rid]
+        row = self._pinned_row(rid, want["legacy_id"])
+        row.update(
+            business_status=want["business_status"], plan_id=want["plan_id"]
+        )
+        row.update(overrides)
+        return row
+
+    def test_dispositioned_rows_pass_and_are_named(self):
+        doc = _doc()
+        rows = _rows(doc) + [
+            self._dispositioned_row(rid) for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS
+        ]
+        errors, warnings = mod.validate_live(doc, rows, ["8261668"])
+        self.assertEqual([], errors)
+        named = [w for w in warnings if "dispositioned out-of-window" in w]
+        self.assertEqual(1, len(named), warnings)
+        for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS:
+            self.assertIn(rid[:8], named[0])
+
+    def test_dispositioned_plan_id_mutation_fails(self):
+        doc = _doc()
+        rid = "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f"
+        rows = _rows(doc) + [self._dispositioned_row(rid, plan_id="8261675")]
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any("dispositioned out-of-window row 51d3e506" in e and "plan_id" in e
+                for e in errors),
+            errors,
+        )
+
+    def test_dispositioned_status_mutation_fails(self):
+        doc = _doc()
+        rid = "5a022778-0ef6-4ada-9f7a-bfd7797b6659"
+        rows = _rows(doc) + [self._dispositioned_row(rid, business_status="DRAFT")]
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any("dispositioned out-of-window row 5a022778" in e and "business_status" in e
+                for e in errors),
+            errors,
         )
 
     def test_pinned_rows_pass_and_are_named(self):

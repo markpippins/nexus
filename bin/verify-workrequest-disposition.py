@@ -21,16 +21,20 @@ What this verifies
 Row classification
 ------------------
 Every live row gets exactly one outcome: in the ratified ledger, pinned
-out-of-window, or unclassified. Pinned rows are identity-pinned by
-`(id, legacy_id)` with a NULL `plan_id` and carry their reason, so a pinned row
-is reported with its scope instead of as an anonymous "known extra". The two
-#8261674 pins mirror `ac13_verify_8261650.py`'s `OUT_OF_WINDOW_WORK_REQUESTS`,
-so the two guards agree about those rows.
+out-of-window, dispositioned out-of-window, or unclassified. Pinned rows are
+identity-pinned by `(id, legacy_id)` with a NULL `plan_id` and carry their
+reason, so a pinned row is reported with its scope instead of as an anonymous
+"known extra". Dispositioned rows left that pin set on 2026-12-11, when the
+#8261674 W-B2 pair and the #8261675 W-B3 draft were linked or superseded against
+plans whose `resolution.implementation_plan` parents now exist; their expected
+state is asserted instead of "must stay untouched".
 
 A pin states WHERE a row sits, never what to do with it. `66b9d2e0` postdates
 the ledger's 2026-11-12 ratification, so the 46-row snapshot could not have
-covered it: out of window by construction, and still undispositioned. Unclassified
-rows fail closed and are named.
+covered it: out of window by construction, and still undispositioned. A
+disposition is the opposite: the row is named with the state it now holds. The
+ratified 46-row ledger is not amended by either class. Unclassified rows fail
+closed and are named.
 
 What this must never do
 -----------------------
@@ -100,11 +104,10 @@ def derive_plan_status_counts(live_queue_status: str) -> dict[str, int]:
 EXPECTED_PLAN_STATUS = derive_plan_status_counts(LIVE_QUEUE_EXPECTED_STATUS)
 
 # Rows present in resolution.work_request but deliberately outside this 46-row
-# ledger. A pinned row must keep this legacy_id and a NULL plan_id; any mutation
-# is a failure, and any other unknown row is unclassified and fails closed.
+# ledger, and still undispositioned. A pinned row must keep this legacy_id and a
+# NULL plan_id; any mutation is a failure, and any other unknown row is
+# unclassified and fails closed.
 #
-#   51d3e506, 6bfebc75  the 2026-11-17 #8261674 W-B2 rows, identity-pinned
-#                       exactly as ac13_verify_8261650.py pins them.
 #   66b9d2e0            the 2026-11-14 wr-8261673 draft. The ledger was
 #                       ratified 2026-11-12, so its 46-row snapshot could not
 #                       have covered a row created two days later: out of
@@ -114,10 +117,6 @@ EXPECTED_PLAN_STATUS = derive_plan_status_counts(LIVE_QUEUE_EXPECTED_STATUS)
 #                       docs/lilac/ac13-bookkeeping-window-8261650.md. Left
 #                       unclassified, it was this guard's only red.
 PINNED_OUT_OF_WINDOW_ROWS = {
-    "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f": "wr-8261674-1794954783-7b623473",
-    "6bfebc75-f9e2-4118-a86e-dae9c3ff5a32": (
-        "vision.work_requests:wr-8261674-1794937465-wb2ticketclass"
-    ),
     "66b9d2e0-dfd2-4589-9d7f-55192825a9d8": "wr-8261673-1794650830-98004713",
 }
 
@@ -125,20 +124,43 @@ PINNED_OUT_OF_WINDOW_ROWS = {
 # is never reported anonymously; the pairing is asserted by
 # test_pins_and_reasons_are_paired rather than left to review.
 PINNED_ROW_REASONS = {
-    "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f": (
-        "#8261674 W-B2, pinned with ac13_verify_8261650.py"
-    ),
-    "6bfebc75-f9e2-4118-a86e-dae9c3ff5a32": (
-        "#8261674 W-B2, pinned with ac13_verify_8261650.py"
-    ),
     "66b9d2e0-dfd2-4589-9d7f-55192825a9d8": (
         "postdates the 2026-11-12 ratification; undispositioned, owned by a "
         "Planner ledger v3 (residual 5)"
     ),
 }
 
+# Out-of-window rows that HAVE been dispositioned. These were the two #8261674
+# W-B2 rows (pinned exactly as ac13_verify_8261650.py pins them) plus the
+# #8261675 W-B3 draft, closed on 2026-12-11 once both plans were completed and
+# their implementation_plan parents existed: 6bfebc75 is the plan's approved
+# work request, the two drafts are superseded (context.cancellation.class).
+# Unlike a pin, the expected state here is asserted, so a silent mutation of a
+# dispositioned row still fails. The ratified ledger stays 46 rows.
+DISPOSITIONED_OUT_OF_WINDOW_ROWS = {
+    "6bfebc75-f9e2-4118-a86e-dae9c3ff5a32": {
+        "legacy_id": "vision.work_requests:wr-8261674-1794937465-wb2ticketclass",
+        "business_status": "APPROVED",
+        "plan_id": "8261674",
+        "reason": "#8261674 W-B2, linked to its plan",
+    },
+    "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f": {
+        "legacy_id": "wr-8261674-1794954783-7b623473",
+        "business_status": "CANCELLED",
+        "plan_id": "8261674",
+        "reason": "#8261674 W-B2 draft, superseded by 6bfebc75",
+    },
+    "5a022778-0ef6-4ada-9f7a-bfd7797b6659": {
+        "legacy_id": "wr-8261675-1795070266-c6cb71f6",
+        "business_status": "CANCELLED",
+        "plan_id": "8261675",
+        "reason": "#8261675 W-B3 draft, superseded by the completed plan",
+    },
+}
+
 ROW_LEDGER = "in_ledger"
 ROW_PINNED_OUT_OF_WINDOW = "pinned_out_of_window"
+ROW_DISPOSITIONED_OUT_OF_WINDOW = "dispositioned_out_of_window"
 ROW_UNCLASSIFIED = "unclassified"
 VERDICTS = frozenset(EXPECTED_COUNTS)
 UUID_RE = re.compile(
@@ -338,11 +360,14 @@ def pending_plans_without_wr(conn) -> list[str]:
 
 
 def classify_row(row_id: str, ledger: dict[str, Any]) -> str:
-    """One of ROW_LEDGER, ROW_PINNED_OUT_OF_WINDOW, ROW_UNCLASSIFIED."""
+    """One of ROW_LEDGER, ROW_PINNED_OUT_OF_WINDOW,
+    ROW_DISPOSITIONED_OUT_OF_WINDOW, ROW_UNCLASSIFIED."""
     if row_id in ledger:
         return ROW_LEDGER
     if row_id in PINNED_OUT_OF_WINDOW_ROWS:
         return ROW_PINNED_OUT_OF_WINDOW
+    if row_id in DISPOSITIONED_OUT_OF_WINDOW_ROWS:
+        return ROW_DISPOSITIONED_OUT_OF_WINDOW
     return ROW_UNCLASSIFIED
 
 
@@ -358,12 +383,21 @@ def validate_live(
     actual = {r["row_id"]: r for r in rows}
 
     pinned = sorted(rid for rid in actual if classify_row(rid, expected) == ROW_PINNED_OUT_OF_WINDOW)
+    dispositioned = sorted(
+        rid for rid in actual
+        if classify_row(rid, expected) == ROW_DISPOSITIONED_OUT_OF_WINDOW
+    )
     unclassified = sorted(
         rid for rid in actual if classify_row(rid, expected) == ROW_UNCLASSIFIED
     )
 
     # A duplicated id collapses in `actual`, so this count is what catches it.
-    accounted = len(expected.keys() & actual.keys()) + len(pinned) + len(unclassified)
+    accounted = (
+        len(expected.keys() & actual.keys())
+        + len(pinned)
+        + len(dispositioned)
+        + len(unclassified)
+    )
     if accounted != len(rows):
         errors.append(
             f"live row count is {len(rows)} but only {accounted} row(s) are accounted for"
@@ -397,6 +431,25 @@ def validate_live(
                 f"pinned out-of-window row {rid[:8]} has plan_id "
                 f"{actual[rid]['plan_id']!r}, expected NULL"
             )
+
+    if dispositioned:
+        details = "; ".join(
+            f"{rid[:8]} ({DISPOSITIONED_OUT_OF_WINDOW_ROWS[rid]['reason']})"
+            for rid in dispositioned
+        )
+        warnings.append(
+            f"{len(dispositioned)} dispositioned out-of-window row(s) present "
+            f"and matched: {details}"
+        )
+    for rid in dispositioned:
+        want = DISPOSITIONED_OUT_OF_WINDOW_ROWS[rid]
+        got = actual[rid]
+        for field in ("legacy_id", "business_status", "plan_id"):
+            if (got.get(field) or "") != (want[field] or ""):
+                errors.append(
+                    f"dispositioned out-of-window row {rid[:8]}: {field} is "
+                    f"{got.get(field)!r}, expected {want[field]!r}"
+                )
 
     statuses: collections.Counter[str] = collections.Counter()
     plan_statuses: collections.Counter[str] = collections.Counter()
