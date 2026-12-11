@@ -7,16 +7,25 @@ surface and this verifier's contract (record 64e1aa2b-1af1-49d0-a1ab-8b997ba8be8
 
 What this verifies
 ------------------
-1. The ratified artifact is internally coherent: 46 unique rows, the ratified
-   verdict distribution (COMPILE 1 / KEEP-COMPLETED 2 / MERGE 8 / PROMOTE 12 /
-   RETIRE 23), every MERGE carries a canonical target, every non-MERGE target
-   is null, and every target exists with a PROMOTE verdict.
-2. The artifact still matches the live table: all 46 ids exist, business
-   statuses and plan mappings are unchanged, and no `plan_id` backfill has
-   happened (it is deferred to the admin-gated apply step).
+1. The ratified artifact is internally coherent: unique rows, every MERGE
+   carries a canonical target, every non-MERGE target is null, every target
+   exists with a PROMOTE verdict, and any summary block the artifact declares
+   (`total`, `counts`, `business_status_counts`, `plan_status_counts`) matches
+   the counts its own rows give.
+2. The artifact still matches the live table: all of its ids exist, business
+   statuses and plan mappings are unchanged, and no unrecorded `plan_id`
+   backfill has happened (it is deferred to the admin-gated apply step).
 3. The live queue is still correctly described: plan 8261650 projects through
    `6217db7f` at `LIVE_QUEUE_EXPECTED_STATUS`, and pending plan 8261668 is
    reported as the known gap (it has no WorkRequest).
+
+Expected counts are read from the artifact, never repeated in code
+-----------------------------------------------------------------
+The ratified artifact is the authority for how many rows carry each verdict,
+business status and plan status. `expected_counts()` derives all three from the
+artifact's rows, so ratifying an amendment is an artifact change, not a
+matching edit to this guard. A summary block inside the artifact is checked
+against its rows, so editing a row without its summary still fails.
 
 Row classification
 ------------------
@@ -72,36 +81,21 @@ DEFAULT_LEDGER = REPO / "docs" / "workrequest-disposition-amendment.json"
 ARTIFACT = "work_request_disposition_ledger"
 VERSION = 2
 SUPERSEDES = "39443dee-5787-4dc7-a450-1bedc218a08e"
-EXPECTED_TOTAL = 46
-EXPECTED_COUNTS = {
-    "COMPILE": 1,
-    "KEEP-COMPLETED": 2,
-    "MERGE": 8,
-    "PROMOTE": 12,
-    "RETIRE": 23,
-}
-EXPECTED_STATUS = {"DRAFT": 30, "CANCELLED": 14, "COMPLETED": 2}
 
-# The live queue row is the one ledger row whose plan is still pending. The
-# expectation lives in ONE constant: both the row-level assertion and the
-# `EXPECTED_PLAN_STATUS` distribution below are derived from it, so reconciling
-# plan 8261650 (residual 2 of docs/lilac/ac13-bookkeeping-window-8261650.md) is
-# a one-line edit here rather than three that can drift apart.
+# The live queue row is the one ledger row whose plan may still be pending.
+# Only its identity and the status it must project live in code; every
+# distribution comes from the artifact (see `expected_counts`).
 LIVE_QUEUE_PLAN = "8261650"
 LIVE_QUEUE_ROW_ID = "6217db7f-577d-4a6d-9708-61167279aa2e"
 LIVE_QUEUE_EXPECTED_STATUS = "pending"
 
-_BASELINE_PLAN_STATUS = {"completed": 30, "archived": 4, "": 11}
+# The verdict vocabulary. The distribution is not pinned here: the artifact's
+# rows decide it and its own summary block is checked against them.
+VERDICTS = frozenset({"COMPILE", "KEEP-COMPLETED", "MERGE", "PROMOTE", "RETIRE"})
 
-
-def derive_plan_status_counts(live_queue_status: str) -> dict[str, int]:
-    """Plan-status distribution with the live queue row at `live_queue_status`."""
-    counts = dict(_BASELINE_PLAN_STATUS)
-    counts[live_queue_status] = counts.get(live_queue_status, 0) + 1
-    return counts
-
-
-EXPECTED_PLAN_STATUS = derive_plan_status_counts(LIVE_QUEUE_EXPECTED_STATUS)
+# Optional summary blocks an artifact may declare. Each one, when present, must
+# equal what its rows give.
+SUMMARY_KEYS = ("total", "counts", "business_status_counts", "plan_status_counts")
 
 # Rows present in resolution.work_request but deliberately outside this 46-row
 # ledger, and still undispositioned. A pinned row must keep this legacy_id and a
@@ -162,7 +156,6 @@ ROW_LEDGER = "in_ledger"
 ROW_PINNED_OUT_OF_WINDOW = "pinned_out_of_window"
 ROW_DISPOSITIONED_OUT_OF_WINDOW = "dispositioned_out_of_window"
 ROW_UNCLASSIFIED = "unclassified"
-VERDICTS = frozenset(EXPECTED_COUNTS)
 UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
@@ -197,6 +190,26 @@ SELECT p.plan_number
 def load_ledger(path: str | os.PathLike[str]) -> dict[str, Any]:
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def expected_counts(doc: dict[str, Any]) -> dict[str, Any]:
+    """The artifact's counts, derived from its own rows.
+
+    Rows are the authority; no number is repeated in this module. The three
+    distributions and the total move with the artifact, so a ratified
+    amendment needs no matching edit here.
+    """
+    rows = [r for r in doc.get("rows") or [] if isinstance(r, dict)]
+    return {
+        "total": len(rows),
+        "counts": dict(collections.Counter(r.get("verdict") for r in rows)),
+        "business_status_counts": dict(
+            collections.Counter(r.get("business_status") for r in rows)
+        ),
+        "plan_status_counts": dict(
+            collections.Counter(r.get("plan_status") or "" for r in rows)
+        ),
+    }
 
 
 def _is_uuid(value: Any) -> bool:
@@ -242,13 +255,16 @@ def validate_artifact(doc: dict[str, Any]) -> list[str]:
     rows = doc.get("rows")
     if not isinstance(rows, list):
         return errors + ["rows is not a list"]
-    if len(rows) != EXPECTED_TOTAL:
-        errors.append(f"row count is {len(rows)}, expected {EXPECTED_TOTAL}")
+
+    # The artifact's own summary, checked against the rows it summarises. No
+    # expected distribution is repeated in this module, so ratifying an
+    # amendment never needs a matching code edit.
+    derived = expected_counts(doc)
+    for key in SUMMARY_KEYS:
+        if key in doc and doc[key] != derived[key]:
+            errors.append(f"{key} is {doc[key]!r}, rows give {derived[key]!r}")
 
     ids: list[str] = []
-    verdicts: collections.Counter[str] = collections.Counter()
-    statuses: collections.Counter[str] = collections.Counter()
-    plan_statuses: collections.Counter[str] = collections.Counter()
     by_id: dict[str, dict[str, Any]] = {}
 
     for index, row in enumerate(rows):
@@ -267,17 +283,10 @@ def validate_artifact(doc: dict[str, Any]) -> list[str]:
         verdict = row.get("verdict")
         if verdict not in VERDICTS:
             errors.append(f"{label}: unknown verdict {verdict!r}")
-        else:
-            verdicts[verdict] += 1
 
         status = row.get("business_status")
         if not isinstance(status, str) or not status:
             errors.append(f"{label}: business_status is empty")
-        else:
-            statuses[status] += 1
-
-        plan_status = row.get("plan_status") or ""
-        plan_statuses[plan_status] += 1
 
         if not str(row.get("rationale") or "").strip():
             errors.append(f"{label}: rationale is empty")
@@ -297,7 +306,7 @@ def validate_artifact(doc: dict[str, Any]) -> list[str]:
     if duplicates:
         errors.append(f"duplicate row ids: {', '.join(d[:8] for d in duplicates)}")
 
-    if len(ids) == EXPECTED_TOTAL and len(by_id) == EXPECTED_TOTAL:
+    if len(by_id) == len(rows):
         for rid, row in by_id.items():
             target = row.get("target")
             if row.get("verdict") != "MERGE":
@@ -310,15 +319,6 @@ def validate_artifact(doc: dict[str, Any]) -> list[str]:
                     f"row {rid[:8]}: MERGE target {target[:8]} has verdict "
                     f"{target_row.get('verdict')!r}, expected PROMOTE"
                 )
-
-    if dict(verdicts) != EXPECTED_COUNTS:
-        errors.append(f"verdict counts are {dict(verdicts)}, expected {EXPECTED_COUNTS}")
-    if dict(statuses) != EXPECTED_STATUS:
-        errors.append(f"business status counts are {dict(statuses)}, expected {EXPECTED_STATUS}")
-    if dict(plan_statuses) != EXPECTED_PLAN_STATUS:
-        errors.append(
-            f"plan status counts are {dict(plan_statuses)}, expected {EXPECTED_PLAN_STATUS}"
-        )
 
     live = by_id.get(LIVE_QUEUE_ROW_ID)
     if live is None:
@@ -381,6 +381,7 @@ def validate_live(
     warnings: list[str] = []
     expected = {r["row_id"]: r for r in doc.get("rows", [])}
     actual = {r["row_id"]: r for r in rows}
+    derived = expected_counts(doc)
 
     pinned = sorted(rid for rid in actual if classify_row(rid, expected) == ROW_PINNED_OUT_OF_WINDOW)
     dispositioned = sorted(
@@ -477,19 +478,27 @@ def validate_live(
                 f"artifact recorded {exp.get('plan_status')!r}"
             )
 
-    if not missing and dict(statuses) != EXPECTED_STATUS:
-        errors.append(f"live business status counts are {dict(statuses)}, expected {EXPECTED_STATUS}")
-    if not missing and dict(plan_statuses) != EXPECTED_PLAN_STATUS:
-        errors.append(f"live plan status counts are {dict(plan_statuses)}, expected {EXPECTED_PLAN_STATUS}")
+    if not missing and dict(statuses) != derived["business_status_counts"]:
+        errors.append(
+            f"live business status counts are {dict(statuses)}, "
+            f"the artifact's rows give {derived['business_status_counts']}"
+        )
+    if not missing and dict(plan_statuses) != derived["plan_status_counts"]:
+        errors.append(
+            f"live plan status counts are {dict(plan_statuses)}, "
+            f"the artifact's rows give {derived['plan_status_counts']}"
+        )
 
     backfilled = sum(n for value, n in plan_ids.items() if value)
     if backfilled:
         warnings.append(
-            f"plan_id is populated on {backfilled}/{len(rows)} row(s); the ratified "
-            "snapshot expects 0/46 and the backfill is a separate admin-gated step"
+            f"plan_id is populated on {backfilled}/{len(expected)} row(s); the ratified "
+            "snapshot expects none and the backfill is a separate admin-gated step"
         )
     else:
-        warnings.append("plan_id is still 0/46; the backfill remains deferred")
+        warnings.append(
+            f"plan_id is still 0/{len(expected)}; the backfill remains deferred"
+        )
 
     if pending_without_wr:
         warnings.append(

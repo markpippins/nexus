@@ -8,12 +8,22 @@
     "sha256": "be060670745ab48b3e2914394178ca50764272754b367dc6a603a0e359f5fd24"
   },
   "generated_at": "2026-12-11",
+  "total": 49,
   "counts": {
     "KEEP-COMPLETED": 2,
-    "RETIRE": 26,
-    "PROMOTE": 12,
+    "RETIRE": 27,
+    "PROMOTE": 11,
     "MERGE": 8,
     "COMPILE": 1
+  },
+  "business_status_counts": {
+    "CANCELLED": 47,
+    "COMPLETED": 2
+  },
+  "plan_status_counts": {
+    "": 11,
+    "archived": 4,
+    "completed": 34
   },
   "ratified_at": null,
   "ratified_by": null,
@@ -492,11 +502,11 @@
       "legacy_id": "vision.work_requests:e16cec45-2085-4a67-a968-2e6b7dd4f5ff",
       "plan_number": "",
       "plan_status": "",
-      "verdict": "PROMOTE",
+      "verdict": "RETIRE",
       "intent": "I8",
       "target": null,
       "ledger_ref": "39443dee-5787-4dc7-a450-1bedc218a08e",
-      "rationale": "Only probe expressing a reusable harness need; grounded as I8."
+      "rationale": "Cancelled by the Planner batch of 2026-12-10 (record 92c746e6, class test_debris): a drain probe with no plan and no delivered scope. The reusable harness need it expressed was delivered as I8 (see the eight I8 probe rows), so the row itself owes nothing: RETIRE, with intent I8 kept as provenance."
     },
     {
       "row_id": "91efbd14-f009-4c20-b9f3-213ff5626dd1",
@@ -587,7 +597,7 @@
       "intent": "outside-ledger",
       "target": null,
       "ledger_ref": "amendment-2026-11-12",
-      "rationale": "Canonical WR canonicalization (Option B) intent and the only row whose plan (8261650) is still pending. This is the one live projection."
+      "rationale": "Canonical WR canonicalization (Option B) intent. Its plan 8261650 was the one pending projection in v2; the plan closed through the receipt stream (review_pass) and the row was cancelled by the 2026-12-10 batch (record 92c746e6, class obsolete). The PROMOTE disposition stands: the intent is carried, the row owes nothing."
     },
     {
       "row_id": "2de327a2-9397-44db-b945-af3bcd966ce8",
