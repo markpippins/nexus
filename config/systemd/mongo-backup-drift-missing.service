@@ -1,0 +1,26 @@
+[Unit]
+# What this is: mongo-backup-drift.service runs an INSTALLED checker. If that
+# file is deleted, nothing compares the installed backup files with main — and
+# the unit used to skip on a ConditionPathExists, so the timer looked healthy
+# while checking nothing. That condition is gone; a missing checker now fails
+# the run, and OnFailure lands here.
+#
+# This unit fires for ANY failure of the drift unit, including an ordinary
+# drift report (rc 1, which already files its own incident). The negative
+# condition below is what keeps a drift from being misreported as a missing
+# checker: this only acts when the file really is absent.
+ConditionPathExists=!%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py
+# One report per boot. A deleted checker must not file an incident every hour;
+# the marker lives in the runtime dir, so a reboot reports it again. A clean
+# run of the drift unit removes the marker.
+ConditionPathExists=!%t/mongo-backup-drift-missing.reported
+Description=Report that the installed mongo-backup drift checker is missing
+Documentation=https://github.com/markpippins/nexus/blob/main/bin/mongo-backup-drift.py
+
+[Service]
+Type=oneshot
+# curl directly, with no script of our own: the whole point is that the
+# installed files may be gone, so this must not depend on one of them.
+ExecStart=/usr/bin/curl -sS --max-time 5 -o /dev/null -X POST http://localhost:3101/api/agent-records -H "Content-Type: application/json" -d "{\"recordType\":\"report\",\"role\":\"devops\",\"title\":\"mongo-backup-drift: installed checker is missing\",\"content\":\"The hourly drift check cannot run: ~/.local/lib/nexus/mongo-backup/mongo-backup-drift.py is missing, so nothing is comparing the installed mongo-backup files with main. Reinstall with bin/install-mongo-backup.sh.\",\"tags\":[\"to:sysadmin\",\"type:incident\",\"status:open\",\"source:mongo-backup-drift\"]}"
+ExecStartPost=/usr/bin/touch %t/mongo-backup-drift-missing.reported
+Nice=10

@@ -23,6 +23,7 @@
 #     ~/.local/lib/nexus/mongo-backup/mongo-backup-drift.py
 #     ~/.config/systemd/user/mongo-backup.{service,timer}
 #     ~/.config/systemd/user/mongo-backup-drift.{service,timer}
+#     ~/.config/systemd/user/mongo-backup-drift-missing.service
 #
 # The drift checker is installed here too, and it compares its own installed
 # copy: a change to bin/mongo-backup-drift.py that is merged but not installed
@@ -87,6 +88,7 @@ install_one "$REPO_ROOT/config/systemd/mongo-backup.service" "$UNIT_DIR/mongo-ba
 install_one "$REPO_ROOT/config/systemd/mongo-backup.timer"   "$UNIT_DIR/mongo-backup.timer"   0644
 install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.service" "$UNIT_DIR/mongo-backup-drift.service" 0644
 install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.timer"   "$UNIT_DIR/mongo-backup-drift.timer"   0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-missing.service" "$UNIT_DIR/mongo-backup-drift-missing.service" 0644
 
 if [ "$DRY_RUN" = 1 ]; then
     say "dry run: nothing written, no daemon-reload, no timer change"

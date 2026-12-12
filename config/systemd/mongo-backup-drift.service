@@ -17,7 +17,12 @@ Wants=network-online.target
 # projection-drift-gate), so a checkout path is absent exactly when the timer
 # first needs it, and a --repo path to a worktree disappears when the worktree
 # is removed. %h/.local/lib is stable either way.
-ConditionPathExists=%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py
+#
+# There is deliberately NO ConditionPathExists on that file. Such a condition
+# turned a deleted checker into a silent skip: the timer stayed "fine" while
+# nothing compared anything. Without it the unit runs, fails on the missing
+# file, and OnFailure routes the failure to a unit that files an incident.
+OnFailure=mongo-backup-drift-missing.service
 
 [Service]
 Type=oneshot
@@ -25,6 +30,9 @@ Type=oneshot
 # --repo names the checkout the ref is read from; it only has to be a clone
 # with an origin/main, not the branch that is checked out there.
 ExecStart=/usr/bin/python3 %h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify --scheduled
+# A clean run means the checker is present and the copies match, so the
+# "missing" marker from an earlier episode is no longer true.
+ExecStartPost=/bin/rm -f %t/mongo-backup-drift-missing.reported
 # Pure file comparison plus one HTTP post; stay out of the way of the 04:05
 # backup and the other nightly jobs.
 Nice=10
