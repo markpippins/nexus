@@ -457,7 +457,13 @@ class Units(unittest.TestCase):
             self.assertTrue(os.access(script, os.X_OK))
             self.assertTrue(os.path.isfile(guard),
                             "the script sources lib/drive-guard.sh from its own dir")
-            for unit in ("mongo-backup.service", "mongo-backup.timer"):
+            # The drift checker installs here too, so it can compare its own
+            # installed copy: a merged change nobody reinstalled gets reported.
+            checker = os.path.join(libdir, "mongo-backup-drift.py")
+            self.assertTrue(os.path.isfile(checker), "drift checker not installed")
+            self.assertTrue(os.access(checker, os.X_OK), "drift checker not executable")
+            for unit in ("mongo-backup.service", "mongo-backup.timer",
+                         "mongo-backup-drift.service", "mongo-backup-drift.timer"):
                 self.assertTrue(os.path.isfile(os.path.join(cfg, "systemd", "user", unit)), unit)
 
             # The installed layout must actually run from where it was installed.
