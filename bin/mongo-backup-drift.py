@@ -13,24 +13,36 @@ installed script was from 2026-11-11 and still carried the fail-open coverage
 gate ("WARNING: ... coverage gate skipped") after the fail-closed fix had
 merged. Nothing reported the difference, because nothing compared the two.
 
-This check compares all four files the installer writes:
+This check compares all SEVEN files the installer writes, including its own
+installed copy — a merged change to the checker that was never reinstalled is
+reported by the checker:
 
     bin/mongo-backup.sh                  -> <libdir>/mongo-backup.sh
     bin/lib/drive-guard.sh               -> <libdir>/lib/drive-guard.sh
+    bin/mongo-backup-drift.py            -> <libdir>/mongo-backup-drift.py
     config/systemd/mongo-backup.service  -> <unitdir>/mongo-backup.service
     config/systemd/mongo-backup.timer    -> <unitdir>/mongo-backup.timer
+    config/systemd/mongo-backup-drift.service -> <unitdir>/mongo-backup-drift.service
+    config/systemd/mongo-backup-drift.timer   -> <unitdir>/mongo-backup-drift.timer
 
 Usage:
   bin/mongo-backup-drift.py                 # check against origin/main
   bin/mongo-backup-drift.py --ref main      # check against another ref
   bin/mongo-backup-drift.py --json          # machine-readable
-  bin/mongo-backup-drift.py --notify        # on drift, post one incident record
+  bin/mongo-backup-drift.py --notify --scheduled   # timer only: post an incident
   bin/mongo-backup-drift.py --fetch         # refresh origin/main first (network)
+  bin/mongo-backup-drift.py --dry-run       # report only: no post, no state write
   bin/mongo-backup-drift.py --repo /x --libdir /y --unitdir /z --ref HEAD   # tests
 
---notify posts only when the drift is NEW: the report digest is kept in a state
-file, so a timer every hour does not file the same incident 24 times a day. The
-state clears when the copies match again, so the next drift is reported.
+Posting is a deliberate two-flag act. `--notify` asks for it and `--scheduled`
+asserts "this is the timer's run"; both are required. A hand run or a drill
+therefore cannot file an incident by accident — it reports to stdout and the
+exit code, and `--dry-run` writes nothing at all, state included. The unit
+carries `--scheduled`; nothing else should.
+
+When it does post, it posts once per episode: the report digest is kept in a
+state file, so a timer every hour does not file the same incident 24 times a
+day. The state clears when the copies match again, so the next drift is new.
 
 Exit codes:
   0  every installed file matches the ref
@@ -63,8 +75,11 @@ NEBULA_URL = os.environ.get("NEBULA_URL", "http://localhost:3101/api/agent-recor
 FILES = (
     ("bin/mongo-backup.sh", "mongo-backup.sh", "lib"),
     ("bin/lib/drive-guard.sh", "lib/drive-guard.sh", "lib"),
+    ("bin/mongo-backup-drift.py", "mongo-backup-drift.py", "lib"),
     ("config/systemd/mongo-backup.service", "mongo-backup.service", "unit"),
     ("config/systemd/mongo-backup.timer", "mongo-backup.timer", "unit"),
+    ("config/systemd/mongo-backup-drift.service", "mongo-backup-drift.service", "unit"),
+    ("config/systemd/mongo-backup-drift.timer", "mongo-backup-drift.timer", "unit"),
 )
 
 
@@ -115,7 +130,24 @@ def mtime_stamp(path: Path) -> str | None:
 
 
 def check_file(repo: Path, ref: str, src: str, dest: str, base_dir: Path) -> dict:
-    expected = git("show", f"{ref}:{src}", repo=repo).encode()
+    try:
+        expected = git("show", f"{ref}:{src}", repo=repo).encode()
+    except GitError:
+        # Installed here, absent from the ref: the copy is ahead of main (a
+        # pre-merge install). That is a difference to report, not a reason to
+        # stop answering for the other six files.
+        target = base_dir / dest
+        installed = read_bytes(target)
+        return {
+            "file": dest,
+            "repo_path": src,
+            "installed_path": str(target),
+            "expected_bytes": None,
+            "installed_bytes": None if installed is None else len(installed),
+            "installed_date": mtime_stamp(target),
+            "first_diff_line": None,
+            "status": "unlanded" if installed is not None else "missing",
+        }
     target = base_dir / dest
     installed = read_bytes(target)
     entry = {
@@ -166,6 +198,8 @@ def render_text(ref: str, sha: str, date: str, files: list[dict],
             lines.append(f"  current  {f['file']}  ({f['installed_bytes']} B)")
         elif f["status"] == "missing":
             lines.append(f"  MISSING  {f['file']}  — not installed at {f['installed_path']}")
+        elif f["status"] == "unlanded":
+            lines.append(f"  AHEAD    {f['file']}  — installed ({f['installed_bytes']} B) but not in {ref}")
         else:
             detail = (f"installed {f['installed_date'] or 'unknown date'}, "
                       f"{f['installed_bytes']} B · {ref} {f['expected_bytes']} B")
@@ -181,12 +215,15 @@ def render_text(ref: str, sha: str, date: str, files: list[dict],
         return "\n".join(lines)
 
     missing = sum(1 for f in bad if f["status"] == "missing")
-    drifted = len(bad) - missing
+    unlanded = sum(1 for f in bad if f["status"] == "unlanded")
+    drifted = len(bad) - missing - unlanded
     parts = []
     if drifted:
         parts.append(f"{drifted} of {len(files)} differ from {ref}")
     if missing:
         parts.append(f"{missing} not installed")
+    if unlanded:
+        parts.append(f"{unlanded} installed but not in {ref}")
     lines.append(f"=> DRIFT: {', '.join(parts)}")
     lines.append("   fix: bin/install-mongo-backup.sh   (copies all four files, reloads systemd)")
     return "\n".join(lines)
@@ -264,7 +301,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch", action="store_true",
                         help="run `git fetch origin main` first (best effort, needs network)")
     parser.add_argument("--notify", action="store_true",
-                        help="post one incident record when this drift is new")
+                        help="ask to post one incident record when this drift is new")
+    parser.add_argument("--scheduled", action="store_true",
+                        help="timer-run marker; required with --notify so a hand or drill run cannot post")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="report only: no post, no state write")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -293,9 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     status = "drift" if drifted else "current"
     text = render_text(args.ref, sha, date, files, base_dirs["lib"], base_dirs["unit"])
 
-    if status == "current":
+    if args.dry_run:
+        # Report only. No post and no state write, so a drill leaves no trace
+        # that could suppress the next real report (or fake one now).
+        print("mongo-backup-drift: dry run — no incident, no state written", file=sys.stderr)
+    elif status == "current":
         if state_dir.exists():
             clear_state(state_dir)
+    elif args.notify and not args.scheduled:
+        print("mongo-backup-drift: not posting: --scheduled is required "
+              "(a manual or drill run must not file an incident)", file=sys.stderr)
     elif args.notify:
         digest = report_digest(files)
         if load_state(state_dir).get("digest") == digest:

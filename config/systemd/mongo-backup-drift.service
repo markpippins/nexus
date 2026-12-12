@@ -17,14 +17,14 @@ Wants=network-online.target
 # projection-drift-gate), so a checkout path is absent exactly when the timer
 # first needs it, and a --repo path to a worktree disappears when the worktree
 # is removed. %h/.local/lib is stable either way.
-ConditionPathExists=%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py
+ConditionPathExists=%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py
 
 [Service]
 Type=oneshot
 # Absolute interpreter: a user unit does not inherit the interactive PATH.
 # --repo names the checkout the ref is read from; it only has to be a clone
 # with an origin/main, not the branch that is checked out there.
-ExecStart=/usr/bin/python3 %h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify
+ExecStart=/usr/bin/python3 %h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify --scheduled
 # Pure file comparison plus one HTTP post; stay out of the way of the 04:05
 # backup and the other nightly jobs.
 Nice=10

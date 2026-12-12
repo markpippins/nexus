@@ -42,6 +42,7 @@ SERVICE_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.service"
 TIMER_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.timer"
 
 SCRIPT_BODY = "#!/usr/bin/env bash\nlog() { echo \"$*\"; }\n"
+CHECKER_BODY = "#!/usr/bin/env python3\nprint('checker')\n"
 GUARD_BODY = "#!/usr/bin/env bash\ndrive_guard_require_dir() { :; }\n"
 SERVICE_BODY = "[Service]\nExecStart=%h/.local/lib/nexus/mongo-backup/mongo-backup.sh\n"
 TIMER_BODY = "[Timer]\nOnCalendar=*-*-* 04:05:00\n"
@@ -72,8 +73,11 @@ class Drift(unittest.TestCase):
         (self.repo / "config" / "systemd").mkdir(parents=True)
         (self.repo / "bin" / "mongo-backup.sh").write_text(SCRIPT_BODY)
         (self.repo / "bin" / "lib" / "drive-guard.sh").write_text(GUARD_BODY)
+        (self.repo / "bin" / "mongo-backup-drift.py").write_text(CHECKER_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup.service").write_text(SERVICE_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup.timer").write_text(TIMER_BODY)
+        (self.repo / "config" / "systemd" / "mongo-backup-drift.service").write_text(SERVICE_BODY)
+        (self.repo / "config" / "systemd" / "mongo-backup-drift.timer").write_text(TIMER_BODY)
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("-c", "user.email=t@example.com", "-c", "user.name=t",
@@ -91,7 +95,7 @@ class Drift(unittest.TestCase):
         self.statedir = self.root / "state"
         (self.libdir / "lib").mkdir(parents=True)
         self.unitdir.mkdir(parents=True)
-        self.install(SCRIPT_BODY, GUARD_BODY, SERVICE_BODY, TIMER_BODY)
+        self.install()
 
         Collector.posts = []
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Collector)
@@ -111,11 +115,16 @@ class Drift(unittest.TestCase):
         return out.stdout
 
     def install(self, script=SCRIPT_BODY, guard=GUARD_BODY,
-                service=SERVICE_BODY, timer=TIMER_BODY):
+                service=SERVICE_BODY, timer=TIMER_BODY,
+                checker=CHECKER_BODY, drift_service=SERVICE_BODY,
+                drift_timer=TIMER_BODY):
         (self.libdir / "mongo-backup.sh").write_text(script)
         (self.libdir / "lib" / "drive-guard.sh").write_text(guard)
+        (self.libdir / "mongo-backup-drift.py").write_text(checker)
         (self.unitdir / "mongo-backup.service").write_text(service)
         (self.unitdir / "mongo-backup.timer").write_text(timer)
+        (self.unitdir / "mongo-backup-drift.service").write_text(drift_service)
+        (self.unitdir / "mongo-backup-drift.timer").write_text(drift_timer)
 
     def run_check(self, *extra, ref="HEAD", env=None):
         args = [sys.executable, str(SCRIPT), "--repo", str(self.repo),
@@ -134,12 +143,37 @@ class Drift(unittest.TestCase):
         self.assertIn("current  mongo-backup.sh", r.stdout)
         self.assertIn("current  mongo-backup.service", r.stdout)
 
-    def test_all_four_installed_files_are_checked(self):
+    def test_all_seven_installed_files_are_checked(self):
         r = self.run_check("--json")
         files = [f["file"] for f in json.loads(r.stdout)["files"]]
         self.assertEqual(files, ["mongo-backup.sh", "lib/drive-guard.sh",
-                                 "mongo-backup.service", "mongo-backup.timer"],
-                         "the installer writes four files; all must be compared")
+                                 "mongo-backup-drift.py",
+                                 "mongo-backup.service", "mongo-backup.timer",
+                                 "mongo-backup-drift.service", "mongo-backup-drift.timer"],
+                         "the installer writes seven files; all must be compared")
+
+    def test_stale_installed_checker_is_reported(self):
+        # The hole this closes: a merged change to the checker that was never
+        # reinstalled used to be invisible to the checker itself.
+        self.install(checker=CHECKER_BODY + "print('old')\n")
+        r = self.run_check("--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        statuses = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
+        self.assertEqual(statuses["mongo-backup-drift.py"], "drift")
+
+    def test_installed_file_absent_from_the_ref_is_ahead_not_ignored(self):
+        # Pre-merge install: the file exists here and not in origin/main.
+        (self.libdir / "mongo-backup-drift.py").unlink()
+        (self.repo / "bin" / "mongo-backup-drift.py").unlink()
+        self.git("add", "-A")
+        self.git("-c", "user.email=t@example.com", "-c", "user.name=t",
+                 "commit", "-q", "-m", "drop checker from ref")
+        (self.libdir / "mongo-backup-drift.py").write_text(CHECKER_BODY)
+        r = self.run_check("--json")
+        self.assertEqual(r.returncode, 1)
+        entry = {f["file"]: f for f in json.loads(r.stdout)["files"]}["mongo-backup-drift.py"]
+        self.assertEqual(entry["status"], "unlanded")
+        self.assertIsNone(entry["expected_bytes"])
 
     def test_report_shows_both_install_dirs(self):
         r = self.run_check()
@@ -220,7 +254,8 @@ class Drift(unittest.TestCase):
         r = subprocess.run(args, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         statuses = [f["status"] for f in json.loads(r.stdout)["files"]]
-        self.assertEqual(statuses, ["current", "current", "missing", "missing"])
+        self.assertEqual(statuses, ["current", "current", "current",
+                                    "missing", "missing", "missing", "missing"])
 
     # -- tooling failure ---------------------------------------------------
     def test_unknown_ref_is_a_tooling_failure_not_drift(self):
@@ -237,7 +272,7 @@ class Drift(unittest.TestCase):
     # -- notification (what the timer uses) --------------------------------
     def test_notify_posts_one_incident_for_new_drift(self):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
-        r = self.run_check("--notify")
+        r = self.run_check("--notify", "--scheduled")
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(len(Collector.posts), 1, "one incident per drift episode")
         post = Collector.posts[0]
@@ -247,8 +282,8 @@ class Drift(unittest.TestCase):
 
     def test_notify_does_not_repeat_the_same_incident(self):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
-        self.run_check("--notify")
-        r = self.run_check("--notify")
+        self.run_check("--notify", "--scheduled")
+        r = self.run_check("--notify", "--scheduled")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(len(Collector.posts), 1,
                          "a timer every hour must not file the same incident hourly")
@@ -256,21 +291,49 @@ class Drift(unittest.TestCase):
 
     def test_episode_clears_so_a_later_drift_is_reported_again(self):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
-        self.run_check("--notify")
+        self.run_check("--notify", "--scheduled")
         self.install()  # fixed
-        self.assertEqual(self.run_check("--notify").returncode, 0)
+        self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 0)
         self.install(timer="[Timer]\nOnCalendar=*-*-* 09:00:00\n")  # new drift
-        self.assertEqual(self.run_check("--notify").returncode, 1)
+        self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 1)
         self.assertEqual(len(Collector.posts), 2, "a new episode is a new incident")
 
     def test_notify_is_silent_when_everything_matches(self):
-        self.assertEqual(self.run_check("--notify").returncode, 0)
+        self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 0)
         self.assertEqual(Collector.posts, [])
+
+    def test_manual_notify_run_does_not_file_an_incident(self):
+        # --notify alone is not permission: a hand run or a drill reports to
+        # stdout and the exit code only.
+        self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
+        r = self.run_check("--notify")
+        self.assertEqual(r.returncode, 1, "the drift is still reported")
+        self.assertEqual(Collector.posts, [], "a manual run must not post")
+        self.assertIn("--scheduled is required", r.stderr)
+        self.assertFalse((self.statedir / "last-report.json").exists(),
+                         "a manual run must not consume the episode state")
+
+    def test_dry_run_posts_nothing_and_writes_no_state(self):
+        self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
+        r = self.run_check("--notify", "--scheduled", "--dry-run")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(Collector.posts, [])
+        self.assertIn("dry run", r.stderr)
+        self.assertFalse((self.statedir / "last-report.json").exists())
+
+    def test_dry_run_leaves_an_existing_episode_alone(self):
+        self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
+        self.run_check("--notify", "--scheduled")
+        self.install()  # fixed, but the drill does not clear the state
+        self.run_check("--notify", "--scheduled", "--dry-run")
+        self.assertTrue((self.statedir / "last-report.json").exists(),
+                        "--dry-run must write nothing, including no clear")
 
     def test_post_failure_does_not_change_the_verdict(self):
         # The check's answer must not depend on nebula being up.
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
-        r = self.run_check("--notify", env={"NEBULA_URL": "http://127.0.0.1:9/x"})
+        r = self.run_check("--notify", "--scheduled",
+                           env={"NEBULA_URL": "http://127.0.0.1:9/x"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("WARNING", r.stderr)
 
@@ -283,6 +346,8 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("mongo-backup-drift.py", body)
         self.assertIn("--notify", body)
         self.assertIn("--fetch", body)
+        self.assertIn("--scheduled", body,
+                      "the timer must mark its run, or nothing can post")
         self.assertIn("Type=oneshot", body)
 
     def test_service_runs_an_installed_copy_not_a_checkout_path(self):
@@ -294,12 +359,12 @@ class TimerUnits(unittest.TestCase):
                      if l.startswith("ExecStart=")]
         self.assertEqual(len(execstart), 1)
         line = execstart[0]
-        self.assertIn("%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py", line)
+        self.assertIn("%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py", line)
         self.assertIn("--repo %h/dev/nexus", line)
         self.assertNotIn("%h/dev/nexus/bin/mongo-backup-drift.py", line)
         cond = [l for l in SERVICE_UNIT.read_text().splitlines()
                 if l.startswith("ConditionPathExists=")]
-        self.assertEqual(cond, ["ConditionPathExists=%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py"],
+        self.assertEqual(cond, ["ConditionPathExists=%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py"],
                          "the condition must guard the same path the unit execs")
 
     def test_timer_is_enabled_and_persistent(self):
