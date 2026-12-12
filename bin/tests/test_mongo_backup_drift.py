@@ -383,8 +383,8 @@ class Watchdog(unittest.TestCase):
         (self.statedir / "heartbeat.json").write_text(
             json.dumps({"at": at.isoformat(timespec="seconds"), "status": "drifted"}))
 
-    def run_watchdog(self, *extra):
-        return self.run_check("--watchdog", *extra)
+    def run_watchdog(self, *extra, **kwargs):
+        return self.run_check("--watchdog", *extra, **kwargs)
 
     def test_recent_heartbeat_is_healthy(self):
         self.heartbeat(0.5)
@@ -396,22 +396,52 @@ class Watchdog(unittest.TestCase):
     def test_stale_heartbeat_is_reported(self):
         self.heartbeat(5)
         r = self.run_watchdog("--notify", "--scheduled")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        # Exit 0 is the contract: systemd treats non-zero as a unit failure and
+        # fires OnFailure=mongo-backup-drift-missing.service, which posts "the
+        # checker is missing". A handled stall is an answer, not a crash.
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("stopped firing", r.stdout)
         self.assertEqual(len(Collector.posts), 1)
         self.assertIn("stopped firing", Collector.posts[0]["title"])
+
+    def test_stall_never_reads_as_a_unit_failure(self):
+        """The routing guard: only a missing checker may reach the missing
+        unit, so a stall must exit 0 in every mode."""
+        self.heartbeat(5)
+        for extra in (("--notify", "--scheduled", "--dry-run"),
+                      ("--notify",),
+                      ("--json",),
+                      ()):
+            r = self.run_watchdog(*extra)
+            self.assertEqual(r.returncode, 0, f"{extra}: {r.stdout}{r.stderr}")
+        self.assertFalse((self.statedir / "watchdog.json").exists(),
+                         "a dry run must leave no marker behind")
+        r = self.run_watchdog("--notify", "--scheduled")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(Collector.posts), 1, "the timer run still reports it once")
+
+    def test_failed_post_fails_the_unit(self):
+        """Exit 1 is kept for the failure that deserves one: an incident was
+        due and could not be posted. A dead nebula is the near case."""
+        self.heartbeat(5)
+        r = self.run_watchdog("--notify", "--scheduled",
+                              env={"NEBULA_URL": "http://127.0.0.1:1/api/agent-records"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("stopped firing", r.stdout)
+        self.assertFalse((self.statedir / "watchdog.json").exists(),
+                         "a failed post must not be recorded as reported")
 
     def test_stall_is_reported_once(self):
         self.heartbeat(5)
         self.run_watchdog("--notify", "--scheduled")
         r = self.run_watchdog("--notify", "--scheduled")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertEqual(len(Collector.posts), 1, "a stall must not page every half hour")
         self.assertIn("already reported", r.stdout)
 
     def test_missing_heartbeat_counts_as_a_stall(self):
         r = self.run_watchdog("--notify", "--scheduled")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("never completed a run", r.stdout)
         self.assertEqual(len(Collector.posts), 1)
 
@@ -421,26 +451,27 @@ class Watchdog(unittest.TestCase):
         self.heartbeat(0.1)
         self.assertEqual(self.run_watchdog().returncode, 0)
         self.heartbeat(6)
-        self.assertEqual(self.run_watchdog("--notify", "--scheduled").returncode, 1)
+        self.assertEqual(self.run_watchdog("--notify", "--scheduled").returncode, 0)
         self.assertEqual(len(Collector.posts), 2, "a new stall is a new incident")
 
     def test_manual_watchdog_run_cannot_post(self):
         self.heartbeat(5)
         r = self.run_watchdog("--notify")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertEqual(Collector.posts, [])
         self.assertIn("--scheduled is required", r.stderr)
 
     def test_watchdog_dry_run_posts_nothing_and_writes_nothing(self):
         self.heartbeat(5)
         r = self.run_watchdog("--notify", "--scheduled", "--dry-run")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertEqual(Collector.posts, [])
         self.assertFalse((self.statedir / "watchdog.json").exists())
 
     def test_heartbeat_is_limited_by_max_age(self):
         self.heartbeat(2)
-        self.assertEqual(self.run_watchdog("--max-age", "900").returncode, 1)
+        self.assertEqual(self.run_watchdog("--max-age", "900").returncode, 0,
+                         "a stall still exits 0; --json/stdout carries the verdict")
         self.assertEqual(self.run_watchdog("--max-age", "10800").returncode, 0)
 
     def test_a_normal_check_writes_the_heartbeat(self):
@@ -532,6 +563,16 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("Persistent=true", body)
         drift = TIMER_UNIT.read_text()
         self.assertIn("*:17:00", drift)
+
+    def test_watchdog_unit_routes_onfailure_to_the_missing_checker(self):
+        """OnFailure is kept for the one case it is for: ExecStart cannot start
+        because the checker file is gone. A stall must not reach it, which is
+        enforced by the exit code, and said here so nobody adds an `exit 1`
+        back for a stall and quietly re-arms the false report."""
+        body = WATCHDOG_SERVICE.read_text()
+        self.assertIn("OnFailure=mongo-backup-drift-missing.service", body)
+        self.assertIn("203/EXEC", body)
+        self.assertIn("NOT a failure", body)
 
     def test_watchdog_service_asks_for_the_check_and_may_post(self):
         body = WATCHDOG_SERVICE.read_text()

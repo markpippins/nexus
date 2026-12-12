@@ -8,8 +8,12 @@ Description=Report when the hourly mongo-backup drift timer stops completing run
 Documentation=https://github.com/markpippins/nexus/blob/main/bin/mongo-backup-drift.py
 After=network-online.target
 Wants=network-online.target
-# If the installed checker itself is gone, this unit cannot run either; the
-# same missing-checker reporter covers that case.
+# OnFailure is for ONE case: the installed checker is gone, so ExecStart
+# cannot start (203/EXEC). Then this reporter would be silent about the very
+# thing it watches for, so the missing-checker unit posts instead.
+# A detected stall is NOT a failure: --watchdog exits 0 when it found and
+# handled a stall (the incident is the alarm), and exits 1 only when an
+# incident was due and its post failed. Nothing here fires for a stall.
 OnFailure=mongo-backup-drift-missing.service
 
 [Service]

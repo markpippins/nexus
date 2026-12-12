@@ -52,6 +52,17 @@ Exit codes:
   0  every installed file matches the ref
   1  drift, or a file that should be installed is missing
   2  git or tooling failure (the check could not answer the question)
+
+`--watchdog` has its own contract, because systemd reads a non-zero exit as a
+unit failure and fires `OnFailure=` on it. A stall is an ANSWER, not a crash:
+the watchdog found what it was built to find and handled it, so it exits 0.
+The incident is the alarm. A non-zero exit is kept for the case that deserves
+one — an incident was due and the post failed — so the missing-checker unit
+stays reserved for a genuinely absent checker (its own condition is the
+second lock, not the only one).
+
+  0  the timer is alive, or a stall was detected and handled
+  1  a stall needed an incident and the post failed
 """
 
 from __future__ import annotations
@@ -433,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.watchdog:
         ok, detail = watchdog_report(state_dir, args.max_age)
+        post_failed = False
         if args.dry_run:
             print(f"mongo-backup-drift: watchdog dry run — "
                   f"{'fresh' if ok else 'STALLED'}: {detail}", file=sys.stderr)
@@ -448,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("mongo-backup-drift: stall already reported; not posting again")
             elif post_watchdog(detail):
                 save_watchdog_state(state_dir, detail)
+            else:
+                post_failed = True
             if not args.json:
                 print(f"watchdog: STALLED — {detail}")
         elif not args.json:
@@ -455,7 +469,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps({"watchdog": "ok" if ok else "stalled",
                               "detail": detail, "max_age": args.max_age}, indent=2))
-        return 0 if ok else 1
+        # A detected stall must not read as a unit failure: the unit carries
+        # OnFailure=mongo-backup-drift-missing.service, which posts "the checker
+        # is missing". Exiting 1 for a stall sent every stall down that route and
+        # only the unit's ConditionPathExists=!<checker> stopped a false report.
+        return 1 if post_failed else 0
 
     if args.fetch:
         try:
