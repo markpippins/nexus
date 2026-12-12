@@ -225,7 +225,8 @@ def render_text(ref: str, sha: str, date: str, files: list[dict],
     if unlanded:
         parts.append(f"{unlanded} installed but not in {ref}")
     lines.append(f"=> DRIFT: {', '.join(parts)}")
-    lines.append("   fix: bin/install-mongo-backup.sh   (copies all four files, reloads systemd)")
+    lines.append(f"   fix: bin/install-mongo-backup.sh   "
+                 f"(copies all {len(files)} files, reloads systemd)")
     return "\n".join(lines)
 
 
