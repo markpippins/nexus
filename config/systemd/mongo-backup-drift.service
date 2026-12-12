@@ -1,0 +1,25 @@
+[Unit]
+# What this is: the mongo-backup unit runs files under
+# ~/.local/lib/nexus/mongo-backup/ and ~/.config/systemd/user/, not the
+# checkout. bin/install-mongo-backup.sh is a manual step, so a merge can leave
+# old logic installed with nothing reporting it (measured 2026-12-12: the
+# script was 31 days stale and still had the fail-open coverage gate).
+# This unit runs bin/mongo-backup-drift.py, which compares the four installed
+# files with origin/main and posts one incident per drift episode.
+Description=Report when the installed mongo-backup files drift from main
+Documentation=https://github.com/markpippins/nexus/blob/main/bin/mongo-backup-drift.py
+# --fetch needs the network; a failed fetch is a warning and the check still
+# compares against the local ref rather than claiming a clean run.
+After=network-online.target
+Wants=network-online.target
+# Until this PR is merged the check is not in the main checkout. Skip cleanly
+# rather than fail every hour; the timer stays armed.
+ConditionPathExists=%h/dev/nexus/bin/mongo-backup-drift.py
+
+[Service]
+Type=oneshot
+# Absolute interpreter: a user unit does not inherit the interactive PATH.
+ExecStart=/usr/bin/python3 %h/dev/nexus/bin/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify
+# Pure file comparison plus one HTTP post; stay out of the way of the 04:05
+# backup and the other nightly jobs.
+Nice=10

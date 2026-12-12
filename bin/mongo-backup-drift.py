@@ -1,29 +1,36 @@
 #!/usr/bin/env python3
-"""mongo-backup-drift.py — does the INSTALLED backup script match main?
+"""mongo-backup-drift.py — does the INSTALLED backup match main?
 
 Why this exists: config/systemd/mongo-backup.service does not run the script
 from a git checkout. It runs an installed copy:
 
     ExecStart=%h/.local/lib/nexus/mongo-backup/mongo-backup.sh
 
-bin/install-mongo-backup.sh is what puts that copy there. Merging a change to
-bin/mongo-backup.sh does NOT touch it, so production can keep running old logic
-while the checkout looks current. Measured 2026-12-12: the installed copy was
-from 2026-11-11 and still carried the fail-open coverage gate ("WARNING: ...
-coverage gate skipped") after the fail-closed fix had merged. Nothing reported
-the difference, because nothing compared the two files.
+bin/install-mongo-backup.sh is what puts that copy and the two units there.
+Merging to bin/ or config/systemd/ does NOT touch them, so production can keep
+running old logic while the checkout looks current. Measured 2026-12-12: the
+installed script was from 2026-11-11 and still carried the fail-open coverage
+gate ("WARNING: ... coverage gate skipped") after the fail-closed fix had
+merged. Nothing reported the difference, because nothing compared the two.
 
-This check makes that difference visible. It compares both files the installer
-writes:
+This check compares all four files the installer writes:
 
-    bin/mongo-backup.sh        -> <libdir>/mongo-backup.sh
-    bin/lib/drive-guard.sh     -> <libdir>/lib/drive-guard.sh
+    bin/mongo-backup.sh                  -> <libdir>/mongo-backup.sh
+    bin/lib/drive-guard.sh               -> <libdir>/lib/drive-guard.sh
+    config/systemd/mongo-backup.service  -> <unitdir>/mongo-backup.service
+    config/systemd/mongo-backup.timer    -> <unitdir>/mongo-backup.timer
 
 Usage:
   bin/mongo-backup-drift.py                 # check against origin/main
   bin/mongo-backup-drift.py --ref main      # check against another ref
   bin/mongo-backup-drift.py --json          # machine-readable
-  bin/mongo-backup-drift.py --repo /x --libdir /y --ref HEAD   # tests
+  bin/mongo-backup-drift.py --notify        # on drift, post one incident record
+  bin/mongo-backup-drift.py --fetch         # refresh origin/main first (network)
+  bin/mongo-backup-drift.py --repo /x --libdir /y --unitdir /z --ref HEAD   # tests
+
+--notify posts only when the drift is NEW: the report digest is kept in a state
+file, so a timer every hour does not file the same incident 24 times a day. The
+state clears when the copies match again, so the next drift is reported.
 
 Exit codes:
   0  every installed file matches the ref
@@ -36,19 +43,28 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import difflib
+import hashlib
 import json
+import os
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIBDIR = Path.home() / ".local" / "lib" / "nexus" / "mongo-backup"
+DEFAULT_UNITDIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+DEFAULT_STATE_DIR = Path.home() / ".cache" / "mongo-backup-drift"
 DEFAULT_REF = "origin/main"
+NEBULA_URL = os.environ.get("NEBULA_URL", "http://localhost:3101/api/agent-records")
 
-# (path in the repo, path below the install dir)
+# (path in the repo, path below the install dir, "lib" | "unit")
 FILES = (
-    ("bin/mongo-backup.sh", "mongo-backup.sh"),
-    ("bin/lib/drive-guard.sh", "lib/drive-guard.sh"),
+    ("bin/mongo-backup.sh", "mongo-backup.sh", "lib"),
+    ("bin/lib/drive-guard.sh", "lib/drive-guard.sh", "lib"),
+    ("config/systemd/mongo-backup.service", "mongo-backup.service", "unit"),
+    ("config/systemd/mongo-backup.timer", "mongo-backup.timer", "unit"),
 )
 
 
@@ -66,7 +82,7 @@ def git(*args: str, repo: Path) -> str:
 
 
 def resolve_ref(repo: Path, ref: str) -> tuple[str, str]:
-    """The commit a ref names, plus a short stamp, or GitError when it is absent."""
+    """The commit a ref names, plus its committer date, or GitError when absent."""
     sha = git("rev-parse", "--verify", f"{ref}^{{commit}}", repo=repo).strip()
     date = git("show", "-s", "--format=%cI", sha, repo=repo).strip()
     return sha, date
@@ -98,9 +114,9 @@ def mtime_stamp(path: Path) -> str | None:
         return None
 
 
-def check_file(repo: Path, ref: str, src: str, dest: str, libdir: Path) -> dict:
+def check_file(repo: Path, ref: str, src: str, dest: str, base_dir: Path) -> dict:
     expected = git("show", f"{ref}:{src}", repo=repo).encode()
-    target = libdir / dest
+    target = base_dir / dest
     installed = read_bytes(target)
     entry = {
         "file": dest,
@@ -131,9 +147,20 @@ def check_file(repo: Path, ref: str, src: str, dest: str, libdir: Path) -> dict:
     return entry
 
 
-def render_text(ref: str, sha: str, date: str, files: list[dict], libdir: Path) -> str:
+def report_digest(files: list[dict]) -> str:
+    """A stable key for this exact drift, so a repeat run does not re-report it."""
+    material = json.dumps([
+        [f["file"], f["status"], f["first_diff_line"], f["diff_preview"] if "diff_preview" in f else None]
+        for f in files if f["status"] != "current"
+    ], sort_keys=True)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
+def render_text(ref: str, sha: str, date: str, files: list[dict],
+                libdir: Path, unitdir: Path) -> str:
     lines = [f"mongo-backup installed-copy check against {ref} ({sha[:8]}, {date})",
-             f"install dir: {libdir}"]
+             f"scripts: {libdir}",
+             f"units:   {unitdir}"]
     for f in files:
         if f["status"] == "current":
             lines.append(f"  current  {f['file']}  ({f['installed_bytes']} B)")
@@ -161,8 +188,63 @@ def render_text(ref: str, sha: str, date: str, files: list[dict], libdir: Path) 
     if missing:
         parts.append(f"{missing} not installed")
     lines.append(f"=> DRIFT: {', '.join(parts)}")
-    lines.append("   fix: bin/install-mongo-backup.sh   (copies both files, reloads systemd)")
+    lines.append("   fix: bin/install-mongo-backup.sh   (copies all four files, reloads systemd)")
     return "\n".join(lines)
+
+
+def post_incident(text: str, files: list[dict]) -> bool:
+    """One incident record for this drift episode. Best effort, never fatal."""
+    bad = [f["file"] for f in files if f["status"] != "current"]
+    body = {
+        "recordType": "report",
+        "role": "devops",
+        "title": "mongo-backup: installed copy drifted from main",
+        "content": f"The installed files do not match origin/main: {', '.join(bad)}.\n\n"
+                   "Production runs the installed copies, not the checkout, so this "
+                   "is old logic live. Fix:\n\n    bin/install-mongo-backup.sh\n\n"
+                   f"```\n{text}\n```",
+        "tags": ["to:sysadmin", "type:incident", "status:open", "source:mongo-backup-drift"],
+    }
+    req = urllib.request.Request(
+        NEBULA_URL, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ok = 200 <= r.status < 300
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"mongo-backup-drift: WARNING: incident post failed: {exc}", file=sys.stderr)
+        return False
+    if not ok:
+        print("mongo-backup-drift: WARNING: incident post rejected", file=sys.stderr)
+    return ok
+
+
+def load_state(state_dir: Path) -> dict:
+    try:
+        return json.loads((state_dir / "last-report.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state_dir: Path, digest: str, text: str) -> None:
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "last-report.json").write_text(json.dumps({
+            "digest": digest,
+            "reported_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }))
+    except OSError as exc:
+        print(f"mongo-backup-drift: WARNING: could not write state: {exc}", file=sys.stderr)
+
+
+def clear_state(state_dir: Path) -> None:
+    try:
+        (state_dir / "last-report.json").unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"mongo-backup-drift: WARNING: could not clear state: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -174,32 +256,65 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", default=DEFAULT_REF,
                         help=f"git ref to compare against (default: {DEFAULT_REF})")
     parser.add_argument("--libdir", default=str(DEFAULT_LIBDIR),
-                        help=f"install directory to inspect (default: {DEFAULT_LIBDIR})")
+                        help=f"script install dir (default: {DEFAULT_LIBDIR})")
+    parser.add_argument("--unitdir", default=str(DEFAULT_UNITDIR),
+                        help=f"systemd user unit dir (default: {DEFAULT_UNITDIR})")
+    parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR),
+                        help=f"where the last reported drift is kept (default: {DEFAULT_STATE_DIR})")
+    parser.add_argument("--fetch", action="store_true",
+                        help="run `git fetch origin main` first (best effort, needs network)")
+    parser.add_argument("--notify", action="store_true",
+                        help="post one incident record when this drift is new")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
     repo = Path(args.repo)
-    libdir = Path(args.libdir)
+    base_dirs = {"lib": Path(args.libdir), "unit": Path(args.unitdir)}
+    state_dir = Path(args.state_dir)
+
+    if args.fetch:
+        try:
+            git("fetch", "--quiet", "origin", "main", repo=repo)
+        except GitError as exc:
+            # A stale ref under-reports drift; it cannot invent it. Say so and
+            # compare against what is on disk rather than claiming a clean run.
+            print(f"mongo-backup-drift: WARNING: fetch failed, using the local ref: {exc}",
+                  file=sys.stderr)
 
     try:
         sha, date = resolve_ref(repo, args.ref)
-        files = [check_file(repo, args.ref, src, dest, libdir) for src, dest in FILES]
+        files = [check_file(repo, args.ref, src, dest, base_dirs[base])
+                 for src, dest, base in FILES]
     except GitError as exc:
         print(f"mongo-backup-drift: FAIL: {exc}", file=sys.stderr)
         return 2
 
-    status = "current" if all(f["status"] == "current" for f in files) else "drift"
+    drifted = [f for f in files if f["status"] != "current"]
+    status = "drift" if drifted else "current"
+    text = render_text(args.ref, sha, date, files, base_dirs["lib"], base_dirs["unit"])
+
+    if status == "current":
+        if state_dir.exists():
+            clear_state(state_dir)
+    elif args.notify:
+        digest = report_digest(files)
+        if load_state(state_dir).get("digest") == digest:
+            print("mongo-backup-drift: drift already reported for this state; not posting again")
+        elif post_incident(text, files):
+            save_state(state_dir, digest, text)
+
     if args.json:
         print(json.dumps({
             "ref": args.ref,
             "commit": sha,
             "commit_date": date,
-            "libdir": str(libdir),
+            "libdir": str(base_dirs["lib"]),
+            "unitdir": str(base_dirs["unit"]),
             "status": status,
             "files": files,
         }, indent=2))
     else:
-        print(render_text(args.ref, sha, date, files, libdir))
+        print(text)
     return 0 if status == "current" else 1
 
 
