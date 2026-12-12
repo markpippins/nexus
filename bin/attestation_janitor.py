@@ -1033,6 +1033,13 @@ def _refusal_post_text(num: int, head: str, codes: List[str], fails: str):
                 "not head drift: re-attesting will not clear it. The gate retries "
                 "every cycle; the finding is deduplicated ACROSS PRs so one defect "
                 "episode posts once, not once per blocked PR.")
+    elif gate_codes.PR_NO_CHANGES in codes:
+        title = (f"attestation-janitor: BLOCKED (not an anomaly) — PR #{num} adds "
+                 f"nothing ({gate_codes.PR_NO_CHANGES})")
+        lead = ("The gate refused at 'head adds changes': every commit on the head is "
+                "already in the base (same patch, another SHA), so a merge would "
+                "carry nothing. Author action: open the PR from a branch that has "
+                "new commits, and close this one — re-attesting cannot help.")
     elif codes == [gate_codes.MERGE_CONFLICT]:
         title = (f"attestation-janitor: BLOCKED (not an anomaly) — PR #{num} has a "
                  f"merge conflict ({gate_codes.MERGE_CONFLICT})")

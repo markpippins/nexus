@@ -130,7 +130,7 @@ def fetch_pr_state(
     return run_json(
         "pr", "view", str(pr_number), "--json",
         "number,state,isDraft,mergeable,mergeStateStatus,headRefOid,"
-        "headRefName,statusCheckRollup,title,author,body",
+        "headRefName,baseRefName,statusCheckRollup,title,author,body",
     )
 
 
@@ -1497,6 +1497,7 @@ def evaluate(
     http_get: Callable[[str], Any] = _http_get_json,
     env: Optional[Dict[str, str]] = None,
     record_refusals: bool = False,
+    git: Optional[Callable[..., Tuple[int, str]]] = None,
 ) -> Tuple[List[GateResult], Dict[str, Any]]:
     env = os.environ if env is None else env
     gates: List[GateResult] = []
@@ -1561,7 +1562,90 @@ def evaluate(
     else:
         gates.append(GateResult("tester attestation", att_ok, att_detail, code=att_code))
 
+    # Last, and not bypassable by any flag: a PR whose head carries no change
+    # has no reason to merge, however ready it looks. Placement at the end
+    # keeps the long-standing gate order (ready, ci, attestation) intact for
+    # the reports and tests that read it.
+    ch_ok, ch_detail, ch_code = changes_report(pr, git=git)
+    gates.append(GateResult("head adds changes", ch_ok, ch_detail, code=ch_code))
+
     return gates, pr
+
+
+def _git(*args: str) -> Tuple[int, str]:
+    """Run git in the current worktree; (return code, stdout+stderr)."""
+    try:
+        p = subprocess.run(["git", *args], capture_output=True, text=True,
+                           timeout=120)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+
+
+def changes_report(
+    pr: Dict[str, Any], git: Optional[Callable[..., Tuple[int, str]]] = None
+) -> Tuple[bool, str, Optional[str]]:
+    """The head must add something to the base, measured now.
+
+    Measured 2026-12-12: PR #1205's head was an already-merged commit, so the
+    PR carried no code. Gate 1 (open, mergeable), gate 2 (73 checks green at
+    that head) and gate 3 (a tester attestation for that head) all passed, and
+    `--merge` would have reported success while merging nothing. Every other
+    gate answers "is this ready?" — this one answers "is there anything here?".
+
+    GitHub's ``changedFiles`` cannot answer this: it caches the diff from the
+    moment the PR was created and still says 2 for #1205. So ask git against
+    the base as it is now: a head that is already an ancestor of the base, or
+    whose tree is identical to the merge base, adds nothing.
+    """
+    run_git = git or _git
+    head = str(pr.get("headRefOid") or "").strip()
+    base = str(pr.get("baseRefName") or "main").strip()
+    short = head[:8]
+    if not head:
+        return (False, "head commit unknown (fail closed)",
+                gate_codes.PR_CHANGES_UNKNOWN)
+    base_ref = f"origin/{base}"
+    rc, out = run_git("fetch", "-q", "origin", base)
+    if rc != 0:
+        return (False, f"could not fetch {base}: {out.strip()[:120]} (fail closed)",
+                gate_codes.PR_CHANGES_UNKNOWN)
+    if run_git("rev-parse", "--verify", "-q", f"{head}^{{commit}}")[0] != 0:
+        rc, out = run_git("fetch", "-q", "origin", head)
+        if rc != 0 or run_git("rev-parse", "--verify", "-q",
+                              f"{head}^{{commit}}")[0] != 0:
+            return (False, f"head {short} is not in this clone: {out.strip()[:120]} "
+                    "(fail closed)", gate_codes.PR_CHANGES_UNKNOWN)
+    if run_git("merge-base", "--is-ancestor", head, base_ref)[0] == 0:
+        return (
+            False,
+            f"head {short} is already in {base}: it adds nothing, so there is "
+            "nothing to merge",
+            gate_codes.PR_NO_CHANGES,
+        )
+    # A squash or rebase merge gives the same change a new SHA, so ancestry is
+    # not enough. `git cherry` compares patches: a line starting '-' means that
+    # commit's change is already upstream under another SHA. This is what #1205
+    # looked like — one commit, present in main as 98d5f4f5e.
+    rc, out = run_git("cherry", base_ref, head)
+    if rc != 0:
+        return (False, f"could not compare head {short} with {base} (fail closed)",
+                gate_codes.PR_CHANGES_UNKNOWN)
+    lines = [line for line in out.splitlines() if line.strip()]
+    fresh = [line for line in lines if line.startswith("+")]
+    if not fresh:
+        return (
+            False,
+            f"head {short} adds nothing to {base}: all {len(lines)} commit(s) are "
+            "already there under another SHA (patch-equivalent) — nothing to merge",
+            gate_codes.PR_NO_CHANGES,
+        )
+    rc, out = run_git("diff", "--name-only", f"{base_ref}...{head}")
+    changed = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+    detail = f"head {short} adds {len(fresh)} commit(s)"
+    if changed:
+        detail += f" touching {len(changed)} file(s)"
+    return True, detail + f" against {base}", None
 
 
 def pr_ready_code(pr: Dict[str, Any]) -> Optional[str]:

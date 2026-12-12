@@ -826,6 +826,7 @@ def make_fakes(pr_overrides=None, rollup=None, records=None, head_date="2026-09-
         "mergeStateStatus": "CLEAN",
         "headRefOid": "a8b1dfc600000000000000000000000000000000",
         "headRefName": "feat/x",
+        "baseRefName": "main",
         "title": "test(probe): regression tests",
         "statusCheckRollup": rollup if rollup is not None else [check("build")],
     }
@@ -849,7 +850,8 @@ def make_fakes(pr_overrides=None, rollup=None, records=None, head_date="2026-09-
 def test_evaluate_all_gates_pass():
     run_json, http_get = make_fakes(records=[rec(created_ms=NOW_MS - 3600_000)])
     gates, _pr = merge_pr.evaluate(487, run_json=run_json, http_get=http_get, env={})
-    assert [g.name for g in gates] == ["pr open & ready", "ci green", "tester attestation"]
+    assert [g.name for g in gates] == [
+        "pr open & ready", "ci green", "tester attestation", "head adds changes"]
     assert all(g.passed for g in gates)
 
 
@@ -857,6 +859,112 @@ def test_evaluate_draft_blocks_gate1():
     run_json, http_get = make_fakes(pr_overrides={"isDraft": True})
     gates, _ = merge_pr.evaluate(487, run_json=run_json, http_get=http_get, env={})
     assert not gates[0].passed
+
+
+# ── head adds changes (the empty-PR gate) ───────────────────────────────
+
+HEAD_SHA = "e33a67a9" + "0" * 32
+
+
+def make_git(files=("a.py",), ancestor=False, fetch_rc=0, head_present=True,
+             cherry=None, cherry_rc=0):
+    """Fake git: the calls changes_report() makes, and nothing else."""
+    def git(*args):
+        a = tuple(str(x) for x in args)
+        if a[0] == "fetch":
+            return (fetch_rc, "" if fetch_rc == 0 else "network down")
+        if a[:2] == ("rev-parse", "--verify"):
+            return (0 if head_present else 1, "")
+        if a[0] == "merge-base":
+            return (0 if ancestor else 1, "")
+        if a[0] == "cherry":
+            lines = ["+1111111 new commit"] if cherry is None else cherry
+            return (cherry_rc, "\n".join(lines))
+        if a[:2] == ("diff", "--name-only"):
+            return (0, "\n".join(files))
+        return (1, f"unexpected git call {a}")
+    return git
+
+
+def _pr(head=HEAD_SHA, base="main"):
+    return {"headRefOid": head, "baseRefName": base}
+
+
+@pytest.fixture(autouse=True)
+def _neutral_git(monkeypatch):
+    """Every evaluate() test sees a head that does add a change."""
+    monkeypatch.setattr(merge_pr, "_git", make_git())
+
+
+def test_changes_report_passes_when_a_commit_is_new():
+    ok, detail, code = merge_pr.changes_report(_pr(), git=make_git(("a.py", "b.py")))
+    assert ok and code is None
+    assert "adds 1 commit(s) touching 2 file(s) against main" in detail
+
+
+def test_changes_report_refuses_a_head_already_in_the_base():
+    # PR #1205: the head was an already-merged commit. GitHub still reports
+    # changedFiles=2 for it, so only ancestry against the live base can see it.
+    ok, detail, code = merge_pr.changes_report(_pr(), git=make_git(ancestor=True))
+    assert not ok
+    assert code == "PR_NO_CHANGES"
+    assert "already in main" in detail and "nothing to merge" in detail
+
+
+def test_changes_report_refuses_a_patch_equivalent_head():
+    # The #1205 shape exactly: one commit, already upstream as a squash.
+    ok, detail, code = merge_pr.changes_report(
+        _pr(), git=make_git(cherry=["- e33a67a9 test: fix the drift fix line"]))
+    assert not ok and code == "PR_NO_CHANGES"
+    assert "patch-equivalent" in detail and "nothing to merge" in detail
+
+
+def test_changes_report_fails_closed_when_cherry_fails():
+    ok, _detail, code = merge_pr.changes_report(_pr(), git=make_git(cherry_rc=128))
+    assert not ok and code == "PR_CHANGES_UNKNOWN"
+
+
+def test_changes_report_fails_closed_when_the_base_cannot_be_fetched():
+    ok, detail, code = merge_pr.changes_report(_pr(), git=make_git(fetch_rc=128))
+    assert not ok and code == "PR_CHANGES_UNKNOWN"
+    assert "fail closed" in detail and "could not fetch main" in detail
+
+
+def test_changes_report_fails_closed_when_the_head_is_unknown():
+    git = make_git(head_present=False, fetch_rc=128)
+    ok, _detail, code = merge_pr.changes_report(_pr(), git=git)
+    assert not ok and code == "PR_CHANGES_UNKNOWN"
+
+
+def test_changes_report_fails_closed_without_a_head_sha():
+    ok, _detail, code = merge_pr.changes_report(_pr(head=""), git=make_git())
+    assert not ok and code == "PR_CHANGES_UNKNOWN"
+
+
+def test_evaluate_refuses_a_pr_that_adds_nothing():
+    run_json, http_get = make_fakes(records=[rec(created_ms=NOW_MS - 3600_000)])
+    gates, _ = merge_pr.evaluate(487, run_json=run_json, http_get=http_get, env={},
+                                 git=make_git(ancestor=True))
+    last = gates[-1]
+    assert last.name == "head adds changes"
+    assert not last.passed
+    assert last.code == "PR_NO_CHANGES"
+    assert not all(g.passed or g.bypassed for g in gates), "the run must not be mergeable"
+
+
+def test_evaluate_empty_head_gate_is_not_bypassable():
+    run_json, http_get = make_fakes()
+    gates, _ = merge_pr.evaluate(
+        487, run_json=run_json, http_get=http_get, env={merge_pr.BYPASS_ENV: "1"},
+        git=make_git(ancestor=True))
+    assert not gates[-1].passed, "the operator bypass is for attestation only"
+
+
+def test_empty_pr_codes_are_known():
+    gc = merge_pr.gate_codes
+    assert gc.PR_NO_CHANGES in gc.ALL_CODES
+    assert gc.PR_CHANGES_UNKNOWN in gc.ALL_CODES
+    assert gc.extract_codes("[FAIL] head adds changes (PR_NO_CHANGES): x") == ["PR_NO_CHANGES"]
 
 
 def test_evaluate_missing_attestation_blocks_gate3():
