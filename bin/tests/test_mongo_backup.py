@@ -248,6 +248,20 @@ esac
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("coverage: all", pathlib.Path(self.log_file).read_text())
 
+    def test_coverage_gate_fails_when_the_database_list_is_unavailable(self):
+        # No shell in the container means nothing to compare the dump against.
+        # The gate used to log a WARNING and let the archive through, so a
+        # partial dump could still be promoted as a backup. Unknown coverage
+        # must fail the run and leave no partial file behind.
+        r = self.run_script({"NO_MONGOSH": "1", "NO_LEGACY_SHELL": "1"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.archives(), [],
+                         "an archive whose coverage could not be checked is not a backup")
+        self.assertEqual([f for f in os.listdir(self.backup_dir) if ".part" in f], [])
+        log = pathlib.Path(self.log_file).read_text()
+        self.assertIn("coverage gate could not run", log)
+        self.assertNotIn("WARNING", log)
+
     def test_coverage_gate_passes_when_every_database_is_present(self):
         r = self.run_script({"DUMP_DBS": "nexus keychains legacy-audit",
                              "LIVE_DBS": "keychains legacy-audit nexus"})
