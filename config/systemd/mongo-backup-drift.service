@@ -12,14 +12,19 @@ Documentation=https://github.com/markpippins/nexus/blob/main/bin/mongo-backup-dr
 # compares against the local ref rather than claiming a clean run.
 After=network-online.target
 Wants=network-online.target
-# Until this PR is merged the check is not in the main checkout. Skip cleanly
-# rather than fail every hour; the timer stays armed.
-ConditionPathExists=%h/dev/nexus/bin/mongo-backup-drift.py
+# Run an INSTALLED copy, like the backup script itself, not a path inside a
+# checkout: the main checkout can sit on any branch (on 2026-12-12 it was on
+# projection-drift-gate), so a checkout path is absent exactly when the timer
+# first needs it, and a --repo path to a worktree disappears when the worktree
+# is removed. %h/.local/lib is stable either way.
+ConditionPathExists=%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py
 
 [Service]
 Type=oneshot
 # Absolute interpreter: a user unit does not inherit the interactive PATH.
-ExecStart=/usr/bin/python3 %h/dev/nexus/bin/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify
+# --repo names the checkout the ref is read from; it only has to be a clone
+# with an origin/main, not the branch that is checked out there.
+ExecStart=/usr/bin/python3 %h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py --repo %h/dev/nexus --fetch --notify
 # Pure file comparison plus one HTTP post; stay out of the way of the 04:05
 # backup and the other nightly jobs.
 Nice=10

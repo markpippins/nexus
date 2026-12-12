@@ -285,6 +285,23 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("--fetch", body)
         self.assertIn("Type=oneshot", body)
 
+    def test_service_runs_an_installed_copy_not_a_checkout_path(self):
+        # A checkout path is absent whenever that checkout sits on another
+        # branch or the worktree is removed — the timer then skips or fails
+        # exactly when it is needed. The unit must exec the installed copy and
+        # name the checkout only as --repo for the git ref.
+        execstart = [l for l in SERVICE_UNIT.read_text().splitlines()
+                     if l.startswith("ExecStart=")]
+        self.assertEqual(len(execstart), 1)
+        line = execstart[0]
+        self.assertIn("%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py", line)
+        self.assertIn("--repo %h/dev/nexus", line)
+        self.assertNotIn("%h/dev/nexus/bin/mongo-backup-drift.py", line)
+        cond = [l for l in SERVICE_UNIT.read_text().splitlines()
+                if l.startswith("ConditionPathExists=")]
+        self.assertEqual(cond, ["ConditionPathExists=%h/.local/lib/nexus/mongo-backup-drift/mongo-backup-drift.py"],
+                         "the condition must guard the same path the unit execs")
+
     def test_timer_is_enabled_and_persistent(self):
         body = TIMER_UNIT.read_text()
         self.assertIn("WantedBy=timers.target", body)
