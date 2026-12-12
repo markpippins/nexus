@@ -171,7 +171,7 @@ class Drift(unittest.TestCase):
         # reinstalled used to be invisible to the checker itself.
         self.install(checker=CHECKER_BODY + "print('old')\n")
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         statuses = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
         self.assertEqual(statuses["mongo-backup-drift.py"], "drift")
 
@@ -184,7 +184,7 @@ class Drift(unittest.TestCase):
                  "commit", "-q", "-m", "drop checker from ref")
         (self.libdir / "mongo-backup-drift.py").write_text(CHECKER_BODY)
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         entry = {f["file"]: f for f in json.loads(r.stdout)["files"]}["mongo-backup-drift.py"]
         self.assertEqual(entry["status"], "unlanded")
         self.assertIsNone(entry["expected_bytes"])
@@ -198,7 +198,7 @@ class Drift(unittest.TestCase):
     def test_changed_installed_script_is_reported(self):
         self.install(script=SCRIPT_BODY + "WARNING=skipped\n")
         r = self.run_check()
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("DRIFT", r.stdout)
         self.assertIn("mongo-backup.sh", r.stdout)
         self.assertIn("bin/install-mongo-backup.sh", r.stdout,
@@ -210,7 +210,7 @@ class Drift(unittest.TestCase):
     def test_changed_installed_lib_is_reported(self):
         self.install(guard=GUARD_BODY + "extra() { :; }\n")
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         by_file = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
         self.assertEqual(by_file["lib/drive-guard.sh"], "drift")
         self.assertEqual(by_file["mongo-backup.sh"], "current")
@@ -218,7 +218,7 @@ class Drift(unittest.TestCase):
     def test_changed_missing_report_unit_is_reported(self):
         self.install(missing="[Service]\nExecStart=/bin/true\n")
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         statuses = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
         self.assertEqual(statuses["mongo-backup-drift-missing.service"], "drift")
 
@@ -227,7 +227,7 @@ class Drift(unittest.TestCase):
         # touching the script. The old unit stays live until it is reinstalled.
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads(r.stdout)
         statuses = {f["file"]: f["status"] for f in data["files"]}
         self.assertEqual(statuses["mongo-backup.service"], "drift")
@@ -236,7 +236,7 @@ class Drift(unittest.TestCase):
     def test_changed_installed_timer_unit_is_reported(self):
         self.install(timer="[Timer]\nOnCalendar=*-*-* 01:00:00\n")
         r = self.run_check()
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("mongo-backup.timer", r.stdout)
         self.assertIn("DRIFT", r.stdout)
 
@@ -250,21 +250,21 @@ class Drift(unittest.TestCase):
         # fail-open gate was exactly one such block.
         self.install(script=SCRIPT_BODY + "old_gate\n")
         r = self.run_check()
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertIn("DRIFT", r.stdout)
 
     # -- missing installs --------------------------------------------------
     def test_missing_installed_script_is_reported(self):
         (self.libdir / "mongo-backup.sh").unlink()
         r = self.run_check()
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertIn("MISSING", r.stdout)
         self.assertIn("not installed", r.stdout)
 
     def test_missing_installed_unit_is_reported(self):
         (self.unitdir / "mongo-backup.service").unlink()
         r = self.run_check("--json")
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         entry = {f["file"]: f for f in json.loads(r.stdout)["files"]}["mongo-backup.service"]
         self.assertEqual(entry["status"], "missing")
         self.assertIsNone(entry["installed_bytes"])
@@ -276,9 +276,25 @@ class Drift(unittest.TestCase):
                 "--libdir", str(self.libdir), "--unitdir", str(self.root / "absent"),
                 "--state-dir", str(self.statedir), "--ref", "HEAD", "--json"]
         r = subprocess.run(args, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         statuses = [f["status"] for f in json.loads(r.stdout)["files"]]
         self.assertEqual(statuses, ["current", "current", "current"] + ["missing"] * 7)
+
+    def test_drift_never_reads_as_a_unit_failure(self):
+        """The routing guard for THIS unit: it carries
+        OnFailure=mongo-backup-drift-missing.service, so any non-zero exit on a
+        normal verdict fires the "checker is missing" reporter. Every handled
+        drift and every missing installed file must exit 0."""
+        self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
+        cases = (("--json",), ("--notify",), ("--notify", "--scheduled"),
+                 ("--notify", "--scheduled", "--dry-run"))
+        for extra in cases:
+            r = self.run_check(*extra)
+            self.assertEqual(r.returncode, 0, f"{extra}: {r.stdout}{r.stderr}")
+        (self.libdir / "mongo-backup.sh").unlink()
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, "a missing installed file is still a finding")
+        self.assertIn("MISSING", r.stdout)
 
     # -- tooling failure ---------------------------------------------------
     def test_unknown_ref_is_a_tooling_failure_not_drift(self):
@@ -296,7 +312,7 @@ class Drift(unittest.TestCase):
     def test_notify_posts_one_incident_for_new_drift(self):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         r = self.run_check("--notify", "--scheduled")
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(Collector.posts), 1, "one incident per drift episode")
         post = Collector.posts[0]
         self.assertIn("source:mongo-backup-drift", post["tags"])
@@ -307,7 +323,7 @@ class Drift(unittest.TestCase):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         self.run_check("--notify", "--scheduled")
         r = self.run_check("--notify", "--scheduled")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertEqual(len(Collector.posts), 1,
                          "a timer every hour must not file the same incident hourly")
         self.assertIn("already reported", r.stdout)
@@ -318,7 +334,7 @@ class Drift(unittest.TestCase):
         self.install()  # fixed
         self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 0)
         self.install(timer="[Timer]\nOnCalendar=*-*-* 09:00:00\n")  # new drift
-        self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 1)
+        self.assertEqual(self.run_check("--notify", "--scheduled").returncode, 0)
         self.assertEqual(len(Collector.posts), 2, "a new episode is a new incident")
 
     def test_notify_is_silent_when_everything_matches(self):
@@ -330,7 +346,7 @@ class Drift(unittest.TestCase):
         # stdout and the exit code only.
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         r = self.run_check("--notify")
-        self.assertEqual(r.returncode, 1, "the drift is still reported")
+        self.assertEqual(r.returncode, 0, "a handled drift is not a unit failure")
         self.assertEqual(Collector.posts, [], "a manual run must not post")
         self.assertIn("--scheduled is required", r.stderr)
         self.assertFalse((self.statedir / "last-report.json").exists(),
@@ -339,7 +355,7 @@ class Drift(unittest.TestCase):
     def test_dry_run_posts_nothing_and_writes_no_state(self):
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         r = self.run_check("--notify", "--scheduled", "--dry-run")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertEqual(Collector.posts, [])
         self.assertIn("dry run", r.stderr)
         self.assertFalse((self.statedir / "last-report.json").exists())
@@ -352,8 +368,9 @@ class Drift(unittest.TestCase):
         self.assertTrue((self.statedir / "last-report.json").exists(),
                         "--dry-run must write nothing, including no clear")
 
-    def test_post_failure_does_not_change_the_verdict(self):
-        # The check's answer must not depend on nebula being up.
+    def test_post_failure_fails_the_unit(self):
+        # A drift we could not announce is the only drift failure worth a red
+        # unit. The verdict (status) is unchanged; the exit code is the signal.
         self.install(service="[Service]\nExecStart=/old/path/mongo-backup.sh\n")
         r = self.run_check("--notify", "--scheduled",
                            env={"NEBULA_URL": "http://127.0.0.1:9/x"})
@@ -502,6 +519,15 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("--scheduled", body,
                       "the timer must mark its run, or nothing can post")
         self.assertIn("Type=oneshot", body)
+
+    def test_drift_unit_keeps_onfailure_for_a_missing_checker_only(self):
+        """The route is kept for a start failure (203/EXEC). It stays safe only
+        because a drift exits 0, so the unit comment must say so — otherwise the
+        next editor restores `exit 1` for drift and re-arms #1208's trap."""
+        body = SERVICE_UNIT.read_text()
+        self.assertIn("OnFailure=mongo-backup-drift-missing.service", body)
+        self.assertIn("Do not reintroduce it", body)
+        self.assertIn("203/EXEC", body)
 
     def test_service_runs_an_installed_copy_not_a_checkout_path(self):
         # A checkout path is absent whenever that checkout sits on another
