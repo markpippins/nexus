@@ -88,6 +88,15 @@ PR_NOT_OPEN = "PR_NOT_OPEN"
 PR_DRAFT = "PR_DRAFT"
 MERGE_CONFLICT = "MERGE_CONFLICT"
 MERGE_UNKNOWN = "MERGE_UNKNOWN"
+# The head adds no change against the base: its content is already there.
+# Measured 2026-12-12: PR #1205's head was an already-merged commit, so every
+# other gate passed (open, green CI, a tester attestation for that head) and a
+# merge would have "succeeded" while carrying nothing. A merge is only
+# meaningful when it moves the base.
+PR_NO_CHANGES = "PR_NO_CHANGES"
+# GitHub did not report a changed-file count, so "does this add anything?"
+# cannot be answered. Fails closed like every other unknown.
+PR_CHANGES_UNKNOWN = "PR_CHANGES_UNKNOWN"
 
 # ── Gate 2: CI ───────────────────────────────────────────────────────────────
 CI_NO_CHECKS = "CI_NO_CHECKS"
@@ -198,6 +207,7 @@ ATT_CI_COVERAGE = "ATT_CI_COVERAGE"
 ALL_CODES = frozenset({
     GH_LOOKUP_FAILED, HEAD_DATE_UNKNOWN,
     PR_NOT_OPEN, PR_DRAFT, MERGE_CONFLICT, MERGE_UNKNOWN,
+    PR_NO_CHANGES, PR_CHANGES_UNKNOWN,
     CI_NO_CHECKS, CI_PENDING, CI_FAIL,
     ATT_MISSING, ATT_SHAPE_UNSEEN, ATT_STALE_HEAD,
     ATT_LOOKUP_FAILED, ATT_BYPASSED, ATT_NO_CI_EVIDENCE,

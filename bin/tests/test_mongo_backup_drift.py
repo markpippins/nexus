@@ -17,6 +17,7 @@ Run:
 
 from __future__ import annotations
 
+import datetime
 import http.server
 import json
 import pathlib
@@ -41,6 +42,8 @@ SCRIPT = REPO / "bin" / "mongo-backup-drift.py"
 SERVICE_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.service"
 TIMER_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.timer"
 MISSING_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift-missing.service"
+WATCHDOG_SERVICE = REPO / "config" / "systemd" / "mongo-backup-drift-watchdog.service"
+WATCHDOG_TIMER = REPO / "config" / "systemd" / "mongo-backup-drift-watchdog.timer"
 
 SCRIPT_BODY = "#!/usr/bin/env bash\nlog() { echo \"$*\"; }\n"
 CHECKER_BODY = "#!/usr/bin/env python3\nprint('checker')\n"
@@ -80,6 +83,8 @@ class Drift(unittest.TestCase):
         (self.repo / "config" / "systemd" / "mongo-backup-drift.service").write_text(SERVICE_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup-drift.timer").write_text(TIMER_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup-drift-missing.service").write_text(SERVICE_BODY)
+        (self.repo / "config" / "systemd" / "mongo-backup-drift-watchdog.service").write_text(SERVICE_BODY)
+        (self.repo / "config" / "systemd" / "mongo-backup-drift-watchdog.timer").write_text(TIMER_BODY)
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("-c", "user.email=t@example.com", "-c", "user.name=t",
@@ -119,7 +124,8 @@ class Drift(unittest.TestCase):
     def install(self, script=SCRIPT_BODY, guard=GUARD_BODY,
                 service=SERVICE_BODY, timer=TIMER_BODY,
                 checker=CHECKER_BODY, drift_service=SERVICE_BODY,
-                drift_timer=TIMER_BODY, missing=SERVICE_BODY):
+                drift_timer=TIMER_BODY, missing=SERVICE_BODY,
+                watchdog_service=SERVICE_BODY, watchdog_timer=TIMER_BODY):
         (self.libdir / "mongo-backup.sh").write_text(script)
         (self.libdir / "lib" / "drive-guard.sh").write_text(guard)
         (self.libdir / "mongo-backup-drift.py").write_text(checker)
@@ -128,6 +134,8 @@ class Drift(unittest.TestCase):
         (self.unitdir / "mongo-backup-drift.service").write_text(drift_service)
         (self.unitdir / "mongo-backup-drift.timer").write_text(drift_timer)
         (self.unitdir / "mongo-backup-drift-missing.service").write_text(missing)
+        (self.unitdir / "mongo-backup-drift-watchdog.service").write_text(watchdog_service)
+        (self.unitdir / "mongo-backup-drift-watchdog.timer").write_text(watchdog_timer)
 
     def run_check(self, *extra, ref="HEAD", env=None):
         args = [sys.executable, str(SCRIPT), "--repo", str(self.repo),
@@ -146,15 +154,17 @@ class Drift(unittest.TestCase):
         self.assertIn("current  mongo-backup.sh", r.stdout)
         self.assertIn("current  mongo-backup.service", r.stdout)
 
-    def test_all_eight_installed_files_are_checked(self):
+    def test_all_ten_installed_files_are_checked(self):
         r = self.run_check("--json")
         files = [f["file"] for f in json.loads(r.stdout)["files"]]
         self.assertEqual(files, ["mongo-backup.sh", "lib/drive-guard.sh",
                                  "mongo-backup-drift.py",
                                  "mongo-backup.service", "mongo-backup.timer",
                                  "mongo-backup-drift.service", "mongo-backup-drift.timer",
-                                 "mongo-backup-drift-missing.service"],
-                         "the installer writes eight files; all must be compared")
+                                 "mongo-backup-drift-missing.service",
+                                 "mongo-backup-drift-watchdog.service",
+                                 "mongo-backup-drift-watchdog.timer"],
+                         "the installer writes ten files; all must be compared")
 
     def test_stale_installed_checker_is_reported(self):
         # The hole this closes: a merged change to the checker that was never
@@ -195,7 +205,7 @@ class Drift(unittest.TestCase):
                       "the report must name the fix")
         # The count has to match what is actually compared: it said "four"
         # after the checker and its units were added to the set.
-        self.assertIn("copies all 8 files", r.stdout)
+        self.assertIn("copies all 10 files", r.stdout)
 
     def test_changed_installed_lib_is_reported(self):
         self.install(guard=GUARD_BODY + "extra() { :; }\n")
@@ -268,7 +278,7 @@ class Drift(unittest.TestCase):
         r = subprocess.run(args, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         statuses = [f["status"] for f in json.loads(r.stdout)["files"]]
-        self.assertEqual(statuses, ["current", "current", "current"] + ["missing"] * 5)
+        self.assertEqual(statuses, ["current", "current", "current"] + ["missing"] * 7)
 
     # -- tooling failure ---------------------------------------------------
     def test_unknown_ref_is_a_tooling_failure_not_drift(self):
@@ -351,6 +361,105 @@ class Drift(unittest.TestCase):
         self.assertIn("WARNING", r.stderr)
 
 
+class Watchdog(unittest.TestCase):
+    """A timer that stops firing must report itself, not go quiet."""
+
+    def setUp(self):
+        # Reuse the Drift fixture (repo, install dirs, HTTP collector) without
+        # inheriting its test methods and running them twice.
+        self.case = Drift()
+        self.case.setUp()
+        self.statedir = self.case.statedir
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def run_check(self, *args, **kwargs):
+        return self.case.run_check(*args, **kwargs)
+
+    def heartbeat(self, hours_ago: float):
+        self.statedir.mkdir(parents=True, exist_ok=True)
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours_ago)
+        (self.statedir / "heartbeat.json").write_text(
+            json.dumps({"at": at.isoformat(timespec="seconds"), "status": "drifted"}))
+
+    def run_watchdog(self, *extra):
+        return self.run_check("--watchdog", *extra)
+
+    def test_recent_heartbeat_is_healthy(self):
+        self.heartbeat(0.5)
+        r = self.run_watchdog()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("watchdog: OK", r.stdout)
+        self.assertEqual(Collector.posts, [])
+
+    def test_stale_heartbeat_is_reported(self):
+        self.heartbeat(5)
+        r = self.run_watchdog("--notify", "--scheduled")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("stopped firing", r.stdout)
+        self.assertEqual(len(Collector.posts), 1)
+        self.assertIn("stopped firing", Collector.posts[0]["title"])
+
+    def test_stall_is_reported_once(self):
+        self.heartbeat(5)
+        self.run_watchdog("--notify", "--scheduled")
+        r = self.run_watchdog("--notify", "--scheduled")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(Collector.posts), 1, "a stall must not page every half hour")
+        self.assertIn("already reported", r.stdout)
+
+    def test_missing_heartbeat_counts_as_a_stall(self):
+        r = self.run_watchdog("--notify", "--scheduled")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("never completed a run", r.stdout)
+        self.assertEqual(len(Collector.posts), 1)
+
+    def test_recovery_clears_the_stall_and_a_new_one_reports_again(self):
+        self.heartbeat(5)
+        self.run_watchdog("--notify", "--scheduled")
+        self.heartbeat(0.1)
+        self.assertEqual(self.run_watchdog().returncode, 0)
+        self.heartbeat(6)
+        self.assertEqual(self.run_watchdog("--notify", "--scheduled").returncode, 1)
+        self.assertEqual(len(Collector.posts), 2, "a new stall is a new incident")
+
+    def test_manual_watchdog_run_cannot_post(self):
+        self.heartbeat(5)
+        r = self.run_watchdog("--notify")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(Collector.posts, [])
+        self.assertIn("--scheduled is required", r.stderr)
+
+    def test_watchdog_dry_run_posts_nothing_and_writes_nothing(self):
+        self.heartbeat(5)
+        r = self.run_watchdog("--notify", "--scheduled", "--dry-run")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(Collector.posts, [])
+        self.assertFalse((self.statedir / "watchdog.json").exists())
+
+    def test_heartbeat_is_limited_by_max_age(self):
+        self.heartbeat(2)
+        self.assertEqual(self.run_watchdog("--max-age", "900").returncode, 1)
+        self.assertEqual(self.run_watchdog("--max-age", "10800").returncode, 0)
+
+    def test_a_normal_check_writes_the_heartbeat(self):
+        self.assertFalse((self.statedir / "heartbeat.json").exists())
+        self.assertEqual(self.run_check().returncode, 0)
+        data = json.loads((self.statedir / "heartbeat.json").read_text())
+        self.assertEqual(data["status"], "current")
+        self.assertIn("at", data)
+        self.assertEqual(self.run_watchdog().returncode, 0,
+                         "a run just completed; the watchdog must see it")
+
+    def test_dry_run_does_not_refresh_the_heartbeat(self):
+        self.heartbeat(5)
+        before = (self.statedir / "heartbeat.json").read_text()
+        self.run_check("--dry-run")
+        self.assertEqual((self.statedir / "heartbeat.json").read_text(), before,
+                         "a drill must not make a stalled timer look alive")
+
+
 class TimerUnits(unittest.TestCase):
     """The timer is how drift gets reported without anyone remembering to look."""
 
@@ -415,6 +524,21 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("WantedBy=timers.target", body)
         self.assertIn("Persistent=true", body)
         self.assertIn("OnCalendar=", body)
+
+    def test_watchdog_runs_its_own_schedule(self):
+        # A watchdog on the drift timer's own schedule would stop with it.
+        body = WATCHDOG_TIMER.read_text()
+        self.assertIn("OnCalendar=*-*-* *:47:00", body)
+        self.assertIn("Persistent=true", body)
+        drift = TIMER_UNIT.read_text()
+        self.assertIn("*:17:00", drift)
+
+    def test_watchdog_service_asks_for_the_check_and_may_post(self):
+        body = WATCHDOG_SERVICE.read_text()
+        self.assertIn("--watchdog", body)
+        self.assertIn("--max-age 10800", body)
+        self.assertIn("--notify --scheduled", body)
+        self.assertIn("%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py", body)
 
 
 if __name__ == "__main__":

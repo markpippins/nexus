@@ -1,0 +1,21 @@
+[Unit]
+# What this is: the drift timer compares installed mongo-backup files with
+# main every hour. If that timer stops firing — disabled, failed, never
+# started — the tree looks clean from outside: no journal lines, no failures,
+# nothing to see. This unit reads the heartbeat the drift check writes on every
+# completed run and files an incident when it is older than --max-age.
+Description=Report when the hourly mongo-backup drift timer stops completing runs
+Documentation=https://github.com/markpippins/nexus/blob/main/bin/mongo-backup-drift.py
+After=network-online.target
+Wants=network-online.target
+# If the installed checker itself is gone, this unit cannot run either; the
+# same missing-checker reporter covers that case.
+OnFailure=mongo-backup-drift-missing.service
+
+[Service]
+Type=oneshot
+# --max-age 10800 = three missed hourly runs. The drift timer fires at :17 and
+# this one at :47, so a single late or long run does not read as a stall.
+# --notify --scheduled: only a timer run may file the incident.
+ExecStart=/usr/bin/python3 %h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py --repo %h/dev/nexus --watchdog --max-age 10800 --notify --scheduled
+Nice=10
