@@ -35,7 +35,18 @@
 # writes is the WATCHDOG's evidence that the timer is firing. A manual run must
 # not refresh it (that flips a stalled alarm back to OK for up to 45 min), so
 # only this scheduled ExecStart carries the flag. Keep both flags together.
+#
+# NEVER add OnFailure= to this unit. Exit 2 is the alarm's normal verdict for
+# drift, and (on the watchdog unit) for a stall: it fails the unit on purpose so
+# the journal shows it. systemd fires OnFailure= on ANY non-zero exit, so a
+# route here would fire on every drift episode, not on a real crash. This is
+# the trap that bit mongo-backup-drift (#1208): its watchdog exited 1 for a
+# stall, so every stall ran the "checker is missing" unit, and only that unit's
+# ConditionPathExists= stopped a false incident. If a crash needs reporting,
+# add a unit that reads the journal — do not wire OnFailure= here.
+# bin/tests/test_deploy_pin_drift_alarm.py fails if OnFailure= appears.
 [Unit]
+# No OnFailure= here, on purpose — see the note above.
 Description=deploy pin drift alarm (HEAD + tracked python/ digests of /home/codex/deploy/lilac-shadow)
 Documentation=file:///home/codex/dev/nexus/bin/deploy-pin-drift-alarm.py
 After=network.target

@@ -532,5 +532,63 @@ class WatchdogUnitTest(unittest.TestCase):
         self.assertIn(USER_UNIT_PREFIX + "deploy-pin-drift-alarm.service", text)
 
 
+class NoOnFailureRoutingTest(unittest.TestCase):
+    """Exit 2 is a verdict, not a crash — so nothing may be wired to it.
+
+    The alarm exits 2 for drift and the watchdog exits 2 for a stall. systemd
+    fires OnFailure= on any non-zero exit, so a route on either unit would fire
+    on every finding rather than on a failure. Measured 2026-12-12 on
+    mongo-backup-drift (#1208): its watchdog exited 1 for a stall, every stall
+    ran the "checker is missing" unit, and only that unit's ConditionPathExists=
+    stopped a false incident. These two units are one edit away from the same
+    trap, so the edit fails the suite instead of production.
+    """
+
+    UNITS = {
+        "alarm": SERVICE,
+        "watchdog": WATCHDOG_SERVICE,
+    }
+
+    def _onfailure_lines(self, path):
+        return [
+            line.strip()
+            for line in path.read_text().splitlines()
+            if line.strip().startswith("OnFailure")
+        ]
+
+    def test_neither_unit_wires_onfailure(self):
+        for name, path in self.UNITS.items():
+            with self.subTest(unit=name):
+                self.assertEqual(
+                    self._onfailure_lines(path),
+                    [],
+                    f"{name} exits 2 for a normal verdict; OnFailure= would fire on "
+                    "every drift/stall, not on a crash. Report a real crash from the "
+                    "journal instead (see #1208).",
+                )
+
+    def test_the_parsed_unit_has_no_onfailure_either(self):
+        # A stray indented or continued OnFailure= must not slip past the check
+        # above only to be honoured by systemd.
+        for name, path in self.UNITS.items():
+            with self.subTest(unit=name):
+                sections = _parse_unit(path)
+                found = [
+                    key
+                    for section in sections.values()
+                    for key, _value in section
+                    if key == "OnFailure"
+                ]
+                self.assertEqual(found, [], f"{name} must not route exit 2")
+
+    def test_the_comment_warns_against_it(self):
+        # The comment is the part a future editor reads before adding the line.
+        for name, path in self.UNITS.items():
+            with self.subTest(unit=name):
+                text = path.read_text()
+                self.assertIn("NEVER add OnFailure=", text)
+                self.assertIn("#1208", text)
+
+
 if __name__ == "__main__":
     unittest.main()

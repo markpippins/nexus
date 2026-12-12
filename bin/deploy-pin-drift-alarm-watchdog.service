@@ -25,7 +25,18 @@
 #
 # `--post` is the delivery channel and it is not a default (2026-11-28): without
 # it a stall is reported to stdout and the exit code only. Keep it on ExecStart.
+#
+# NEVER add OnFailure= to this unit. Exit 2 is this watchdog's normal verdict for
+# a stall: it found what it exists to find, and fails the unit on purpose so the
+# journal shows it. systemd fires OnFailure= on ANY non-zero exit, so a route
+# here would fire on every stall episode, not on a real crash. That is exactly
+# the trap mongo-backup-drift hit (#1208): its watchdog exited 1 for a stall, so
+# every stall ran the "checker is missing" unit, and only that unit's
+# ConditionPathExists= stopped a false incident. Posting is the alarm; the unit
+# result is a signal, not a trigger.
+# bin/tests/test_deploy_pin_drift_alarm.py fails if OnFailure= appears.
 [Unit]
+# No OnFailure= here, on purpose — see the note above.
 Description=deploy pin drift alarm watchdog (shouts when the quarter-hourly check goes silent)
 Documentation=file:///home/codex/dev/nexus/bin/deploy-pin-drift-alarm.py
 After=network.target
