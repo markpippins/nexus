@@ -13,7 +13,7 @@ installed script was from 2026-11-11 and still carried the fail-open coverage
 gate ("WARNING: ... coverage gate skipped") after the fail-closed fix had
 merged. Nothing reported the difference, because nothing compared the two.
 
-This check compares all SEVEN files the installer writes, including its own
+This check compares all EIGHT files the installer writes, including its own
 installed copy — a merged change to the checker that was never reinstalled is
 reported by the checker:
 
@@ -24,6 +24,7 @@ reported by the checker:
     config/systemd/mongo-backup.timer    -> <unitdir>/mongo-backup.timer
     config/systemd/mongo-backup-drift.service -> <unitdir>/mongo-backup-drift.service
     config/systemd/mongo-backup-drift.timer   -> <unitdir>/mongo-backup-drift.timer
+    config/systemd/mongo-backup-drift-missing.service -> <unitdir>/mongo-backup-drift-missing.service
 
 Usage:
   bin/mongo-backup-drift.py                 # check against origin/main
@@ -80,6 +81,7 @@ FILES = (
     ("config/systemd/mongo-backup.timer", "mongo-backup.timer", "unit"),
     ("config/systemd/mongo-backup-drift.service", "mongo-backup-drift.service", "unit"),
     ("config/systemd/mongo-backup-drift.timer", "mongo-backup-drift.timer", "unit"),
+    ("config/systemd/mongo-backup-drift-missing.service", "mongo-backup-drift-missing.service", "unit"),
 )
 
 

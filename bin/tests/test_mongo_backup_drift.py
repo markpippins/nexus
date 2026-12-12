@@ -40,6 +40,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "bin" / "mongo-backup-drift.py"
 SERVICE_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.service"
 TIMER_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift.timer"
+MISSING_UNIT = REPO / "config" / "systemd" / "mongo-backup-drift-missing.service"
 
 SCRIPT_BODY = "#!/usr/bin/env bash\nlog() { echo \"$*\"; }\n"
 CHECKER_BODY = "#!/usr/bin/env python3\nprint('checker')\n"
@@ -78,6 +79,7 @@ class Drift(unittest.TestCase):
         (self.repo / "config" / "systemd" / "mongo-backup.timer").write_text(TIMER_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup-drift.service").write_text(SERVICE_BODY)
         (self.repo / "config" / "systemd" / "mongo-backup-drift.timer").write_text(TIMER_BODY)
+        (self.repo / "config" / "systemd" / "mongo-backup-drift-missing.service").write_text(SERVICE_BODY)
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("-c", "user.email=t@example.com", "-c", "user.name=t",
@@ -117,7 +119,7 @@ class Drift(unittest.TestCase):
     def install(self, script=SCRIPT_BODY, guard=GUARD_BODY,
                 service=SERVICE_BODY, timer=TIMER_BODY,
                 checker=CHECKER_BODY, drift_service=SERVICE_BODY,
-                drift_timer=TIMER_BODY):
+                drift_timer=TIMER_BODY, missing=SERVICE_BODY):
         (self.libdir / "mongo-backup.sh").write_text(script)
         (self.libdir / "lib" / "drive-guard.sh").write_text(guard)
         (self.libdir / "mongo-backup-drift.py").write_text(checker)
@@ -125,6 +127,7 @@ class Drift(unittest.TestCase):
         (self.unitdir / "mongo-backup.timer").write_text(timer)
         (self.unitdir / "mongo-backup-drift.service").write_text(drift_service)
         (self.unitdir / "mongo-backup-drift.timer").write_text(drift_timer)
+        (self.unitdir / "mongo-backup-drift-missing.service").write_text(missing)
 
     def run_check(self, *extra, ref="HEAD", env=None):
         args = [sys.executable, str(SCRIPT), "--repo", str(self.repo),
@@ -143,14 +146,15 @@ class Drift(unittest.TestCase):
         self.assertIn("current  mongo-backup.sh", r.stdout)
         self.assertIn("current  mongo-backup.service", r.stdout)
 
-    def test_all_seven_installed_files_are_checked(self):
+    def test_all_eight_installed_files_are_checked(self):
         r = self.run_check("--json")
         files = [f["file"] for f in json.loads(r.stdout)["files"]]
         self.assertEqual(files, ["mongo-backup.sh", "lib/drive-guard.sh",
                                  "mongo-backup-drift.py",
                                  "mongo-backup.service", "mongo-backup.timer",
-                                 "mongo-backup-drift.service", "mongo-backup-drift.timer"],
-                         "the installer writes seven files; all must be compared")
+                                 "mongo-backup-drift.service", "mongo-backup-drift.timer",
+                                 "mongo-backup-drift-missing.service"],
+                         "the installer writes eight files; all must be compared")
 
     def test_stale_installed_checker_is_reported(self):
         # The hole this closes: a merged change to the checker that was never
@@ -191,7 +195,7 @@ class Drift(unittest.TestCase):
                       "the report must name the fix")
         # The count has to match what is actually compared: it said "four"
         # after the checker and its units were added to the set.
-        self.assertIn("copies all 7 files", r.stdout)
+        self.assertIn("copies all 8 files", r.stdout)
 
     def test_changed_installed_lib_is_reported(self):
         self.install(guard=GUARD_BODY + "extra() { :; }\n")
@@ -200,6 +204,13 @@ class Drift(unittest.TestCase):
         by_file = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
         self.assertEqual(by_file["lib/drive-guard.sh"], "drift")
         self.assertEqual(by_file["mongo-backup.sh"], "current")
+
+    def test_changed_missing_report_unit_is_reported(self):
+        self.install(missing="[Service]\nExecStart=/bin/true\n")
+        r = self.run_check("--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        statuses = {f["file"]: f["status"] for f in json.loads(r.stdout)["files"]}
+        self.assertEqual(statuses["mongo-backup-drift-missing.service"], "drift")
 
     def test_changed_installed_service_unit_is_reported(self):
         # A merge can change how the job runs (argv, env, timeout) without
@@ -257,8 +268,7 @@ class Drift(unittest.TestCase):
         r = subprocess.run(args, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         statuses = [f["status"] for f in json.loads(r.stdout)["files"]]
-        self.assertEqual(statuses, ["current", "current", "current",
-                                    "missing", "missing", "missing", "missing"])
+        self.assertEqual(statuses, ["current", "current", "current"] + ["missing"] * 5)
 
     # -- tooling failure ---------------------------------------------------
     def test_unknown_ref_is_a_tooling_failure_not_drift(self):
@@ -365,10 +375,40 @@ class TimerUnits(unittest.TestCase):
         self.assertIn("%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py", line)
         self.assertIn("--repo %h/dev/nexus", line)
         self.assertNotIn("%h/dev/nexus/bin/mongo-backup-drift.py", line)
-        cond = [l for l in SERVICE_UNIT.read_text().splitlines()
-                if l.startswith("ConditionPathExists=")]
-        self.assertEqual(cond, ["ConditionPathExists=%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py"],
-                         "the condition must guard the same path the unit execs")
+
+    def test_service_has_no_existence_condition(self):
+        # A ConditionPathExists on the checker made a deleted checker a silent
+        # skip: the timer stayed healthy while comparing nothing. Absence must
+        # fail the run so OnFailure can report it.
+        body = SERVICE_UNIT.read_text()
+        directives = [l for l in body.splitlines() if l.startswith("ConditionPathExists=")]
+        self.assertEqual(directives, [], "a condition here turns a missing checker into a silent skip")
+        self.assertIn("OnFailure=mongo-backup-drift-missing.service", body)
+
+    def test_clean_run_clears_the_missing_marker(self):
+        body = SERVICE_UNIT.read_text()
+        self.assertIn("ExecStartPost=/bin/rm -f %t/mongo-backup-drift-missing.reported", body,
+                      "a restored checker must be able to report again after a reboot-free fix")
+
+    def test_missing_checker_unit_only_fires_when_the_file_is_gone(self):
+        body = MISSING_UNIT.read_text()
+        self.assertIn("ConditionPathExists=!%h/.local/lib/nexus/mongo-backup/mongo-backup-drift.py", body,
+                      "an ordinary drift (rc 1) must not be misreported as a missing checker")
+
+    def test_missing_checker_unit_posts_one_incident_per_boot(self):
+        body = MISSING_UNIT.read_text()
+        self.assertIn("ConditionPathExists=!%t/mongo-backup-drift-missing.reported", body)
+        self.assertIn("ExecStartPost=/usr/bin/touch %t/mongo-backup-drift-missing.reported", body)
+
+    def test_missing_checker_unit_posts_without_any_installed_script(self):
+        body = MISSING_UNIT.read_text()
+        self.assertIn("ExecStart=/usr/bin/curl ", body)
+        self.assertIn("source:mongo-backup-drift", body)
+        self.assertIn("to:sysadmin", body)
+        execstart = [l for l in body.splitlines() if l.startswith("ExecStart=")]
+        self.assertEqual(len(execstart), 1)
+        self.assertTrue(execstart[0].startswith("ExecStart=/usr/bin/curl "),
+                        "the report must be curl itself, not a script that may be missing")
 
     def test_timer_is_enabled_and_persistent(self):
         body = TIMER_UNIT.read_text()
