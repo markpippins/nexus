@@ -24,6 +24,7 @@
 #     ~/.config/systemd/user/mongo-backup.{service,timer}
 #     ~/.config/systemd/user/mongo-backup-drift.{service,timer}
 #     ~/.config/systemd/user/mongo-backup-drift-missing.service
+#     ~/.config/systemd/user/mongo-backup-drift-watchdog.{service,timer}
 #
 # The drift checker is installed here too, and it compares its own installed
 # copy: a change to bin/mongo-backup-drift.py that is merged but not installed
@@ -89,6 +90,8 @@ install_one "$REPO_ROOT/config/systemd/mongo-backup.timer"   "$UNIT_DIR/mongo-ba
 install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.service" "$UNIT_DIR/mongo-backup-drift.service" 0644
 install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.timer"   "$UNIT_DIR/mongo-backup-drift.timer"   0644
 install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-missing.service" "$UNIT_DIR/mongo-backup-drift-missing.service" 0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-watchdog.service" "$UNIT_DIR/mongo-backup-drift-watchdog.service" 0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-watchdog.timer"   "$UNIT_DIR/mongo-backup-drift-watchdog.timer"   0644
 
 if [ "$DRY_RUN" = 1 ]; then
     say "dry run: nothing written, no daemon-reload, no timer change"
@@ -104,11 +107,14 @@ if [ "$RELOAD" = 1 ]; then
 fi
 
 if [ "$ENABLE" = 1 ]; then
-    systemctl --user enable --now mongo-backup.timer mongo-backup-drift.timer
+    systemctl --user enable --now mongo-backup.timer mongo-backup-drift.timer \
+        mongo-backup-drift-watchdog.timer
     say "timers armed:"
-    systemctl --user list-timers mongo-backup.timer mongo-backup-drift.timer --no-pager | sed 's/^/    /'
+    systemctl --user list-timers mongo-backup.timer mongo-backup-drift.timer \
+        mongo-backup-drift-watchdog.timer --no-pager | sed 's/^/    /'
 else
-    say "next: systemctl --user enable --now mongo-backup.timer mongo-backup-drift.timer"
+    say "next: systemctl --user enable --now mongo-backup.timer "\
+"mongo-backup-drift.timer mongo-backup-drift-watchdog.timer"
 fi
 
 say "done"

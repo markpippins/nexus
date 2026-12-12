@@ -464,7 +464,9 @@ class Units(unittest.TestCase):
             self.assertTrue(os.access(checker, os.X_OK), "drift checker not executable")
             for unit in ("mongo-backup.service", "mongo-backup.timer",
                          "mongo-backup-drift.service", "mongo-backup-drift.timer",
-                         "mongo-backup-drift-missing.service"):
+                         "mongo-backup-drift-missing.service",
+                         "mongo-backup-drift-watchdog.service",
+                         "mongo-backup-drift-watchdog.timer"):
                 self.assertTrue(os.path.isfile(os.path.join(cfg, "systemd", "user", unit)), unit)
 
             # The installed layout must actually run from where it was installed.
