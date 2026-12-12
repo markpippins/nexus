@@ -486,6 +486,36 @@ class Units(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_installer_seeds_a_heartbeat_once(self):
+        """A fresh install must not page: seed the baseline. But a reinstall
+        must never refresh it — that would hide a stalled timer."""
+        installer = REPO / "bin" / "install-mongo-backup.sh"
+        tmp = tempfile.mkdtemp(prefix="mongohb-")
+        try:
+            env = dict(os.environ, HOME=tmp,
+                       XDG_CONFIG_HOME=os.path.join(tmp, "cfg"),
+                       MONGO_BACKUP_LIBDIR=os.path.join(tmp, "lib"))
+            r = subprocess.run(["bash", str(installer), "--no-reload"],
+                               capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            hb = os.path.join(tmp, ".cache", "mongo-backup-drift", "heartbeat.json")
+            self.assertTrue(os.path.isfile(hb),
+                            "fresh install must seed the watchdog baseline")
+            with open(hb) as fh:
+                self.assertIn("at", json.load(fh))
+
+            stamp = "2020-01-01T00:00:00Z"
+            with open(hb, "w") as fh:
+                json.dump({"at": stamp, "status": "current"}, fh)
+            r2 = subprocess.run(["bash", str(installer), "--no-reload"],
+                                capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            with open(hb) as fh:
+                self.assertEqual(json.load(fh)["at"], stamp,
+                                 "reinstall must not refresh the heartbeat")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_dump_never_attempts_oplog_on_a_standalone(self):
         body = SCRIPT_SRC.read_text()
         self.assertNotIn("--oplog", body,

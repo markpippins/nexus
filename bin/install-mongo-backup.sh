@@ -98,6 +98,19 @@ if [ "$DRY_RUN" = 1 ]; then
     exit 0
 fi
 
+# Liveness baseline. The watchdog ages the heartbeat the drift check writes on
+# every run; with none on disk a FRESH install would report "never completed a
+# run" at the first :47 and page for a timer that was simply not due yet. Seed
+# it once — never overwrite, because an existing heartbeat is the timer's own
+# evidence and rewriting it here would hide a real stall.
+STATE_DIR="${MONGO_BACKUP_STATE_DIR:-$HOME/.cache/mongo-backup-drift}"
+install -d "$STATE_DIR"
+if [ ! -f "$STATE_DIR/heartbeat.json" ]; then
+    printf '{"at":"%s","status":"installed"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > "$STATE_DIR/heartbeat.json"
+    say "seeded $STATE_DIR/heartbeat.json (baseline for the watchdog)"
+fi
+
 if [ "$RELOAD" = 1 ]; then
     if systemctl --user daemon-reload 2>/dev/null; then
         say "systemctl --user daemon-reload ok"
