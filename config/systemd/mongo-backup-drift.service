@@ -22,6 +22,14 @@ Wants=network-online.target
 # turned a deleted checker into a silent skip: the timer stayed "fine" while
 # nothing compared anything. Without it the unit runs, fails on the missing
 # file, and OnFailure routes the failure to a unit that files an incident.
+#
+# That route is safe only because the checker no longer fails for a VERDICT.
+# A drift is reported (exit 0) and the incident is the alarm; exit 1 is kept
+# for "a drift needed an incident and the post failed", plus a start failure
+# when the nested checker is gone (203/EXEC). Exiting 1 for a drift is the
+# trap #1208 fixed on the watchdog: every drift episode ran this OnFailure
+# route and only the missing unit's ConditionPathExists= stopped a false
+# "checker is missing" incident. Do not reintroduce it.
 OnFailure=mongo-backup-drift-missing.service
 
 [Service]

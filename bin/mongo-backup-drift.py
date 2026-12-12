@@ -49,9 +49,19 @@ state file, so a timer every hour does not file the same incident 24 times a
 day. The state clears when the copies match again, so the next drift is new.
 
 Exit codes:
-  0  every installed file matches the ref
-  1  drift, or a file that should be installed is missing
+  0  every installed file matches the ref, OR drift was found and handled
+     (reported once, already reported, not asked to post, or a dry run)
+  1  a drift needed an incident and the post failed
   2  git or tooling failure (the check could not answer the question)
+
+A drift is an ANSWER, not a crash. The unit carries
+OnFailure=mongo-backup-drift-missing.service, and systemd fires OnFailure on
+ANY non-zero exit, so exiting 1 for a drift sent every drift episode to the
+"checker is missing" reporter; only that unit's ConditionPathExists= stopped a
+false incident. Measured 2026-12-12: the same trap as the watchdog (#1208).
+The unit now fails only when the run could not do its job, which leaves
+OnFailure for the case it was written for: the installed checker is gone and
+ExecStart cannot start (203/EXEC). The incident post is the alarm.
 
 `--watchdog` has its own contract, because systemd reads a non-zero exit as a
 unit failure and fires `OnFailure=` on it. A stall is an ANSWER, not a crash:
@@ -496,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     status = "drift" if drifted else "current"
     text = render_text(args.ref, sha, date, files, base_dirs["lib"], base_dirs["unit"])
 
+    post_failed = False
     if args.dry_run:
         # Report only. No post and no state write, so a drill leaves no trace
         # that could suppress the next real report (or fake one now).
@@ -512,6 +523,10 @@ def main(argv: list[str] | None = None) -> int:
             print("mongo-backup-drift: drift already reported for this state; not posting again")
         elif post_incident(text, files):
             save_state(state_dir, digest, text)
+        else:
+            # The only failure worth a failed unit: a drift we could not report.
+            # No state is saved, so the next run tries again.
+            post_failed = True
 
     if not args.dry_run:
         # Evidence for the liveness check: a completed run, whatever its verdict.
@@ -529,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
         }, indent=2))
     else:
         print(text)
-    return 0 if status == "current" else 1
+    return 1 if post_failed else 0
 
 
 if __name__ == "__main__":
