@@ -189,6 +189,9 @@ class Drift(unittest.TestCase):
         self.assertIn("mongo-backup.sh", r.stdout)
         self.assertIn("bin/install-mongo-backup.sh", r.stdout,
                       "the report must name the fix")
+        # The count has to match what is actually compared: it said "four"
+        # after the checker and its units were added to the set.
+        self.assertIn("copies all 7 files", r.stdout)
 
     def test_changed_installed_lib_is_reported(self):
         self.install(guard=GUARD_BODY + "extra() { :; }\n")
