@@ -9,11 +9,11 @@ Multi-framework Java platform tier encompassing **Spring Boot**, **Quarkus**, an
 
 | Setting | Standard | Notes |
 | :--- | :--- | :--- |
-| **Java Target** | `21` | Exception: `jvm/helidon/user-access-service` targets Java `17` for Helidon MP compatibility |
+| **Java Target** | `21` | Set reactor-wide (`jvm/pom.xml`, `jvm/spring/pom.xml`, and each standalone module pom) |
 | **Build Tool** | System `mvn` (`Maven 3.9.x`) | Root reactor is `jvm/pom.xml` (note: `./mvnw` exists only inside `spring/service-broker/tackle-registry-service`) |
-| **Spring Boot** | `3.5.0` (`3.4.0` on `nexus-core` & `peb-kernel`) | Spring Cloud `2025.0.0` |
-| **Quarkus / Helidon** | Quarkus `3.15.1` · Helidon MP `4.3.2` | Multi-framework gateway & authentication parity |
-| **Ballerina Sibling** | Swan Lake `2201.13.1` (`../ballerina/`) | External CI/QA API moat on `:9095`–`:9097` (moved out of `jvm/` to repo root `ballerina/`) |
+| **Spring Boot** | Pinned per POM | `jvm/spring/pom.xml` pins the broker `spring-boot.version` and `spring-cloud.version`; `nexus-core`, `peb-kernel` and `tackle-registry-service` each declare their own `spring-boot-starter-parent` |
+| **Quarkus / Helidon** | Pinned per module | `jvm/quarkus/broker-gateway` pins `quarkus.platform.version`; `jvm/helidon/user-access-service` inherits parent `helidon-mp` |
+| **Ballerina Sibling** | Swan Lake (`../ballerina/`) | External CI/QA API moat on `:9095`–`:9097` (moved out of `jvm/` to repo root `ballerina/`) |
 
 ---
 
