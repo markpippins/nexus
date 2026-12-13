@@ -223,8 +223,8 @@ class TestPtyLaunch:
         payload = wrapped[wrapped.index("-c") + 1]
         assert "--model" in payload and "line1" in payload
 
-    def test_zero_cap_disables_the_timeout(self):
-        wrapped = asr.pty_wrapper(["/bin/true"], "/tmp/a.log", max_runtime=0)
+    def test_zero_cap_disables_the_timeout(self, tmp_path):
+        wrapped = asr.pty_wrapper(["/bin/true"], str(tmp_path / "a.log"), max_runtime=0)
         assert wrapped[0] == "script"
 
     def test_agent_log_path_names_the_role_and_time(self):
@@ -772,6 +772,11 @@ def _lifecycle_dirs(monkeypatch, tmp_path):
     return logs
 
 
+def _transcript(tmp_path):
+    """Per-test transcript path — never a shared, world-writable location."""
+    return str(tmp_path / "agent.log")
+
+
 def _sleep(seconds=30):
     return subprocess.Popen(["sleep", str(seconds)], start_new_session=True)
 
@@ -789,10 +794,10 @@ class TestDetachedAgentLifecycle:
         proc = _sleep()
         try:
             asr.register_agent_run(
-                proc.pid, "planner", 7, "/tmp/x.log",
-                now=datetime.now(timezone.utc) - timedelta(hours=2),
+                proc.pid, "planner", 7, _transcript(tmp_path),
+                now=NOW - timedelta(hours=2),
             )
-            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5)
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
             assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
             assert sweep["reaped"][0]["role"] == "planner"
             assert sweep["reaped"][0]["stopped"] is True
@@ -807,8 +812,8 @@ class TestDetachedAgentLifecycle:
         _lifecycle_dirs(monkeypatch, tmp_path)
         proc = _sleep()
         try:
-            asr.register_agent_run(proc.pid, "planner", 7, "/tmp/x.log")
-            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5)
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
             assert sweep["reaped"] == []
             assert sweep["kept"] == 1
             assert proc.poll() is None
@@ -822,8 +827,8 @@ class TestDetachedAgentLifecycle:
         _lifecycle_dirs(monkeypatch, tmp_path)
         proc = _sleep()
         try:
-            asr.register_agent_run(proc.pid, "critic", 9, "/tmp/x.log")
-            sweep = asr.reap_stale_agents(max_runtime=0, grace=5)
+            asr.register_agent_run(proc.pid, "critic", 9, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=0, grace=5, now=NOW)
             assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
             assert proc.poll() is not None or proc.wait(timeout=10) is not None
         finally:
@@ -834,8 +839,8 @@ class TestDetachedAgentLifecycle:
         _lifecycle_dirs(monkeypatch, tmp_path)
         proc = _sleep(0)
         proc.wait(timeout=10)
-        asr.register_agent_run(proc.pid, "planner", 7, "/tmp/x.log")
-        sweep = asr.reap_stale_agents(max_runtime=5400, grace=1)
+        asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+        sweep = asr.reap_stale_agents(max_runtime=5400, grace=1, now=NOW)
         assert sweep["reaped"] == [] and sweep["kept"] == 0
         assert not os.path.exists(asr.agent_run_path(proc.pid))
 
@@ -846,10 +851,10 @@ class TestDetachedAgentLifecycle:
         other = logs / "unrelated.log"
         for path in (old, new, other):
             path.write_text("x")
-        ancient = (datetime.now(timezone.utc) - timedelta(days=30)).timestamp()
+        ancient = (NOW - timedelta(days=30)).timestamp()
         os.utime(old, (ancient, ancient))
         os.utime(other, (ancient, ancient))
-        assert asr.prune_agent_logs(retention_days=14) == 1
+        assert asr.prune_agent_logs(retention_days=14, now=NOW) == 1
         assert not old.exists()
         assert new.exists() and other.exists()
 
@@ -857,7 +862,7 @@ class TestDetachedAgentLifecycle:
         _lifecycle_dirs(monkeypatch, tmp_path)
         proc = _sleep()
         try:
-            asr.register_agent_run(proc.pid, "planner", 7, "/tmp/x.log")
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
             assert asr.live_agent_run("planner")["pid"] == proc.pid
             assert asr.live_agent_run("builder") is None
         finally:
@@ -872,7 +877,7 @@ class TestDetachedAgentLifecycle:
         )
         proc = _sleep()
         try:
-            asr.register_agent_run(proc.pid, "planner", 7, "/tmp/x.log")
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
             runner = _TickRunner([_tick_entry()], _TaskConn(SONAR_ROW))
             summary = runner.evaluate_tick(shadow=False)
             assert summary["skipped_busy"] == 1
