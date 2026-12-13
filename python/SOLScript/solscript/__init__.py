@@ -27,6 +27,21 @@ from .state_bridge import (
     evaluate_candidate_state_members,
     evaluate_state_members,
 )
+from .shrapnel_concept_bridge import (
+    KNOWN_DIVERGENCES as SHRAPNEL_CONCEPT_BRIDGE_DIVERGENCES,
+    POC_FIELDS as SHRAPNEL_POC_FIELDS,
+    SOLSCRIPT_VALUE_TYPE_BY_VALUE_TYPE,
+    VALUE_TYPE_BY_FIELD_TYPE_CODE,
+    AssertionResult as ShrapnelFactAssertionResult,
+    FactAttributeRead as ShrapnelFactAttributeRead,
+    ShrapnelObjectFact,
+    evaluate_shrapnel_fact_assertion,
+    read_shrapnel_fact_attribute,
+    shrapnel_fact_attribute_true,
+    shrapnel_fact_matches,
+    solscript_value_type,
+    value_type_for_field_type_code,
+)
 from .database_loader import DatabaseLoader
 from .events import (
     KEYCHAIN_EVENT_SCHEMA_VERSION,
@@ -89,6 +104,20 @@ __all__ = [
     "Query",
     "TransactionContext",
     "DatabaseLoader",
+    # Shrapnel concept bridge POC (plan 0015)
+    "ShrapnelObjectFact",
+    "ShrapnelFactAttributeRead",
+    "ShrapnelFactAssertionResult",
+    "SHRAPNEL_POC_FIELDS",
+    "SHRAPNEL_CONCEPT_BRIDGE_DIVERGENCES",
+    "VALUE_TYPE_BY_FIELD_TYPE_CODE",
+    "SOLSCRIPT_VALUE_TYPE_BY_VALUE_TYPE",
+    "value_type_for_field_type_code",
+    "solscript_value_type",
+    "read_shrapnel_fact_attribute",
+    "shrapnel_fact_attribute_true",
+    "shrapnel_fact_matches",
+    "evaluate_shrapnel_fact_assertion",
     "BRIDGE_SCHEMA_VERSION",
     "BridgeFieldSlice",
     "BridgeReadResult",

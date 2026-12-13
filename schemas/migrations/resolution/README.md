@@ -18,6 +18,7 @@ This is the tracked copy that gets applied to the `nexus` database's
 | `resolution_schema_consolidated.sql` | Base full schema dump (pg_dump); apply the post-dump v28-v33 chain below to reach the current live contract |
 | `resolution_data_consolidated.sql` | Full data dump (pg_dump) — **current canonical seed data** |
 | `resolution_migration_v{3,4,5,6,7,11,12,13,17,18,19,20,21,22,23,23b,24b,28,29,30,31,32,33,34,35,36,37,38,39}.sql` | Incremental migrations (v3 → v39) |
+| `resolution_migration_v40_shrapnel_concept_bridge_poc.sql` | Plan 0015 POC: bounded `ShrapnelFact` field→`concept_attribute` mapping, live EAV read-through function bindings, `concept_membership` propositions, and the one-fact assertion binder. Requires shrapnel migration `0011_resolution_fact_view.sql`. See `shrapnel_bridge_poc.md`. |
 | `resolution_evaluate_proposition_v1.sql` | Proposition evaluation function (disposition fast path) |
 | `resolution_comparator_v1.sql` | Cross-representation disagreement detection (`detect_disagreement`) |
 | `resolution_authority_resolution_v1.sql` | Authority resolution via verified statement |
