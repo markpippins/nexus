@@ -3193,10 +3193,16 @@ class DBAdapter:
         Existing open child tickets are updated only when their plan, objective,
         and parent match this implementation. A ticket already claimed with a
         different criterion is left untouched and reported as not enforced.
+
+        Terminal reviewer child tickets (status != 'open') are accepted as
+        enforced when the plan already carries a REVIEW_PASS or CRITIQUE_PASS
+        receipt issued at or after the child ticket was created; the review
+        already concluded under the criteria that existed at the time, so the
+        settlement counts as enforced.
         """
         with self._get_connection() as conn:
             row = conn.execute(
-                """SELECT id, status, completion_criteria
+                """SELECT id, status, completion_criteria, created_at
                    FROM tickets
                    WHERE plan_id = %s AND role = 'reviewer'
                      AND objective = %s
@@ -3206,11 +3212,22 @@ class DBAdapter:
             ).fetchone()
             if not row:
                 return False
-            ticket_id, status, current_criteria = row
+            ticket_id, status, current_criteria, ticket_created_at = row
             if current_criteria == completion_criteria:
                 return True
             if status != "open":
-                return False
+                # Terminal child: enforce only if a review verdict receipt
+                # (REVIEW_PASS or CRITIQUE_PASS) was issued at or after
+                # the child ticket was created.
+                receipt = conn.execute(
+                    """SELECT 1 FROM nebula.receipts_unified
+                       WHERE plan_id = %s
+                         AND type IN ('REVIEW_PASS', 'CRITIQUE_PASS')
+                         AND created_at >= %s
+                       LIMIT 1""",
+                    (plan_id, ticket_created_at),
+                ).fetchone()
+                return receipt is not None
             updated = conn.execute(
                 """UPDATE tickets SET completion_criteria = %s, last_activity = NOW()
                    WHERE id = %s AND status = 'open'""",
