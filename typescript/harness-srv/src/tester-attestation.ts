@@ -1,0 +1,351 @@
+/**
+ * tester-attestation.ts — a tester run files its own attestation record.
+ *
+ * Measured 2026-12-13 (PR #1211): the tester job verified the PR and printed
+ * "Verdict: APPROVED", but nothing wrote it to nebula. The merge gate looks
+ * for a tester attestation ROW, so a second tester run had to be started just
+ * to run `post-agent-record.py` with the right tags. The verification was
+ * done twice and the record was still written by a separate process — the
+ * exact hand-off this module removes.
+ *
+ * The harness files the record at the end of the run, and it reads the facts
+ * from GitHub itself rather than from the run's prose:
+ *
+ *   - PR number  — from the caller's prompt ("PR #1211", "pull/1211", "gate:1211")
+ *   - verdict    — from the run's own output; the LAST declaration wins, so a
+ *                  body that quotes an earlier verdict and then states its own
+ *                  is read the way a human reads it (same rule as merge_pr.py)
+ *   - head SHA   — `gh pr view <n> --json headRefOid`, never typed by the model
+ *   - rollup     — every check completed and passing, or nothing is filed
+ *   - CI run id  — `gh run list --commit <head>`, preferring the test suite
+ *
+ * A run that prints no readable verdict, names no PR, or ends at a head whose
+ * rollup is not green files NOTHING. A record is evidence the gate reads; a
+ * guessed one would merge on fiction, which is the failure the gate exists to
+ * stop. Failures are returned, never thrown, so a filing problem cannot turn
+ * a good verification into a failed job.
+ *
+ * Duplicate rows for one (pr, head) are retired by nebula-srv at write time
+ * (typescript/nebula-srv/src/attestation-idempotency.ts), so retries need no
+ * de-duplication here.
+ */
+
+import { execFile } from "child_process";
+import { promisify } from "util";
+
+const execFileAsync = promisify(execFile) as unknown as (
+  file: string,
+  args: string[],
+  options: Record<string, unknown>
+) => Promise<{ stdout: string; stderr: string }>;
+
+/** The verdict words the merge gate can read (bin/merge_pr.py). */
+const REJECTING_VERDICTS = new Set([
+  "rejected", "reject", "blocked", "failed", "fail",
+  "change requested", "changes requested",
+]);
+const APPROVING_VERDICTS = new Set([
+  "approved", "approve", "passed", "pass", "accepted", "accept",
+]);
+const HOLD_VERDICTS = new Set(["hold", "on hold"]);
+
+export type AttestationVerdict = "approved" | "rejected" | "hold";
+
+// Label-anchored, like the gate: only an explicit `verdict: <word>` counts, so
+// prose such as "no verdict needed" or a field named `verdictCount` is not
+// mistaken for a judgement.
+const VERDICT_LABEL_RE =
+  /\bverdict\b[\s*_`]*[:=\-–—]{1,2}[\s_*`]*`?([A-Za-z][A-Za-z_-]{1,40}(?:\s+requested)?)/gi;
+
+/**
+ * The last verdict the run DECLARED, normalized, or null.
+ *
+ * A recognized declaration outranks an unrecognized one for the same reason as
+ * the gate: prose can put the label in front of any word ("verdict:
+ * classifyLadder") and must not shadow the row's own "Verdict: approved".
+ */
+export function extractVerdict(text: string | null | undefined): AttestationVerdict | null {
+  if (!text) return null;
+  let lastRecognized: string | null = null;
+  let lastAny: string | null = null;
+  for (const match of String(text).matchAll(VERDICT_LABEL_RE)) {
+    const token = match[1].trim().toLowerCase().replace(/\s+/g, " ");
+    lastAny = token;
+    if (
+      REJECTING_VERDICTS.has(token) ||
+      APPROVING_VERDICTS.has(token) ||
+      HOLD_VERDICTS.has(token)
+    ) {
+      lastRecognized = token;
+    }
+  }
+  const chosen = lastRecognized ?? lastAny;
+  if (chosen === null) return null;
+  if (APPROVING_VERDICTS.has(chosen)) return "approved";
+  if (REJECTING_VERDICTS.has(chosen)) return "rejected";
+  if (HOLD_VERDICTS.has(chosen)) return "hold";
+  return null;
+}
+
+// PR references a verification prompt actually carries. `pr:`/`gate:` are the
+// tag spellings; the rest are how a person writes it.
+const PR_PATTERNS = [
+  /\bpull request\s*#(\d{1,6})\b/i,
+  /\bPR\s*#(\d{1,6})\b/i,
+  /\bpull\/(\d{1,6})\b/i,
+  /\b(?:gate|pr):(\d{1,6})\b/i,
+  /(?:^|\s)#(\d{1,6})\b/,
+];
+
+/** The first PR number the text names, or null. */
+export function extractPrNumber(text: string | null | undefined): number | null {
+  if (!text) return null;
+  for (const pattern of PR_PATTERNS) {
+    const match = pattern.exec(String(text));
+    if (match) return parseInt(match[1], 10);
+  }
+  return null;
+}
+
+/** Facts read from GitHub for one head: the gate verifies each of them. */
+export interface CiEvidence {
+  head: string;
+  checkCount: number;
+  runId: string;
+  runName: string;
+}
+
+/** `gh <args>` in a directory, returning stdout. Injected so tests need no git. */
+export type GhRunner = (args: string[], cwd: string) => Promise<string>;
+
+const defaultGhRunner: GhRunner = async (args, cwd) => {
+  const { stdout } = await execFileAsync("gh", args, {
+    cwd,
+    timeout: 30_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return stdout;
+};
+
+function rollupEntryPassed(entry: any): boolean {
+  // CheckRun carries status/conclusion; a StatusContext carries state. The
+  // gate accepts SUCCESS/SKIPPED/NEUTRAL conclusions, so a path-filtered job
+  // that reported `skipping` is not a reason to withhold the record.
+  if (entry && typeof entry.status === "string") {
+    return (
+      entry.status === "COMPLETED" &&
+      ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(String(entry.conclusion).toUpperCase())
+    );
+  }
+  return String(entry?.state ?? "").toUpperCase() === "SUCCESS";
+}
+
+/**
+ * Head, rollup size and a successful workflow run id for the PR head — or
+ * null when the head cannot be read or the rollup is not fully green.
+ *
+ * A pending rollup returns null on purpose: "the checks finished and passed"
+ * is one of the claims the record makes, and filing it early would make that
+ * claim false at the moment it was written.
+ */
+export async function gatherCiEvidence(
+  pr: number,
+  cwd: string,
+  gh: GhRunner = defaultGhRunner
+): Promise<CiEvidence | null> {
+  const view = JSON.parse(
+    await gh(
+      ["pr", "view", String(pr), "--json", "headRefOid,statusCheckRollup"],
+      cwd
+    )
+  ) as { headRefOid?: string; statusCheckRollup?: any[] };
+  const head = String(view?.headRefOid ?? "").trim().toLowerCase();
+  const rollup = Array.isArray(view?.statusCheckRollup) ? view.statusCheckRollup : [];
+  if (!/^[0-9a-f]{7,40}$/.test(head) || rollup.length === 0) return null;
+  if (!rollup.every(rollupEntryPassed)) return null;
+
+  const runs = JSON.parse(
+    await gh(
+      [
+        "run", "list", "--commit", head, "--limit", "50",
+        "--json", "databaseId,name,status,conclusion",
+      ],
+      cwd
+    )
+  ) as Array<{ databaseId?: number; name?: string; status?: string; conclusion?: string }>;
+  const successes = (Array.isArray(runs) ? runs : []).filter(
+    (run) => run.status === "completed" && run.conclusion === "success" && run.databaseId
+  );
+  if (successes.length === 0) return null;
+  // Prefer the run that actually runs tests; a lint or docs run proves less.
+  // `\btests?\b` and not `/test/i`: the loose form matched the name of an
+  // unrelated workflow that merely contains the word "tester" (drill against
+  // PR #1211 on 2026-12-13 picked "… (tester) via Corrected Template").
+  const run =
+    successes.find((candidate) => /\btests?\b/i.test(String(candidate.name ?? ""))) ??
+    successes[0];
+  return {
+    head,
+    checkCount: rollup.length,
+    runId: String(run.databaseId),
+    runName: String(run.name ?? "workflow"),
+  };
+}
+
+/** The agent-record payload the gate reads. Shape mirrors post-agent-record.py. */
+export interface AttestationRecord {
+  recordType: string;
+  role: string;
+  title: string;
+  content: string;
+  tags: string[];
+  level: number;
+  visibilityScope: string;
+  model: string | null;
+  harnessJobId: string;
+}
+
+const VERDICT_WORD: Record<AttestationVerdict, string> = {
+  approved: "APPROVED",
+  rejected: "REJECTED",
+  hold: "HOLD",
+};
+
+/**
+ * Build the record from verified facts.
+ *
+ * The body states, once, the four things merge_pr.py checks: the policy line,
+ * the verdict, the `head SHA` token, the rollup count ("N checks") and a
+ * "CI run <id>" line. The count must be the ONLY `<number> checks` phrase in
+ * the text — the gate reads the first one it finds.
+ */
+export function buildAttestation(
+  evidence: CiEvidence,
+  verdict: AttestationVerdict,
+  pr: number,
+  jobId: string,
+  model: string | null
+): AttestationRecord {
+  const short = evidence.head.slice(0, 8);
+  return {
+    recordType: "assessment",
+    role: "tester",
+    level: 1,
+    visibilityScope: "all",
+    model,
+    harnessJobId: jobId,
+    // The FULL head in the title, not the 8-char short form: the gate's
+    // `head <sha>` reader takes the first token it finds, so a short form here
+    // would be the one it quotes when a cited run disagrees.
+    title: `Tester attestation PR #${pr} (head ${evidence.head}): ${VERDICT_WORD[verdict]}`,
+    tags: [
+      "type:approval",
+      "status:done",
+      `gate:${pr}`,
+      `pr:${pr}`,
+      `head:${short}`,
+      "policy:attestation/v2",
+    ],
+    content: [
+      "policy: attestation/v2",
+      `verdict: ${verdict}`,
+      `head SHA ${evidence.head}`,
+      `Rollup at ${short}: ${evidence.checkCount} checks, all completed.`,
+      `CI run ${evidence.runId} — ${evidence.runName}, conclusion success at this head.`,
+      "",
+      `Filed by harness-srv job ${jobId} from the verdict this tester run printed. ` +
+        "The head, rollup and CI run were read from GitHub by the harness, not taken from the run's text.",
+    ].join("\n"),
+  };
+}
+
+export type PostRecord = (
+  nebulaUrl: string,
+  body: AttestationRecord
+) => Promise<{ id?: string }>;
+
+const defaultPostRecord: PostRecord = async (nebulaUrl, body) => {
+  const response = await fetch(`${nebulaUrl.replace(/\/+$/, "")}/api/agent-records`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`POST /api/agent-records failed: HTTP ${response.status} ${text.slice(0, 300)}`);
+  }
+  return (await response.json()) as { id?: string };
+};
+
+export interface FileAttestationParams {
+  role: string;
+  /** The caller's prompt: where the PR reference comes from. */
+  prompt: string;
+  /** The run's output: where the verdict comes from. */
+  output: string;
+  /** Directory the run used; `gh` runs here. */
+  cwd: string;
+  jobId: string;
+  nebulaUrl: string;
+  model?: string | null;
+  gh?: GhRunner;
+  post?: PostRecord;
+}
+
+export type FileAttestationResult =
+  | { filed: true; recordId: string; pr: number; head: string; verdict: AttestationVerdict }
+  | { filed: false; reason: string };
+
+/**
+ * File the tester run's attestation, or explain why nothing was filed.
+ *
+ * Never throws: the caller logs the result and the job keeps its own verdict.
+ */
+export async function fileTesterAttestation(
+  params: FileAttestationParams
+): Promise<FileAttestationResult> {
+  if (String(params.role ?? "").toLowerCase() !== "tester") {
+    return { filed: false, reason: "role is not tester" };
+  }
+  const pr = extractPrNumber(params.prompt) ?? extractPrNumber(params.output);
+  if (pr === null) {
+    return { filed: false, reason: "no PR reference in the prompt or output" };
+  }
+  const verdict = extractVerdict(params.output);
+  if (verdict === null) {
+    return { filed: false, reason: "the run printed no readable verdict" };
+  }
+
+  let evidence: CiEvidence | null;
+  try {
+    evidence = await gatherCiEvidence(pr, params.cwd, params.gh ?? defaultGhRunner);
+  } catch (error: any) {
+    return { filed: false, reason: `CI evidence lookup failed: ${error?.message ?? error}` };
+  }
+  if (evidence === null) {
+    return {
+      filed: false,
+      reason: `no green rollup and successful run at the head of PR #${pr} (nothing filed)`,
+    };
+  }
+
+  const record = buildAttestation(
+    evidence,
+    verdict,
+    pr,
+    params.jobId,
+    params.model ?? null
+  );
+  try {
+    const response = await (params.post ?? defaultPostRecord)(params.nebulaUrl, record);
+    return {
+      filed: true,
+      recordId: String(response?.id ?? ""),
+      pr,
+      head: evidence.head,
+      verdict,
+    };
+  } catch (error: any) {
+    return { filed: false, reason: `record post failed: ${error?.message ?? error}` };
+  }
+}

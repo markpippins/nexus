@@ -64,6 +64,7 @@ import { codexArgs, codexModelFromEnv } from "./codex-cli";
 import { runSupervisedChild } from "./child-process";
 import type { AttemptOutcome } from "./terminal";
 import { ADMISSION_OUTCOME } from "./admission";
+import { fileTesterAttestation, type FileAttestationResult } from "./tester-attestation";
 // Runaway watchdog rule + constants (T16 guardrail, 1285 remediation slice 2).
 // The decision lives in watchdog.ts so it is testable without timers
 // (tests/watchdog.test.ts); this module keeps the session registry and kill.
@@ -257,6 +258,10 @@ interface HarnessJob {
   // the stream said. `completed` means the process exited 0; this says
   // whether the model stopped on its own terms or was cut off (terminal.ts).
   stopReason: string | null;
+  // Tester runs only: what the harness did about the attestation record the
+  // merge gate reads (filed, or the reason nothing was filed). Optional so
+  // the /run job shape is untouched.
+  attestation?: FileAttestationResult | null;
 }
 
 const jobs = new Map<string, HarnessJob>();
@@ -453,6 +458,7 @@ function jobEnvelope(job: HarnessJob): Record<string, unknown> {
     plan: job.plan,
     exit_code: job.exitCode,
     stop_reason: job.stopReason,
+    attestation: job.attestation ?? null,
     stdout: job.stdout,
     stderr: job.stderr,
     partial: job.state === "accepted" || job.state === "running",
@@ -1399,6 +1405,10 @@ app.post("/run-direct", async (req, res) => {
       );
     }
 
+    // Tester runs only: the attestation record this run files, so the async
+    // reader (GET /jobs/:id) and the sync response both report it.
+    let testerAttestation: FileAttestationResult | null = null;
+
     const runJob = async (): Promise<void> => {
       setJobState(jobId, "running");
       const interruptedBeforeStart = jobs.get(jobId)?.interrupted;
@@ -1599,6 +1609,31 @@ app.post("/run-direct", async (req, res) => {
       const state: HarnessJobState = verdict.state;
       setJobState(jobId, state, { exitCode, stderr });
 
+      // A tester run's product is its verdict, and the merge gate reads that
+      // verdict as a RECORD. File it here, from facts the harness checks
+      // itself (head, rollup, CI run), so writing the record is not a second
+      // run: measured 2026-12-13, PR #1211 needed one. Nothing is filed when
+      // the run printed no readable verdict or the head has no green rollup.
+      if (String(role).toLowerCase() === "tester") {
+        testerAttestation = await fileTesterAttestation({
+          role,
+          prompt,
+          output: stdout,
+          cwd: effectiveWorkDir,
+          jobId,
+          nebulaUrl: process.env.NEBULA_URL || "http://localhost:3101",
+          model: modelUsed ?? effectiveModel ?? null,
+        });
+        const filedJob = jobs.get(jobId);
+        if (filedJob) filedJob.attestation = testerAttestation;
+        await log(
+          testerAttestation.filed ? "info" : "warn",
+          testerAttestation.filed
+            ? `run-direct job=${jobId} tester attestation filed record=${testerAttestation.recordId || "(no id)"} pr=${testerAttestation.pr} head=${testerAttestation.head.slice(0, 8)} verdict=${testerAttestation.verdict}`
+            : `run-direct job=${jobId} tester attestation not filed: ${testerAttestation.reason}`
+        );
+      }
+
       // 5. Emit harness.completed/failed event — completed only when the run
       // is a success, so a cut-off or erroring run is never logged as one.
       await emitEvent({
@@ -1612,6 +1647,7 @@ app.post("/run-direct", async (req, res) => {
           exit_code: exitCode,
           state,
           stop_reason: stopReason,
+          attestation: testerAttestation,
           detail: verdict.detail,
           duration_ms: Date.now() - startTime,
           // Keep the TAIL as well as the head: the terminal envelope that says
@@ -1668,6 +1704,7 @@ app.post("/run-direct", async (req, res) => {
       model: effectiveModel || null,
       model_used: job?.modelUsed ?? null,
       attempts: job?.attempts ?? [],
+      attestation: testerAttestation,
       plan,
       events: { started: startedEventId },
     });
