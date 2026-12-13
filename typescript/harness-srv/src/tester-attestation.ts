@@ -68,8 +68,12 @@ export type AttestationVerdict = "approved" | "rejected" | "hold";
 // of a line sits right after the two characters `\` and `n`; the `n` is a word
 // character, and a leading \b does not match there (measured 2026-12-13: job
 // 7bff454e printed "Verdict: APPROVED" and filed nothing).
+//
+// No `\s*` between the lead-in and `verdict`: the non-word alternative already
+// consumes the space, and a class that matches whitespace next to a `\s*` is a
+// super-linear pattern (typescript:S5852), which the quality gate refuses.
 const VERDICT_LABEL_RE =
-  /(?:\\[nrt]|^|[^A-Za-z0-9_])\s*verdict\b[\s*_`]*[:=\-–—]{1,2}[\s_*`]*`?([A-Za-z][A-Za-z_-]{1,40}(?:\s+requested)?)/gi;
+  /(?:\\[nrt]|^|[^A-Za-z0-9_])verdict\b[\s*_`]*[:=\-–—]{1,2}[\s_*`]*`?([A-Za-z][A-Za-z_-]{1,40}(?:\s+requested)?)/gi;
 
 /**
  * The last verdict the run DECLARED, normalized, or null.
