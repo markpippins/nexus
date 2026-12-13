@@ -272,6 +272,10 @@ def test_scheduler_units():
               "ExecStartPre=-/usr/bin/git clone" in svc, svc)
         check("service keeps the Sonar credential surface for the deploy clone",
               "NEXUS_SONAR_ENV_FILE=" in svc, svc)
+        # The token file carries no host, so the unit must declare one; without
+        # it the Planner probe refuses every tick (measured 2026-12-13).
+        check("service declares the Sonar host for the Planner probe",
+              "SONAR_HOST_URL=" in svc, svc)
 
     if os.path.exists(TMR):
         with open(TMR) as f:

@@ -233,8 +233,12 @@ class TestPtyLaunch:
             asr.AGENT_LOG_DIR, "nightshift-agent-planner-20260809T123000Z.log"
         )
 
-    def test_launch_spawns_script_without_pipes(self, monkeypatch):
+    def test_launch_spawns_script_without_pipes(self, monkeypatch, tmp_path):
         captured = {}
+        # Never touch the real transcript/run directories from a test: a fake
+        # pid must not leave a run record behind for the next sweep to find.
+        monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(tmp_path / "logs" / "runs"))
 
         class FakeProc:
             pid = 4242
@@ -561,11 +565,17 @@ def _tick_entry(task_slug="nightshift", role="planner"):
 class _TickRunner(Runner):
     """One-entry tick with live launch/record replaced by recording."""
 
-    def __init__(self, entries, conn):
+    def __init__(self, entries, conn, live=None):
         super().__init__()
         self._entries = entries
         self._conn = conn
+        self._live = live
         self.launched: list[tuple[int, dict | None]] = []
+        self.recorded: list[tuple[int, dict]] = []
+
+    def live_agent_for(self, role):
+        # Hermetic: never read the real run directory from a tick test.
+        return self._live
 
     def get_enabled_entries(self):
         return self._entries
@@ -578,7 +588,7 @@ class _TickRunner(Runner):
         return {"status": "launched", "pid": 4242}
 
     def record_run(self, entry_id, result):
-        pass
+        self.recorded.append((entry_id, result))
 
 
 class TestTickBoundPromptGate:
@@ -878,9 +888,30 @@ class TestDetachedAgentLifecycle:
         proc = _sleep()
         try:
             asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
-            runner = _TickRunner([_tick_entry()], _TaskConn(SONAR_ROW))
+            runner = _TickRunner(
+                [_tick_entry()], _TaskConn(SONAR_ROW),
+                live=asr.live_agent_run("planner"),
+            )
             summary = runner.evaluate_tick(shadow=False)
             assert summary["skipped_busy"] == 1
             assert runner.launched == []
+            # The skip must advance last_run_at, or the entry stays due and
+            # launches again on the next tick (observed 2026-12-13 03:01).
+            assert runner.recorded == [(7, {"status": "skipped_busy"})]
         finally:
             _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_shadow_busy_skip_writes_nothing(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        runner = _TickRunner(
+            [_tick_entry()], _TaskConn(SONAR_ROW),
+            live={"pid": 1, "role": "planner", "started_at": "2026-12-13T00:00:00+00:00"},
+        )
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["skipped_busy"] == 1
+        assert runner.recorded == []

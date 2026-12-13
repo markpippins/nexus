@@ -942,6 +942,14 @@ class Runner:
         )
         cur.close()
 
+    def live_agent_for(self, role: str) -> dict | None:
+        """The tracked, still-running launch for a role, if there is one.
+
+        Method (not a bare call) so tests and subclasses can answer without
+        reaching into the real run directory.
+        """
+        return live_agent_run(role)
+
     def _is_interactive_hosted(self, role: str) -> bool:
         """Check whether a role is INTERACTIVE-hosted (runs inside Freebuff).
 
@@ -1128,13 +1136,22 @@ class Runner:
             # while it is still working. Two Planners on one Sonar batch is
             # duplicate work, so the launch is refused until the running one
             # exits or the sweep reaps it. Dead records are ignored here.
-            running = live_agent_run(role)
+            running = self.live_agent_for(role)
             if running:
                 _log.info(
                     "skip (role=%s) — detached agent still running (pid=%s, started %s)",
                     role, running.get("pid"), running.get("started_at"),
                 )
                 summary["skipped_busy"] += 1
+                # Stamp the skip so the cron window advances. Without this the
+                # entry stays due on every following tick (its window still
+                # contains the missed fire) and launches again the moment the
+                # running agent exits — observed 2026-12-13: a busy skip at
+                # 03:00 was followed by a fresh Planner launch at 03:01, a
+                # second triage of the same findings. Shadow mode writes
+                # nothing.
+                if not shadow:
+                    self.record_run(entry_id, {"status": "skipped_busy"})
                 continue
 
             if shadow:

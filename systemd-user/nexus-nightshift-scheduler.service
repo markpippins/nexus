@@ -41,8 +41,11 @@ Environment=PYTHONPATH=/home/codex/dev/nexus-nightshift/python
 WorkingDirectory=-/home/codex/dev/nexus-nightshift/python
 Environment=CONDUIT_PG_DSN=postgresql://pguser:pgpass@localhost:5432/nexus_nightshift
 # Sonar credentials live next to the interactive checkout, not in the deploy
-# clone (.env files are not tracked). Point the Planner's work-source probe at
-# that file so a fresh deploy checkout still finds its token.
+# clone (.env files are not tracked). The token comes from the sonar-mcp .env,
+# and the host is declared here because that file does not carry one — without
+# it the Planner's work-source probe refuses every tick (measured 2026-12-13:
+# "no Sonar host configured", eligible=0, nothing launched).
+Environment=SONAR_HOST_URL=http://vanadium:9000
 Environment=NEXUS_SONAR_ENV_FILE=/home/codex/dev/nexus/typescript/sonar-mcp/.env
 
 # ── Planner permission in non-interactive runs ────────────────────────
