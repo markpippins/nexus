@@ -298,6 +298,13 @@ jobs:
         # existing tests count on Sonar without a second copy in vitest. A
         # script that exits non-zero fails the step (and the report) rather
         # than reporting partial coverage as the whole story.
+        #
+        # tester-attestation.ts is in the list for the same reason: it is the
+        # module a tester run uses to file its own attestation record, and its
+        # suite is a tsx script. Without the --include the file stays out of
+        # every report, new_coverage reads 0 for it and the quality gate fails
+        # on new code that is in fact covered (measured 2026-12-13, PR #1212:
+        # 93.44% statements, 80% branches).
         run: |
           mkdir -p coverage
           cd typescript/harness-srv
@@ -311,7 +318,8 @@ jobs:
             --include=src/codex-cli.ts \
             --include=src/agy-cli.ts \
             --include=src/terminal.ts \
-            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts'
+            --include=src/tester-attestation.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts && npx tsx tests/tester-attestation.test.ts'
           cd ../..
           if [ ! -s coverage/harness-raw/lcov.info ]; then
             echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
