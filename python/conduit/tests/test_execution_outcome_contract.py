@@ -1803,7 +1803,10 @@ def test_reviewer_criteria_update_is_limited_to_matching_open_ticket():
 
         def execute(self, sql, params):
             if "SELECT id, status, completion_criteria" in sql:
-                return Cursor(("reviewer-1", self.status, self.criteria))
+                return Cursor(("reviewer-1", self.status, self.criteria,
+                               "2020-01-01T00:00:00+00"))
+            if "nebula.receipts_unified" in sql:
+                return Cursor(None)
             if "UPDATE tickets SET completion_criteria" in sql:
                 if self.status == "open":
                     self.criteria = params[0]
@@ -1839,6 +1842,59 @@ def test_reviewer_criteria_update_is_limited_to_matching_open_ticket():
     assert db.ensure_reviewer_ticket_completion_criteria(
         "plan-1", "builder-ticket", "wr-1", criteria
     ) is True
+
+
+def _terminal_child_db(status: str, verdict_row):
+    """DB whose matching reviewer child is terminal and whose verdict is fixed."""
+    class Cursor:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        queried_receipts = False
+
+        def execute(self, sql, params):
+            if "SELECT id, status, completion_criteria" in sql:
+                return Cursor(("reviewer-1", status, "old criterion",
+                               "2020-01-01T00:00:00+00"))
+            if "nebula.receipts_unified" in sql:
+                self.queried_receipts = True
+                return Cursor(verdict_row)
+            raise AssertionError(f"unexpected SQL: {sql}")
+
+        def commit(self):
+            pass
+
+    db = DBAdapter.__new__(DBAdapter)
+    connection = Connection()
+
+    @contextlib.contextmanager
+    def get_connection():
+        yield connection
+
+    db._get_connection = get_connection
+    return db, connection
+
+
+def test_terminal_reviewer_child_with_later_verdict_counts_as_settled():
+    db, connection = _terminal_child_db("completed", (1,))
+
+    assert db.ensure_reviewer_ticket_completion_criteria(
+        "plan-1", "builder-ticket", "wr-1", "stricter criterion"
+    ) is True
+    assert connection.queried_receipts is True
+
+
+def test_terminal_reviewer_child_without_verdict_stays_unsettled():
+    db, connection = _terminal_child_db("failed", None)
+
+    assert db.ensure_reviewer_ticket_completion_criteria(
+        "plan-1", "builder-ticket", "wr-1", "stricter criterion"
+    ) is False
+    assert connection.queried_receipts is True
 
 
 def test_plan_receipt_visibility_uses_source_identity_for_each_storage_path():
