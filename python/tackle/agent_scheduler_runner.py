@@ -56,6 +56,7 @@ import calendar
 import json
 import logging
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -144,6 +145,54 @@ SONAR_ISSUES_PATH = "/api/issues/search"
 SONAR_TCP_TIMEOUT = 3.0
 SONAR_HTTP_TIMEOUT = 8.0
 
+#: Page size for the open-issue key read. The Planner gate compares this page
+#: against the keys pending plans already claim, so the page must be large
+#: enough to hold every open issue of the project before the gate may say
+#: "everything is covered".
+SONAR_ISSUE_PAGE_SIZE = 500
+
+# ── Pending-plan coverage ──────────────────────────────────────────────
+#
+# SonarQube knows which findings are closed; it does not know which open
+# findings are already claimed by a plan that has not been built yet. The
+# 2026-12-13 02:51 cycle re-planned findings that plans 0001-0005 already
+# covered, so the same debt got two plans and two builder tickets. Coverage
+# is therefore read from the plan store, not from Sonar:
+#
+#   * every plan carries its claimed keys as `inputs.sonar.issueKeys` /
+#     `hotspotKeys` (ruling b1396dce), so the keys are in the plan text;
+#   * the launch prompt lists the covered keys, so the Planner never groups
+#     them; and
+#   * the work-source gate refuses a cycle whose open findings are ALL
+#     covered, because that cycle has nothing left to plan.
+#
+# Only `status = 'pending'` plans count. A completed plan's findings would
+# have dropped out of the Sonar query anyway; including it would hide work
+# that a failed plan left behind.
+PENDING_PLAN_COVERAGE_SQL = """
+    SELECT plan_number, title, goal, acceptance_criteria
+      FROM nebula.implementation_plans
+     WHERE status = 'pending'
+     ORDER BY plan_number
+"""
+
+#: `"issueKeys": [...]` / `'hotspotKeys' = [...]` in any plan text. The
+#: acceptance criteria carry the block as JSON inside a markdown string, so
+#: the scan is on text, not on a parsed object.
+_SONAR_KEY_ARRAY = re.compile(
+    r"[\"']?(issueKeys|hotspotKeys)[\"']?\s*[:=]\s*\[([^\]]*)\]"
+)
+#: One quoted key inside such an array. Sonar keys are 20-40 chars of
+#: `[A-Za-z0-9_-]`; the bounds reject prose that merely sits in brackets.
+_SONAR_KEY_TOKEN = re.compile(r"[\"']([A-Za-z0-9_-]{8,64})[\"']")
+#: Keys written as prose rather than as an array (the "gate debt" plans list
+#: only `Spot-check keys: ...`). Sonar keys mix case and carry a digit, so a
+#: plain word (`implementation_plans`) or a path (`python/conduit/main.py`)
+#: cannot match. A false positive here is harmless: it can only exclude a
+#: token that is not a finding, while a miss re-plans real work.
+_SONAR_KEY_SHAPE = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9][A-Za-z0-9_-]{19,39})(?![A-Za-z0-9_-])")
+_SONAR_CONTEXT = re.compile(r"sonar", re.IGNORECASE)
+
 #: Repo root (…/nexus), used to find the same checkout-local `.env` files the
 #: sonar-mcp server documents as its credential surface.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -159,6 +208,119 @@ class SonarProbe(NamedTuple):
     ready: bool
     open_findings: int | None
     reason: str
+
+
+class PlanCoverage(NamedTuple):
+    """Sonar keys that pending plans already claim.
+
+    ``plans`` is one entry per pending plan that claims at least one key
+    (``plan_number``, ``title``, ``key_count``); ``issue_keys`` and
+    ``hotspot_keys`` are the union of every claimed key.
+    """
+
+    plans: list[dict]
+    issue_keys: frozenset[str]
+    hotspot_keys: frozenset[str]
+
+    @property
+    def empty(self) -> bool:
+        return not self.issue_keys and not self.hotspot_keys
+
+
+def extract_sonar_keys(texts) -> tuple[frozenset[str], frozenset[str]]:
+    """Read claimed `issueKeys` / `hotspotKeys` out of plan text.
+
+    Tolerant on purpose: the same block appears as clean JSON in one plan and
+    as prose-quoted markdown in another. Returns ``(issue_keys, hotspot_keys)``.
+    """
+    issues: set[str] = set()
+    hotspots: set[str] = set()
+    for text in texts:
+        if not text:
+            continue
+        if isinstance(text, (list, tuple)):
+            for item in text:
+                sub_issues, sub_hotspots = extract_sonar_keys([item])
+                issues |= sub_issues
+                hotspots |= sub_hotspots
+            continue
+        raw = str(text)
+        found = False
+        for match in _SONAR_KEY_ARRAY.finditer(raw):
+            target = issues if match.group(1) == "issueKeys" else hotspots
+            target.update(_SONAR_KEY_TOKEN.findall(match.group(2)))
+            found = True
+        if found or not _SONAR_CONTEXT.search(raw):
+            continue
+        for token in _SONAR_KEY_SHAPE.findall(raw):
+            if any(c.isdigit() for c in token) and any(c.isupper() for c in token):
+                issues.add(token)
+    return frozenset(issues), frozenset(hotspots)
+
+
+def pending_plan_coverage(conn) -> PlanCoverage:
+    """Read the Sonar keys that pending plans already claim.
+
+    Raises on a query failure. The caller decides whether that is fatal: a
+    scheduled launch must not die because the coverage read missed, but the
+    gate must not claim coverage it did not read.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute(PENDING_PLAN_COVERAGE_SQL)
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+
+    plans: list[dict] = []
+    issues: set[str] = set()
+    hotspots: set[str] = set()
+    for row in rows:
+        plan_number, title, goal, criteria = row[0], row[1], row[2], row[3]
+        row_issues, row_hotspots = extract_sonar_keys([goal, criteria])
+        if not row_issues and not row_hotspots:
+            continue
+        plans.append({
+            "plan_number": plan_number,
+            "title": title,
+            "key_count": len(row_issues) + len(row_hotspots),
+        })
+        issues |= row_issues
+        hotspots |= row_hotspots
+    return PlanCoverage(plans=plans, issue_keys=frozenset(issues),
+                        hotspot_keys=frozenset(hotspots))
+
+
+def format_plan_coverage(coverage: PlanCoverage | None) -> str:
+    """Prompt block that names the findings a pending plan already claims.
+
+    An empty coverage adds nothing: the prompt must not grow a section that
+    says "no coverage" on every cycle.
+    """
+    if coverage is None or coverage.empty:
+        return ""
+    lines = [
+        "## Pending-plan coverage — do not re-plan these findings",
+        "",
+        "Pending plans already claim the Sonar keys below. Exclude every one of",
+        "them from the grouping pass. Do not emit a batch, plan, or work request",
+        "that covers a listed key, even when it is still open in SonarQube:",
+        "Sonar reports what is fixed, not what is already planned.",
+        "",
+        "| Plan | Title | Claimed keys |",
+        "|---|---|---|",
+    ]
+    for plan in coverage.plans:
+        title = (plan.get("title") or "").replace("|", "/")
+        lines.append(f"| {plan.get('plan_number')} | {title} | {plan.get('key_count')} |")
+    if coverage.issue_keys:
+        lines.extend(["", f"Covered issue keys ({len(coverage.issue_keys)}):"])
+        lines.append(", ".join(sorted(coverage.issue_keys)))
+    if coverage.hotspot_keys:
+        lines.extend(["", f"Covered hotspot keys ({len(coverage.hotspot_keys)}):"])
+        lines.append(", ".join(sorted(coverage.hotspot_keys)))
+    lines.extend(["", "A key that is not listed here is free to plan."])
+    return "\n".join(lines)
 
 
 def _setup_logging():
@@ -455,6 +617,54 @@ def sonar_settings() -> tuple[str, str | None]:
     return base_url.rstrip("/"), (token or None)
 
 
+def probe_sonar_open_keys(
+    base_url: str | None = None,
+    token: str | None = None,
+    project_key: str = SONAR_PROJECT_KEY,
+    timeout: float = SONAR_HTTP_TIMEOUT,
+    page_size: int = SONAR_ISSUE_PAGE_SIZE,
+) -> list[str] | None:
+    """Read the first page of open issue keys, or None on any failure.
+
+    Read-only, one GET. The caller compares this page with the keys pending
+    plans claim; None means "could not read", never "nothing open".
+    """
+    if base_url is None or token is None:
+        resolved_url, resolved_token = sonar_settings()
+        base_url = base_url or resolved_url
+        token = token or resolved_token
+    base_url = (base_url or "").rstrip("/")
+    if not base_url or not token:
+        return None
+
+    query = urllib.parse.urlencode({
+        "projectKeys": project_key,
+        "resolved": "false",
+        "ps": str(page_size),
+    })
+    auth = base64.b64encode(f"{token}:".encode()).decode()
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"{base_url}{SONAR_ISSUES_PATH}?{query}",
+                headers={"Accept": "application/json",
+                         "Authorization": f"Basic {auth}"},
+            ),
+            timeout=timeout,
+        ) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+            TimeoutError, json.JSONDecodeError) as exc:
+        _log.warning("open-key read failed: %s", exc)
+        return None
+
+    issues = payload.get("issues")
+    if not isinstance(issues, list):
+        return None
+    keys = [str(i.get("key")) for i in issues if isinstance(i, dict) and i.get("key")]
+    return keys
+
+
 def probe_sonar_findings(
     base_url: str | None = None,
     token: str | None = None,
@@ -517,13 +727,21 @@ def probe_sonar_findings(
 # ── Attached task prompt (tackle.tasks + tackle.prompts) ───────────────
 
 
-def format_task_prompt(role: str, task_slug: str, task: dict) -> str:
+def format_task_prompt(
+    role: str,
+    task_slug: str,
+    task: dict,
+    coverage: PlanCoverage | None = None,
+) -> str:
     """Render an attached task as the instruction the scheduled agent gets.
 
     Without this the runner passed the entry's title string as the prompt, so
     a bound `task_slug` produced a launch whose entire instruction was, e.g.,
     `nightshift-planner-triage`. The task template body and its acceptance
     criteria are what make the launch a unit of work rather than a no-op.
+
+    ``coverage`` names the Sonar keys a pending plan already claims; it is
+    appended so a Sonar-triage run never re-plans covered findings.
     """
     title = (task.get("prompt_title") or task.get("prompt_slug") or task_slug).strip()
     body = (task.get("prompt_body_md") or "").strip()
@@ -532,6 +750,9 @@ def format_task_prompt(role: str, task_slug: str, task: dict) -> str:
     lines = [f"## Scheduled task: {title}", f"Role: {role} · task_slug: {task_slug}"]
     if body:
         lines.extend(["", body])
+    coverage_block = format_plan_coverage(coverage)
+    if coverage_block:
+        lines.extend(["", coverage_block])
     if criteria:
         lines.extend(["", "## Acceptance criteria"])
         lines.extend(f"- {c}" for c in criteria)
@@ -797,6 +1018,20 @@ class Runner:
                           f"body_md — launching would carry no task instructions")
         return task, None
 
+    def _pending_plan_coverage(self) -> PlanCoverage | None:
+        """Coverage read for the launch/gate path; None when it cannot read.
+
+        A missing read must not stop a launch or claim coverage it never saw:
+        None means "unknown", and both callers treat it as no coverage.
+        """
+        if self._conn is None:
+            return None
+        try:
+            return pending_plan_coverage(self._conn)
+        except Exception as e:  # noqa: BLE001 — a coverage miss must not kill the tick
+            _log.warning("pending-plan coverage read failed: %s", e)
+            return None
+
     def _resolve_model_identifier(self, model_id: str) -> str:
         """Translate a ``tackle.models`` id into the harness's model id.
 
@@ -873,7 +1108,19 @@ class Runner:
             task, problem = self._resolve_task_binding(entry)
             if problem:
                 raise ValueError(problem)
-        prompt = format_task_prompt(role, entry.get("task_slug") or "", task) if task else run_title
+        coverage = None
+        if task is not None:
+            scope = (task.get("scope") or "").strip().lower()
+            if scope in SONAR_TASK_SCOPES:
+                coverage = self._pending_plan_coverage()
+                if coverage is not None and not coverage.empty:
+                    _log.info(
+                        "launch prompt carries %d covered issue key(s) from %d pending plan(s)",
+                        len(coverage.issue_keys), len(coverage.plans),
+                    )
+        prompt = (format_task_prompt(role, entry.get("task_slug") or "", task,
+                                     coverage=coverage)
+                  if task else run_title)
 
         launcher = HarnessLauncher(
             binary=DEFAULT_BINARIES.get("opencode", "opencode"),
@@ -991,8 +1238,9 @@ class Runner:
             role. Rows 164/165 (engineer-ii, devops) launched ~30×/hour off
             `test-task` with no queue behind them.
         Checks (per role):
-          - planner  → SonarQube reachable AND open findings > 0 for the
-                       project (the night-shift triage work source)
+          - planner  → SonarQube reachable, open findings > 0 for the project
+                       (the night-shift triage work source), and at least one
+                       of them not already claimed by a pending plan
           - builder  → READY execution.requests count > 0
           - reviewer → open reviewer tickets in vision.tickets > 0
           - other    → assume eligible (conservative fallback)
@@ -1038,6 +1286,41 @@ class Runner:
             if not probe.open_findings:
                 _log.info("skip (role=planner) — %s", probe.reason)
                 return False
+
+            # Pending-plan coverage: an open finding a pending plan already
+            # claims is not work for this cycle. When every open finding is
+            # claimed, the cycle has nothing left to plan and must not launch
+            # (2026-12-13: plans 0007-0014 re-planned 0001-0005's findings).
+            coverage = self._pending_plan_coverage()
+            if coverage is not None and coverage.issue_keys:
+                open_keys = probe_sonar_open_keys()
+                if open_keys is None:
+                    _log.warning(
+                        "planner eligibility — open issue keys unreadable; "
+                        "coverage cannot be subtracted, launching")
+                elif probe.open_findings is not None and len(open_keys) >= probe.open_findings:
+                    uncovered = [k for k in open_keys if k not in coverage.issue_keys]
+                    if not uncovered:
+                        _log.info(
+                            "skip (role=planner) — all %d open finding(s) are already "
+                            "covered by pending plans %s",
+                            len(open_keys),
+                            ",".join(str(p.get("plan_number")) for p in coverage.plans),
+                        )
+                        return False
+                    _log.info(
+                        "planner eligible — %d of %d open finding(s) are not covered "
+                        "by a pending plan (%s)",
+                        len(uncovered), len(open_keys), probe.reason,
+                    )
+                    return True
+                else:
+                    _log.info(
+                        "planner eligibility — open-key page (%d) is smaller than the "
+                        "reported total (%s); coverage cannot be subtracted, launching",
+                        len(open_keys), probe.open_findings,
+                    )
+
             _log.info("planner eligible — %s", probe.reason)
             return True
 

@@ -37,6 +37,7 @@ SYNC = os.path.join(NEXUS_ROOT, "bin", "nightshift-sync-checkout.sh")
 SVC = os.path.join(NEXUS_ROOT, "systemd-user", "nexus-nightshift-scheduler.service")
 TMR = os.path.join(NEXUS_ROOT, "systemd-user", "nexus-nightshift-scheduler.timer")
 SEED = os.path.join(NEXUS_ROOT, "sql", "nightshift", "seed-nightshift.sql")
+DOCTRINE = os.path.join(NEXUS_ROOT, "docs", "night-shift-doctrine.md")
 
 TARGET_DB = "nexus_nightshift"
 CONDUIT_DSN_TARGET = "postgresql://pguser:pgpass@localhost:5432/nexus_nightshift"
@@ -372,6 +373,22 @@ def test_seed_idempotence():
               "BEGIN;" in content and "COMMIT;" in content, "")
         check("seed guards on existence (idempotent)",
               "ON CONFLICT" in content or "WHERE NOT EXISTS" in content, "")
+        # Pending-plan coverage: the 2026-12-13 cycle re-planned findings that
+        # pending plans already claimed. The task template is what the Planner
+        # receives, so the exclusion must be in the template, not only in code.
+        check("seed prompt reads pending plans before grouping",
+              "status=pending" in content and "plans.pending" in content, "")
+        check("seed prompt subtracts the covered sonar keys",
+              "Pending-plan coverage" in content and
+              "subtract the covered keys" in content, "")
+        check("seed prompt requires the complete issueKeys array",
+              "COMPLETE `issueKeys`" in content, "")
+        check("seed criterion excludes findings a pending plan claims",
+              "already claimed by a pending plan" in content, "")
+
+    check("doctrine documents pending-plan coverage",
+          os.path.exists(DOCTRINE) and
+          "## Pending-plan coverage" in open(DOCTRINE).read(), DOCTRINE)
 
     # Idempotence proved against the real test DB when reachable (fresh run
     # then re-run: counts must be duplicates-free by WHERE NOT EXISTS guards).
