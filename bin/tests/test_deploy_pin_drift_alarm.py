@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -542,12 +543,58 @@ class NoOnFailureRoutingTest(unittest.TestCase):
     ran the "checker is missing" unit, and only that unit's ConditionPathExists=
     stopped a false incident. These two units are one edit away from the same
     trap, so the edit fails the suite instead of production.
+
+    The scope is every repo unit, not just the deploy-pin pair. Any unit whose
+    own comment says a non-zero exit is the normal result of a completed check
+    is one edit away from the same trap, so each such unit carries a
+    `# VERDICT-EXIT:` marker. This class fails when a guarded unit gains an
+    OnFailure= route, when an unmarked unit claims a verdict exit, and when any
+    unit outside START_FAILURE_ROUTES wires OnFailure= at all.
     """
 
-    UNITS = {
-        "alarm": SERVICE,
-        "watchdog": WATCHDOG_SERVICE,
+    # Units that exit non-zero for a normal verdict: rel path -> the verdict.
+    GUARDED = {
+        "bin/deploy-pin-drift-alarm.service": "exit 2 = drift found",
+        "bin/deploy-pin-drift-alarm-watchdog.service": "exit 2 = stall found",
+        "bin/inbox-pointer-watchdog.service": "exit 1 = mail waiting behind a stale watermark",
+        "bin/jetstream-unconsumed-monitor.service": "exit 1 = alert-worthy stream, exit 2 = could not check",
+        "bin/landed-digest-guard.service": "exit 2/3/4 = missing, parity drift, queued pending",
+        "bin/metadata-namespace-tripwire.service": "exit 1 = a legacy metadata key came back",
+        "bin/nexus-helium-core-probe.service": "exit 1 = target unhealthy (the probe did its job)",
+        "bin/vanadium-runner-watchdog.service": "exit 1 = runner down and the alert was delivered",
+        "bin/role-surface-verify.service": "exit 1 = roles.json and the live system disagree",
+        "bin/prune-merged-worktrees.service": "exit 1/3 = the guard kept a worktree and said so",
+        "bin/reconcile-blueprint-status.service": "exit 1 = blueprint drift left over",
+        "bin/write-queue-buffer-drain.service": "exit 1 = stream gate refused, exit 3 = another drain running",
+        "config/systemd/endpoint-heartbeat.service": "exit 1 = heartbeat failures are data",
+        "config/systemd/session1-minutes.service": "exit 2 = pre-window refusal by design",
     }
+
+    # The only repo units allowed to carry OnFailure=: they route a start
+    # failure (203/EXEC, checker missing), never a verdict. Their verdict exits
+    # are 0 (see #1208 / #1210).
+    START_FAILURE_ROUTES = {
+        "config/systemd/mongo-backup-drift.service",
+        "config/systemd/mongo-backup-drift-watchdog.service",
+    }
+
+    MARKER = "# VERDICT-EXIT:"
+
+    # Comment wording that claims a non-zero exit is a normal outcome. A unit
+    # matching this must be guarded, so a new alarm cannot slip in unchecked.
+    VERDICT_WORDING = re.compile(
+        r"normal verdict|is a FINDING|not a unit failure|is the verdict|not a probe failure",
+        re.IGNORECASE,
+    )
+
+    def _units(self):
+        return [
+            path
+            for path in sorted(REPO_ROOT.rglob("*"))
+            if path.is_file()
+            and path.suffix in (".service", ".timer")
+            and ".git" not in path.parts
+        ]
 
     def _onfailure_lines(self, path):
         return [
@@ -556,36 +603,103 @@ class NoOnFailureRoutingTest(unittest.TestCase):
             if line.strip().startswith("OnFailure")
         ]
 
-    def test_neither_unit_wires_onfailure(self):
-        for name, path in self.UNITS.items():
-            with self.subTest(unit=name):
+    def _onfailure_keys(self, path):
+        return [
+            key
+            for section in _parse_unit(path).values()
+            for key, _value in section
+            if key == "OnFailure"
+        ]
+
+    def _masked_nonzero(self, text):
+        """Exit codes named by SuccessExitStatus= that are not 0."""
+        codes = set()
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("SuccessExitStatus="):
+                codes.update(line.split("=", 1)[1].split())
+        return sorted(code for code in codes if code != "0")
+
+    def test_guarded_units_do_not_wire_onfailure(self):
+        for rel, verdict in self.GUARDED.items():
+            path = REPO_ROOT / rel
+            with self.subTest(unit=rel):
+                self.assertTrue(path.exists(), f"{rel} is gone; update GUARDED")
                 self.assertEqual(
                     self._onfailure_lines(path),
                     [],
-                    f"{name} exits 2 for a normal verdict; OnFailure= would fire on "
-                    "every drift/stall, not on a crash. Report a real crash from the "
-                    "journal instead (see #1208).",
+                    f"{rel} exits non-zero for a normal verdict ({verdict}); "
+                    "OnFailure= would fire on every finding, not on a crash. "
+                    "Report a real crash from the journal instead (see #1208).",
                 )
 
-    def test_the_parsed_unit_has_no_onfailure_either(self):
+    def test_the_parsed_units_have_no_onfailure_either(self):
         # A stray indented or continued OnFailure= must not slip past the check
         # above only to be honoured by systemd.
-        for name, path in self.UNITS.items():
-            with self.subTest(unit=name):
-                sections = _parse_unit(path)
-                found = [
-                    key
-                    for section in sections.values()
-                    for key, _value in section
-                    if key == "OnFailure"
-                ]
-                self.assertEqual(found, [], f"{name} must not route exit 2")
+        for rel in self.GUARDED:
+            with self.subTest(unit=rel):
+                self.assertEqual(
+                    self._onfailure_keys(REPO_ROOT / rel),
+                    [],
+                    f"{rel} must not route a verdict exit",
+                )
+
+    def test_only_the_start_failure_routes_wire_onfailure(self):
+        routed = {
+            str(path.relative_to(REPO_ROOT))
+            for path in self._units()
+            if self._onfailure_keys(path)
+        }
+        self.assertEqual(
+            routed,
+            self.START_FAILURE_ROUTES,
+            "OnFailure= is for a start failure only (203/EXEC). The mongo-backup-drift "
+            "pair routes it for that one case; every other repo unit exits non-zero "
+            "for a verdict and must report from the journal instead (see #1208).",
+        )
+
+    def test_every_guarded_unit_is_marked(self):
+        for rel in self.GUARDED:
+            with self.subTest(unit=rel):
+                self.assertIn(
+                    self.MARKER,
+                    (REPO_ROOT / rel).read_text(),
+                    f"{rel} must carry a '{self.MARKER}' comment so the next editor "
+                    "sees why OnFailure= is wrong here",
+                )
+
+    def test_no_unmarked_unit_claims_a_verdict_exit(self):
+        allowed = set(self.GUARDED) | self.START_FAILURE_ROUTES
+        for path in self._units():
+            rel = str(path.relative_to(REPO_ROOT))
+            text = path.read_text()
+            masked = self._masked_nonzero(text)
+            if not masked and not self.VERDICT_WORDING.search(text):
+                continue
+            evidence = (
+                "SuccessExitStatus names " + ", ".join(masked)
+                if masked
+                else "its comment says a verdict exit is normal"
+            )
+            with self.subTest(unit=rel):
+                self.assertIn(
+                    rel,
+                    allowed,
+                    f"{rel} documents a non-zero exit for a normal verdict ({evidence}) "
+                    f"but is not guarded. Add a '{self.MARKER}' comment and a GUARDED "
+                    "entry here, or drop the claim.",
+                )
+                if rel in self.GUARDED:
+                    self.assertIn(self.MARKER, text)
 
     def test_the_comment_warns_against_it(self):
         # The comment is the part a future editor reads before adding the line.
-        for name, path in self.UNITS.items():
-            with self.subTest(unit=name):
-                text = path.read_text()
+        for rel in (
+            "bin/deploy-pin-drift-alarm.service",
+            "bin/deploy-pin-drift-alarm-watchdog.service",
+        ):
+            with self.subTest(unit=rel):
+                text = (REPO_ROOT / rel).read_text()
                 self.assertIn("NEVER add OnFailure=", text)
                 self.assertIn("#1208", text)
 

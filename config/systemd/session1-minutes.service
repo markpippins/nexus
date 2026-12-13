@@ -7,6 +7,8 @@ Description=Session #1 minutes reconciliation — one-shot at 2026-09-19 13:32Z
 # calendars) and posts them to the session-plan thread.
 # SuccessExitStatus=2: pre-window refusal (if triggered early) is by design,
 # not a failure (lilac-flip executor convention).
+# VERDICT-EXIT: 2 = fired before the window opened. Do not add OnFailure=:
+# the refusal is by design.
 
 [Service]
 Type=oneshot

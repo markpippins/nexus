@@ -33,6 +33,9 @@
 # A branch goes by the same test. If `git fetch`, `gh`, or origin/main cannot be
 # verified, the run exits 3 before it removes anything.
 #
+# VERDICT-EXIT: 1 = a removal was refused (kept and reported), 3 = merge state
+# unverified. Do not add OnFailure=: the guard refusing is its normal result.
+#
 # Failure model: exit 0 = sweep ran; exit 1 = git refused a removal (kept and
 # reported); exit 3 = merge state unverified, nothing removed. The tool prints
 # one line per removal and a summary; the journal holds the record.

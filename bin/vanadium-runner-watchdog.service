@@ -93,6 +93,8 @@ Type=oneshot
 WorkingDirectory=/home/codex/dev/nexus
 ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/vanadium_runner_watchdog.py --check --forum
 # Exit 1 means "runner is down and the alert was delivered" — that is a successful probe.
+# VERDICT-EXIT: 1 = runner down and the alert delivered. Do not add OnFailure=:
+# that is a successful probe, not a crash, and the route would fire on every outage.
 SuccessExitStatus=0 1
 TimeoutStartSec=120
 SyslogIdentifier=vanadium-runner-watchdog
