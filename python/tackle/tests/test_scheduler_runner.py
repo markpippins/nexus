@@ -684,10 +684,15 @@ class TestPlannerEligibility:
         )
         runner = _sonar_runner()
         assert runner._has_eligible_work("planner", SONAR_ENTRY) is True
-        # Only the binding lookup runs; no execution.requests/vision.tickets.
+        # The binding lookup and the pending-plan coverage read run; the role
+        # queues (execution.requests / vision.tickets) are never touched. The
+        # stub returns the task row for every query, so the coverage read
+        # fails closed to "unknown" here — that is the tolerated path.
         sqls = [" ".join(c.sql.split()) for c in runner._conn.cursors]
-        assert len(sqls) == 1
-        assert "execution.requests" not in sqls[0] and "vision.tickets" not in sqls[0]
+        assert len(sqls) == 2
+        assert "tackle.tasks" in sqls[0]
+        assert "nebula.implementation_plans" in sqls[1]
+        assert all("execution.requests" not in s and "vision.tickets" not in s for s in sqls)
 
     def test_gate_is_scoped_to_sonar_triage_tasks(self, monkeypatch):
         def _boom(*a, **k):
@@ -915,3 +920,216 @@ class TestDetachedAgentLifecycle:
         summary = runner.evaluate_tick(shadow=True)
         assert summary["skipped_busy"] == 1
         assert runner.recorded == []
+
+
+# ── pending-plan coverage (no re-planning of claimed findings) ─────────
+#
+# 2026-12-13 02:51: the Planner wrote plans 0007-0014 while 0001-0005 were
+# pending for the same findings. Sonar excludes fixed findings, not planned
+# ones, so the cycle must read the plan store itself: the launch prompt names
+# the claimed keys, and the gate refuses a cycle whose open findings are all
+# claimed.
+
+DUP_PLAN_ROWS = [
+    (
+        "0001",
+        "Sonar batch: nexus/python/cascade",
+        "nexus/python/cascade is free of the claimed findings.",
+        [
+            'Sonar inputs: `inputs.sonar = {"issueKeys":["AaI5wm05sUWUo7MEDFMZ",'
+            '"AaHYrIbuNNhleu_79RcE"],"hotspotKeys":["AXhot1AAAAbbbbccccDD"],'
+            '"ruleKeys":["python:S1172"]}`',
+        ],
+    ),
+    (
+        "0007",
+        "Sonar gate debt — nexus/python/conduit (67 findings)",
+        "conduit is free of its gate debt.",
+        [
+            "All 67 keys in inputs.sonar.issueKeys are RESOLVED/FIXED on the PR "
+            "branch. Spot-check keys: AaHYrHz2NNhleu_79Rar, AaHYrHz2NNhleu_79Ras.",
+        ],
+    ),
+    (
+        "0015",
+        "Render the status column",
+        "The plan list shows a status column.",
+        ["The sonar block is not involved. implementation_plans renders status."],
+    ),
+]
+
+COVERED_ISSUES = {
+    "AaI5wm05sUWUo7MEDFMZ",
+    "AaHYrIbuNNhleu_79RcE",
+    "AaHYrHz2NNhleu_79Rar",
+    "AaHYrHz2NNhleu_79Ras",
+}
+
+
+class _CoverageCursor:
+    """Returns the task row for a binding lookup, plan rows for coverage."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.sql = ""
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        self.sql = " ".join(sql.split())
+        if "nebula.implementation_plans" in self.sql:
+            self._rows = list(self._conn.plan_rows)
+        else:
+            self._rows = [self._conn.task_row] if self._conn.task_row else []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class _CoverageConn:
+    def __init__(self, task_row, plan_rows=None):
+        self.task_row = task_row
+        self.plan_rows = DUP_PLAN_ROWS if plan_rows is None else plan_rows
+        self.cursors: list[_CoverageCursor] = []
+
+    def cursor(self):
+        cur = _CoverageCursor(self)
+        self.cursors.append(cur)
+        return cur
+
+
+class TestPendingPlanCoverage:
+    def test_arrays_in_markdown_criteria_are_extracted(self):
+        issues, hotspots = asr.extract_sonar_keys([DUP_PLAN_ROWS[0][3]])
+        assert issues == {"AaI5wm05sUWUo7MEDFMZ", "AaHYrIbuNNhleu_79RcE"}
+        assert hotspots == {"AXhot1AAAAbbbbccccDD"}
+        # A rule key is not an issue key.
+        assert "python:S1172" not in issues
+
+    def test_prose_spot_check_keys_are_extracted(self):
+        # Plans written in the "gate debt" shape carry no array, only a
+        # spot-check list. Missing them is how the duplicate plans happened.
+        issues, _ = asr.extract_sonar_keys([DUP_PLAN_ROWS[1][3]])
+        assert issues == {"AaHYrHz2NNhleu_79Rar", "AaHYrHz2NNhleu_79Ras"}
+
+    def test_plain_words_and_paths_are_not_keys(self):
+        issues, hotspots = asr.extract_sonar_keys(
+            ["The sonar block is not involved. implementation_plans renders status.",
+             "python/conduit/main.py"]
+        )
+        assert issues == frozenset() and hotspots == frozenset()
+
+    def test_coverage_unions_pending_plans_and_skips_planless_ones(self):
+        coverage = asr.pending_plan_coverage(_CoverageConn(SONAR_ROW))
+        assert set(coverage.issue_keys) == COVERED_ISSUES
+        assert coverage.hotspot_keys == {"AXhot1AAAAbbbbccccDD"}
+        numbers = [p["plan_number"] for p in coverage.plans]
+        assert numbers == ["0001", "0007"]  # 0015 claims no key
+        assert coverage.plans[0]["key_count"] == 3
+
+    def test_empty_coverage_adds_no_prompt_section(self):
+        empty = asr.PlanCoverage(plans=[], issue_keys=frozenset(), hotspot_keys=frozenset())
+        assert asr.format_plan_coverage(empty) == ""
+        assert asr.format_plan_coverage(None) == ""
+
+    def test_coverage_block_names_every_plan_and_key(self):
+        block = asr.format_plan_coverage(asr.pending_plan_coverage(_CoverageConn(SONAR_ROW)))
+        assert "Pending-plan coverage" in block
+        assert "| 0001 |" in block and "| 0007 |" in block
+        for key in COVERED_ISSUES:
+            assert key in block
+
+    def test_task_prompt_carries_the_coverage_block(self):
+        coverage = asr.pending_plan_coverage(_CoverageConn(SONAR_ROW))
+        task = {
+            "prompt_title": "Night-shift Sonar triage",
+            "prompt_slug": "nightshift-planner-triage",
+            "prompt_body_md": "Group open findings by scope.",
+            "acceptance_criteria": ["At most 5 work requests"],
+        }
+        prompt = asr.format_task_prompt("planner", "nightshift", task, coverage=coverage)
+        assert prompt.index("Pending-plan coverage") < prompt.index("## Acceptance criteria")
+        assert "AaHYrHz2NNhleu_79Rar" in prompt
+        assert "- At most 5 work requests" in prompt
+
+    def test_launch_prompt_excludes_covered_findings(self):
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW)
+        cmd, _ = runner._launch_command({
+            "id": 12, "role": "planner", "model_id": "m", "harness": "opencode",
+            "agent_config": json.dumps({"title": "nightshift-planner-triage"}),
+            "project_dir": "/home/codex/dev", "task_slug": "nightshift",
+        })
+        prompt = cmd[-1]
+        assert "Pending-plan coverage" in prompt
+        assert "AaHYrHz2NNhleu_79Rar" in prompt
+
+    def test_launch_prompt_for_other_tasks_has_no_coverage_block(self):
+        row = ("backlog", "backlog-triage", [], "Backlog triage",
+               "backlog-triage", "Triage the backlog.")
+        runner = Runner()
+        runner._conn = _CoverageConn(row)
+        cmd, _ = runner._launch_command({
+            "id": 13, "role": "planner", "model_id": "m", "harness": "opencode",
+            "agent_config": "{}", "project_dir": "/home/codex/dev",
+            "task_slug": "backlog",
+        })
+        assert "Pending-plan coverage" not in cmd[-1]
+
+    def _gate(self, monkeypatch, open_keys, total=4):
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, total, f"{total} open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", lambda *a, **k: open_keys)
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW)
+        return runner._has_eligible_work("planner", SONAR_ENTRY)
+
+    def test_gate_refuses_when_every_open_finding_is_covered(self, monkeypatch):
+        assert self._gate(monkeypatch, sorted(COVERED_ISSUES)) is False
+
+    def test_gate_allows_when_some_findings_are_uncovered(self, monkeypatch):
+        keys = sorted(COVERED_ISSUES)[:2] + ["AaUNCOVEREDkey00000000A", "AaUNCOVEREDkey00000000B"]
+        assert self._gate(monkeypatch, keys, total=4) is True
+
+    def test_gate_fails_open_when_the_key_page_cannot_be_read(self, monkeypatch):
+        # None means "could not read", never "nothing open": refusing here
+        # would stop triage on a transient Sonar error.
+        assert self._gate(monkeypatch, None) is True
+
+    def test_gate_does_not_subtract_a_partial_page(self, monkeypatch):
+        # A page smaller than the reported total cannot prove coverage.
+        assert self._gate(monkeypatch, sorted(COVERED_ISSUES), total=900) is True
+
+    def test_gate_unchanged_without_pending_coverage(self, monkeypatch):
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 7, "7 open finding(s)"),
+        )
+
+        def _boom(*a, **k):
+            raise AssertionError("open-key read ran with no covered keys to subtract")
+
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", _boom)
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW, plan_rows=[])
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is True
+
+    def test_tick_skips_a_planner_whose_work_is_all_covered(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 4, "4 open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys",
+                            lambda *a, **k: sorted(COVERED_ISSUES))
+        runner = _TickRunner([_tick_entry()], _CoverageConn(SONAR_ROW))
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["skipped_empty"] == 1
+        assert summary["due"] == [] and runner.launched == []

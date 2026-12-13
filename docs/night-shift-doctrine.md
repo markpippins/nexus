@@ -120,10 +120,41 @@ The Planner is additionally gated on its **work source** — but only for tasks
 whose `tackle.tasks.scope` is `sonar-triage`. For those the runner probes
 SonarQube read-only (`/api/system/status`, then
 `/api/issues/search?projectKeys=nexus&resolved=false`) and refuses to launch
-when the server is unreachable, no token is configured, or zero findings are
-open. A Planner lane bound to any other task (or to none) is not Sonar-gated —
+when the server is unreachable, no token is configured, zero findings are
+open, or every open finding is already claimed by a pending plan (see
+"Pending-plan coverage" below). A Planner lane bound to any other task (or to none) is not Sonar-gated —
 the probe is not its work source. Builder and Reviewer keep their queue gates
 (`execution.requests`, `vision.tickets`). The probe performs no Sonar writeback.
+
+## Pending-plan coverage (2026-12-13)
+
+SonarQube filters **fixed** findings, not **planned** ones. On 2026-12-13 the
+02:51 cycle wrote plans 0007-0014 for findings that plans 0001-0005 already
+claimed, so the same debt carried two plans and two builder tickets.
+
+A Sonar-triage cycle now reads the plan store as well as Sonar:
+
+1. **Prompt.** A Sonar-triage launch reads
+   `nebula.implementation_plans WHERE status = 'pending'`, takes every
+   `inputs.sonar.issueKeys` / `hotspotKeys` those plans claim, and appends a
+   **Pending-plan coverage** section to the prompt: the plan numbers, their
+   claimed-key counts, and the full key list. Keys written as prose (the
+   "spot-check" shape) are read too, so an older plan still excludes its
+   findings.
+2. **Gate.** The Planner's work-source gate reads the first page of open
+   issue keys (`/api/issues/search`, page size 500). When that page holds
+   every open finding and all of them are claimed, the cycle is refused as
+   `skipped_empty`: there is nothing left to plan. A page smaller than the
+   reported total, or an unreadable page, is not evidence of coverage — the
+   gate then launches as before, because a transient Sonar error must not
+   stop triage.
+3. **Plan shape.** Every new plan must carry the complete `issueKeys` array.
+   A summary ("67 keys in inputs.sonar.issueKeys") or a four-key spot-check
+   list is not machine-readable, so the next cycle cannot subtract it.
+
+Only `pending` plans count. A completed plan's findings have already dropped
+out of the Sonar query; including it would hide work that a failed plan left
+behind.
 
 ## Receipt isolation (architect decision 2026-09-04, option A)
 
