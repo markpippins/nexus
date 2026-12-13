@@ -107,6 +107,27 @@ async function main(): Promise<void> {
       "a recognized verdict outranks prose with the same label"
     );
     assert(extractVerdict("") === null, "empty output declares nothing");
+
+    // The run's stream is JSON: a label on its own line follows the two
+    // characters `\` and `n`, and the `n` blocks a word boundary. Measured
+    // 2026-12-13 on job 7bff454e, which printed this text and filed nothing.
+    assert(
+      extractVerdict('{"type":"text","text":"All checks pass.\\n\\nVerdict: APPROVED"}') ===
+        "approved",
+      "a verdict right after a JSON-escaped newline is read"
+    );
+    assert(
+      extractVerdict("notes\\n\\tVerdict: rejected") === "rejected",
+      "a JSON-escaped tab before the label is read too"
+    );
+    assert(
+      extractVerdict("early.\\nVerdict: rejected\\n\\nlater Verdict: approved") === "approved",
+      "the last declaration wins when both are at line starts"
+    );
+    assert(
+      extractVerdict("the word verdict: is here, but this is no declaration") === null,
+      "a label in the middle of prose stays prose"
+    );
   }
 
   // ── PR reference ─────────────────────────────────────────────────────────
