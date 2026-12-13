@@ -34,6 +34,7 @@
 # every stall ran the "checker is missing" unit, and only that unit's
 # ConditionPathExists= stopped a false incident. Posting is the alarm; the unit
 # result is a signal, not a trigger.
+# VERDICT-EXIT: 2 = stall found, the watchdog did its job. Do not add OnFailure=.
 # bin/tests/test_deploy_pin_drift_alarm.py fails if OnFailure= appears.
 [Unit]
 # No OnFailure= here, on purpose — see the note above.

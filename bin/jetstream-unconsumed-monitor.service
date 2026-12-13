@@ -53,6 +53,9 @@ ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/jetstream_unconsumed_monito
 # journal, and a non-zero exit leaves the timer's last result inspectable.
 # Exit 2 (broker unreachable) is itself a page — an unmonitorable broker is
 # an outage.
+#
+# VERDICT-EXIT: 1 = alert-worthy, 2 = could not check. Do not add OnFailure=:
+# both are findings of a completed check, and a route would fire on every alert.
 TimeoutStartSec=120
 SyslogIdentifier=jetstream-unconsumed-monitor
 

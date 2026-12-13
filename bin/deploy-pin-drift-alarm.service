@@ -44,6 +44,7 @@
 # stall, so every stall ran the "checker is missing" unit, and only that unit's
 # ConditionPathExists= stopped a false incident. If a crash needs reporting,
 # add a unit that reads the journal — do not wire OnFailure= here.
+# VERDICT-EXIT: 2 = drift found, the check did its job. Do not add OnFailure=.
 # bin/tests/test_deploy_pin_drift_alarm.py fails if OnFailure= appears.
 [Unit]
 # No OnFailure= here, on purpose — see the note above.

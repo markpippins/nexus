@@ -24,6 +24,8 @@ After=network-online.target
 [Service]
 Type=oneshot
 # exit 1 = target unhealthy (probe did its job, alert posted) — not a probe failure
+# VERDICT-EXIT: 1 = an unhealthy target. Do not add OnFailure=: the alert is the
+# alarm, and a route would fire on every transition.
 SuccessExitStatus=0 1
 # --no-actuator + the reduced container set retire the nexus-core JVM tier from
 # this probe's scope (tier stopped 2026-09-22 for the moleculer-on-helium test;

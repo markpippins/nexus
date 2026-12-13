@@ -26,6 +26,9 @@
 # a comment; ExecCondition skips the tick cleanly if the checkout predates the
 # migration that adds the script.
 #
+# VERDICT-EXIT: 1 = blueprint drift left over after the pass. Do not add
+# OnFailure=: drift is the finding this unit reports.
+#
 # Journal signatures:
 #   journalctl --user -u reconcile-blueprint-status.service -n 30
 #   "v_plan_status_drift: N row(s)" / "applied N/M status version(s)"
