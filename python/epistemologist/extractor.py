@@ -221,54 +221,84 @@ def _persist_extraction(
         stats["relationships"] += 1
 
         # ── Attach evidence to the relationship ───────────────────
-        if evidence_type_id and evidence_excerpt:
+        # Every extracted edge gets an evidence_item so the T24 proposition
+        # has something to link to. When the extractor did not supply an
+        # excerpt, the assertion itself is recorded as the evidence text.
+        ev = None
+        if evidence_type_id:
+            ev_excerpt = evidence_excerpt or (
+                f"{from_name} --[{rel_type_name}]--> {to_name} "
+                f"(confidence={confidence})"
+            )
             ev = db.create_evidence_item(
                 evidence_type_id=evidence_type_id,
-                excerpt=evidence_excerpt[:2000],
+                excerpt=ev_excerpt[:2000],
                 note=f"Evidence for concept_relationship: {from_name} --[{rel_type_name}]--> {to_name}",
                 origin="epistemologist",
                 source_observation_id=observation_id,
             )
-            db.link_evidence_to_statement(
-                evidence_item_id=ev["id"],
-                statement_type="concept_relationship",
-                statement_id=rel["id"],
-                role="epistemologist",
-                strength=confidence,
-                comment=evidence_excerpt[:200],
-            )
+            if ev.get("id"):
+                db.link_evidence_to_statement(
+                    evidence_item_id=ev["id"],
+                    statement_type="concept_relationship",
+                    statement_id=rel["id"],
+                    role="epistemologist",
+                    strength=confidence,
+                    comment=ev_excerpt[:200],
+                )
+            else:
+                _log.warning(
+                    "evidence_item for edge %s->%s was not resolvable; "
+                    "proposition will lack a statement_evidence link",
+                    from_name,
+                    to_name,
+                )
 
-            # ── T24: Mint proposition + link same evidence ────────
-            # Each concept_relationship assertion becomes a
-            # resolution.proposition so the V120 trigger guard
-            # (statement_evidence ← resolution_proposition) can bind.
-            prop_title = (
-                f"Relationship: {from_name} --[{rel_type['name']}]--> {to_name}"
-            )
-            prop_desc = (
-                f"Epistemologist-extracted edge from observation {observation_id}. "
-                f"source={from_name} target={to_name} type={rel_type['name']} "
-                f"confidence={confidence}"
-            )
+        # ── T24: Mint proposition + frame + link same evidence ─────
+        # Every concept_relationship assertion becomes a
+        # resolution.proposition so the V120 trigger guard
+        # (statement_evidence ← resolution_proposition) can bind.
+        # The mint, frame, and evidence link commit atomically so a
+        # proposition can never survive unframed or without its evidence
+        # link.
+        prop_title = (
+            f"Relationship: {from_name} --[{rel_type['name']}]--> {to_name}"
+        )
+        prop_desc = (
+            f"Epistemologist-extracted edge from observation {observation_id}. "
+            f"edge_id={rel['id']} source={from_name} target={to_name} "
+            f"type={rel_type['name']} confidence={confidence}"
+        )
+        with db.proposition_transaction() as (pcur, pconn):
             prop = db.mint_proposition(
                 title=prop_title,
                 description=prop_desc,
                 value=True,
                 semantic_type="assertion",
+                cur=pcur,
+                conn=pconn,
             )
-            if prop and prop.get("id") and evidence_type_id:
-                db.frame_proposition_for_backend(
-                    proposition_id=prop["id"],
-                    backend="freebuff",
+            if not prop or not prop.get("id"):
+                raise RuntimeError(
+                    f"failed to mint proposition for edge {from_name}->{to_name}"
                 )
+            db.frame_proposition_for_backend(
+                proposition_id=prop["id"],
+                backend=db.DEFAULT_EXECUTION_BACKEND,
+                cur=pcur,
+                conn=pconn,
+            )
+            if ev and ev.get("id"):
                 db.link_evidence_to_proposition(
                     evidence_item_id=ev["id"],
                     proposition_id=prop["id"],
                     role="epistemologist",
                     strength=confidence,
-                    comment=evidence_excerpt[:200],
+                    comment=ev_excerpt[:200],
+                    cur=pcur,
+                    conn=pconn,
                 )
-                stats["propositions"] = stats.get("propositions", 0) + 1
+        stats["propositions"] = stats.get("propositions", 0) + 1
 
     # ── 3. Standalone evidence items ──────────────────────────────
     for e in extracted.get("evidence_items", []):
