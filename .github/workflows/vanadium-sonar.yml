@@ -60,6 +60,16 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Reset coverage directory
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The runner is persistent, so a previous run's coverage/python.xml can
+        # survive a failed pytest and be ingested as current coverage for this
+        # scan. Start every scan from an empty tree so a stale report can never
+        # stand in for a report this run did not make.
+        run: |
+          rm -rf coverage
+          mkdir -p coverage
+
       - name: Generate Python coverage (pytest-cov → Cobertura XML for Sonar)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # Plan 8261643 (fix 8261643-1 + scope fix for PR #200):
@@ -73,15 +83,42 @@ jobs:
         #   lcov/xml with SF:bin/* made the sensor throw EXECUTION FAILURE
         #   (PR #200 drive-by fix 3e213364). The mesh-test still runs for its
         #   test value but only python/ contributes coverage.
-        # Both DB-free/fast suites. Failures non-fatal (scanner skips absent XML).
+        # Both DB-free/fast suites. The step is fail-closed: the scanner skips
+        # an absent report silently and the gate's new_coverage condition then
+        # measures 0, which looks exactly like "nothing to cover". A green scan
+        # with no coverage data is worse than a red one.
         run: |
           python3 -c "import pytest_cov" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
-          mkdir -p coverage
-          python3 -m pytest bin/tests/test_mesh_register_probe.py python/absorb/tests/test_emitter.py \
+          PYTHONPATH=python/absorb:python python3 -m pytest \
+            bin/tests/test_mesh_register_probe.py \
+            python/absorb/tests/test_emitter.py \
             --cov=python/absorb \
             --cov-report=xml:coverage/python.xml \
             --cov-report=lcov:coverage/python.lcov \
-            --cov-report=term-missing -q || echo "coverage/python.xml/lcov generation attempted (see log)"
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python.xml ]; then
+            echo "::error::coverage/python.xml missing or empty — Sonar would record no Python coverage"
+            exit 1
+          fi
+
+      - name: Generate governance-envelope coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The governance admission envelope (W1.04/W1.11) is pure, DB-free
+        # Python. Its tests are declared self-contained by pyproject.toml
+        # (pytest-cov is part of the `test` extra there) and were previously
+        # missing from the scan entirely, so the gate measured 0 for the module.
+        run: |
+          mkdir -p coverage
+          cd python/governance-envelope
+          python3 -m pytest tests \
+            --cov=governance_envelope \
+            --cov-report=xml:../../coverage/python-governance-envelope.xml \
+            --cov-report=term-missing -q
+          cd ../..
+          if [ ! -s coverage/python-governance-envelope.xml ]; then
+            echo "::error::coverage/python-governance-envelope.xml missing or empty — Sonar would record no governance-envelope coverage"
+            exit 1
+          fi
 
       - name: Setup Node (vanadium runner)
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -99,8 +136,11 @@ jobs:
         # Runs the DB-free conduit-mcp unit tests (compile-verdict, compile-identity)
         # with the v8 coverage provider. Requires node + the service's node_modules;
         # installs @vitest/coverage-v8 in CI only (not committed to package.json)
-        # so the service's declared deps are untouched. Failures are non-fatal
-        # (the scanner skips absent reports; the gate measures 0 for that language).
+        # so the service's declared deps are untouched.
+        #
+        # Fail-closed: an absent report fails the step instead of warning. The
+        # scanner skips missing reports and a coverage gate then measures 0,
+        # which looks exactly like "nothing to cover" (plan 0008).
         run: |
           mkdir -p coverage
           cd typescript/conduit-mcp
@@ -111,10 +151,41 @@ jobs:
             src/unblock-requeued.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/ts-raw \
-            --coverage.reporter=lcovonly || echo "TS coverage generation attempted (see log)"
+            --coverage.reporter=lcovonly
           cd ../.. || true
-          if [ -f coverage/ts-raw/lcov.info ]; then mv coverage/ts-raw/lcov.info coverage/ts.lcov; fi
-          true
+          if [ ! -s coverage/ts-raw/lcov.info ]; then
+            echo "::error::coverage/ts-raw/lcov.info missing or empty — Sonar would record no TypeScript coverage"
+            exit 1
+          fi
+          # Vitest writes SF paths relative to the service root ("src/x.ts"),
+          # but sonar.javascript.lcov.reportPaths resolves them against
+          # sonar.projectBaseDir (the workspace root). Unprefixed, every path
+          # is unresolvable and the report covers nothing even when present.
+          sed 's|^SF:src/|SF:typescript/conduit-mcp/src/|' \
+            coverage/ts-raw/lcov.info > coverage/ts.lcov
+          rm -rf coverage/ts-raw
+          if ! grep -q '^SF:' coverage/ts.lcov; then
+            echo "::error::coverage/ts.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
+
+      - name: Verify JaCoCo report (Java coverage)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Plan 0008 wires Java coverage to coverage/jacoco.xml. The JVM tree is
+        # not currently in sonar.sources (see sonar-project.properties), so a
+        # JaCoCo report is optional: stage it when another job produced one and
+        # say so plainly when there is none. This never fails the scan — a Java
+        # report with no analyzed Java sources would not contribute anyway.
+        run: |
+          mkdir -p coverage
+          report="$(find jvm -path '*/target/site/jacoco/jacoco.xml' -type f 2>/dev/null | head -n 1)"
+          if [ -n "$report" ]; then
+            cp "$report" coverage/jacoco.xml
+            echo "coverage/jacoco.xml: staged from $report"
+          else
+            echo "::warning::no JaCoCo XML under jvm/; Java coverage is not staged (JVM tree is outside sonar.sources)"
+          fi
 
       - name: Install sonar-scanner
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -142,6 +213,57 @@ jobs:
             ln -sf "$HOME/sonar-scanner/${SCANNER_DIR}/bin/sonar-scanner" "$HOME/bin/sonar-scanner"
           fi
           "$HOME/bin/sonar-scanner" --version
+
+      - name: Ensure new_coverage quality-gate condition (nexus)
+        # Change log: on 2026-08-28 the new_coverage >= 80 condition was removed
+        # from the nexus project gate (gate AaBGMA1IkXJj3H-5iteA) because the
+        # scan produced no coverage reports for any language — the condition was
+        # permanently red, so it had to be deleted to keep the rest of the gate
+        # meaningful. With the coverage steps above now generating Python and
+        # TypeScript reports, the condition is restored here, idempotently, from
+        # the same source of truth (this workflow).
+        #
+        # Only a main push or a manual run mutates shared server configuration;
+        # a pull-request run must never change the gate it is evaluated against.
+        # A missing admin permission is a warning, not a red build: the scan
+        # still runs and the diagnostic step below prints what the gate saw.
+        if: steps.sonar-preflight.outputs.ready == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}
+        run: |
+          set -uo pipefail
+          TOKEN="${SONAR_GATE_ADMIN_TOKEN:-$SONAR_TOKEN}"
+          AUTH=(-u "$TOKEN":)
+          MP='import json,sys; d=json.load(sys.stdin); print(d.get("qualityGate",{}).get("id",""))'
+          lookup="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/get_by_project?project=nexus")"
+          if [ -z "$lookup" ]; then
+            echo "::warning::quality gate lookup returned nothing; new_coverage condition left unchanged"
+            exit 0
+          fi
+          GATE_ID="$(printf '%s' "$lookup" | python3 -c "$MP" 2>/dev/null || true)"
+          if [ -z "$GATE_ID" ]; then
+            echo "::warning::cannot resolve the nexus quality gate: $lookup"
+            exit 0
+          fi
+          show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
+          present="$(printf '%s' "$show" | python3 -c 'import json,sys; print(1 if any(c.get("metricKey")=="new_coverage" for c in json.load(sys.stdin).get("conditions",[])) else 0)' 2>/dev/null || echo 0)"
+          if [ "$present" = "1" ]; then
+            echo "new_coverage condition already present on gate $GATE_ID"
+            exit 0
+          fi
+          code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
+            -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
+            --data-urlencode "gateId=$GATE_ID" \
+            --data-urlencode "metric=new_coverage" \
+            --data-urlencode "op=LT" \
+            --data-urlencode "error=80")"
+          if [ "$code" = "200" ]; then
+            echo "restored new_coverage < 80 (LT 80) on gate $GATE_ID"
+          else
+            echo "::warning::could not restore new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
+          fi
 
       - name: SonarQube scan (vanadium CI)
         if: steps.sonar-preflight.outputs.ready == 'true'
