@@ -118,6 +118,12 @@ export const PROMPT_DIR = resolve(WORK_DIR, ".harness", "prompts");
 // model instead of waiting out the full run timeout on a hung provider.
 const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.FIRST_TOKEN_TIMEOUT_MS || 120_000);
 
+// Silence allowance AFTER the first token. A provider stream that stops
+// mid-answer is dead, not slow: without this, a job kept the whole run budget
+// (runs 352e6c0a / ac87bba1 on 2026-12-13 sat 15+ min with no output). 0
+// disables the guard.
+const STALL_GUARD_MS = Number(process.env.HARNESS_STALL_GUARD_MS ?? 120_000);
+
 // ── Silence floor per rung ────────────────────────────────────────
 // A rung may stay silent for the full allowance above only when the run's
 // remaining budget can still leave every rung BEHIND it this floor. Without
@@ -2092,6 +2098,7 @@ async function executeOpencode(
     promptContent,
     timeoutMs: timeout_ms,
     firstTokenGuardMs,
+    stallGuardMs: STALL_GUARD_MS,
     label: "opencode",
     refusalIsTerminal: () => refusalIsTerminal(refusal, Date.now(), REFUSAL_GRACE_MS),
     onChildPid: (pid) => registerRunningChild(jobId, pid, "opencode"),
@@ -2213,6 +2220,7 @@ async function executeCodex(
     promptContent,
     timeoutMs: timeout_ms,
     firstTokenGuardMs,
+    stallGuardMs: STALL_GUARD_MS,
     label: "codex",
     refusalIsTerminal: () => refusalIsTerminal(refusal, Date.now(), REFUSAL_GRACE_MS),
     onChildPid: (pid) => registerRunningChild(jobId, pid, "codex"),
@@ -2323,6 +2331,7 @@ async function executeAgy(
     promptContent,
     timeoutMs: timeout_ms,
     firstTokenGuardMs,
+    stallGuardMs: STALL_GUARD_MS,
     label: "agy",
     onChildPid: (pid) => registerRunningChild(jobId, pid, "agy"),
     streamErrors: (stdout) => agyErrorMessages(scanAgyStream(stdout)),

@@ -85,6 +85,13 @@ export interface SupervisionState {
   noFirstToken: boolean;
   /** The attempt was abandoned because a provider refusal went unanswered. */
   refusedAbandon: boolean;
+  /**
+   * The attempt produced a first token, then its stream went silent for the
+   * stall window and the supervisor ended it (runs 352e6c0a / ac87bba1,
+   * 2026-12-13: a dead provider stream otherwise held the job until the whole
+   * run budget expired).
+   */
+  stalled: boolean;
 }
 
 export interface ArmSupervisionParams {
@@ -95,6 +102,14 @@ export interface ArmSupervisionParams {
   firstTokenGuardMs: number;
   /** Has the attempt emitted its first real token yet? */
   firstTokenSeen: () => boolean;
+  /**
+   * Silence allowance AFTER the first token. 0 / absent disables the guard.
+   * A stream that stops mid-answer is a dead provider, not slow progress, so
+   * the attempt is abandoned instead of waiting out the whole budget.
+   */
+  stallGuardMs?: number;
+  /** Last time the child emitted anything (stdout/stderr). */
+  lastActivityAt?: () => number;
   /** Has a provider refusal gone unanswered past its grace window? */
   refusalIsTerminal?: () => boolean;
 }
@@ -107,6 +122,8 @@ export interface RunSupervisedParams {
   promptContent: string;
   timeoutMs: number;
   firstTokenGuardMs: number;
+  /** Silence allowance after the first token; 0 / absent disables it. */
+  stallGuardMs?: number;
   /** Which CLI this is, as it should read in a timeout/abandon message. */
   label: string;
   /**
@@ -151,6 +168,7 @@ export function runSupervisedChild({
   promptContent,
   timeoutMs,
   firstTokenGuardMs,
+  stallGuardMs,
   label,
   attachStreams,
   refusalIsTerminal,
@@ -164,22 +182,27 @@ export function runSupervisedChild({
     let stdout = "";
     let stderr = "";
     let firstTokenSeen = false;
+    let lastActivityAt = Date.now();
 
-    attachStreams(child, () => { firstTokenSeen = true; });
+    attachStreams(child, () => { firstTokenSeen = true; lastActivityAt = Date.now(); });
 
     // Every stdout chunk belongs to the executor's parser AND to the buffers
     // the caller receives; capturing here keeps that one writer.
     child.stdout?.on("data", (data: Buffer) => {
       stdout += data.toString();
+      lastActivityAt = Date.now();
     });
     child.stderr?.on("data", (data: Buffer) => {
       stderr += data.toString();
+      lastActivityAt = Date.now();
     });
 
     const supervision = armSupervision({
       child,
       timeoutMs,
       firstTokenGuardMs,
+      stallGuardMs,
+      lastActivityAt: () => lastActivityAt,
       firstTokenSeen: () => firstTokenSeen,
       refusalIsTerminal,
     });
@@ -193,6 +216,11 @@ export function runSupervisedChild({
         // Exit 1, not 124: the harness did not run out of time and the model
         // did not hang — the provider refused. The caller supplies the words.
         exitCode = 1;
+      } else if (state.stalled) {
+        // 124 so the failover ladder treats it like a dead attempt and rolls
+        // to the next rung instead of reporting a clean empty answer.
+        exitCode = 124;
+        stderrOut = `${label} produced no output for ${stallGuardMs}ms after its first token — abandoning`;
       } else if (state.noFirstToken) {
         exitCode = 124;
         stderrOut = `${label} produced no first token within ${firstTokenGuardMs}ms — abandoning`;
@@ -236,15 +264,20 @@ export function armSupervision({
   timeoutMs,
   firstTokenGuardMs,
   firstTokenSeen,
+  stallGuardMs = 0,
+  lastActivityAt,
   refusalIsTerminal,
 }: ArmSupervisionParams): { state: SupervisionState; stop: () => void } {
   const state: SupervisionState = {
     timedOut: false,
     noFirstToken: false,
     refusedAbandon: false,
+    stalled: false,
   };
 
   let firstTokenTimer: NodeJS.Timeout | null = null;
+  let stallTimer: NodeJS.Timeout | null = null;
+  const activity = lastActivityAt ?? (() => Date.now());
 
   const deadline = Date.now() + timeoutMs;
   const firstTokenDeadline = Date.now() + firstTokenGuardMs;
@@ -276,11 +309,29 @@ export function armSupervision({
     terminateChild(child);
   }, SUPERVISION_TICK_MS);
 
+  // Post-first-token progress guard. Armed only once the answer has started:
+  // before that, the first-token guard owns the attempt. A provider that sends
+  // one token and then dies leaves the child alive forever otherwise, which is
+  // exactly how runs 352e6c0a and ac87bba1 burned their whole budget.
+  if (stallGuardMs > 0) {
+    stallTimer = setInterval(() => {
+      if (!firstTokenSeen()) return;
+      if (state.timedOut || state.refusedAbandon || state.noFirstToken || state.stalled) return;
+      if (Date.now() - activity() < stallGuardMs) return;
+      state.stalled = true;
+      if (stallTimer) clearInterval(stallTimer);
+      if (firstTokenTimer) clearInterval(firstTokenTimer);
+      clearInterval(timer);
+      terminateChild(child);
+    }, SUPERVISION_TICK_MS);
+  }
+
   return {
     state,
     stop: () => {
       clearInterval(timer);
       if (firstTokenTimer) clearInterval(firstTokenTimer);
+      if (stallTimer) clearInterval(stallTimer);
     },
   };
 }
