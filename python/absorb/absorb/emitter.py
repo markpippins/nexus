@@ -24,6 +24,15 @@ The four canonical event types (AC1):
     nexus.absorb.v1.source.completed   {run_id, source_hash, watermark}
     nexus.absorb.v1.step.failed        {run_id, step, error_code, retryable}
     nexus.absorb.v1.run.completed      {counts, warnings, policy_skips}
+
+Identity semantics (AC1): ``correlation_id`` is the run id — the batch run id
+for the batch-scoped ``run.started`` / ``run.completed`` events, and the
+``absorb.runs.id`` document run id for the document-scoped
+``source.completed`` / ``step.failed`` events (the batch id travels in the
+payload as ``batch_id``). ``aggregate_id`` is the source content hash whenever
+one exists. ``causation_id`` chains events within a run: each document event
+names the event that preceded it, so ``run.started → source.completed`` and
+``run.started → step.failed`` are traceable as one chain.
 """
 
 from __future__ import annotations
@@ -73,6 +82,12 @@ class EmitCounters:
 # Note: absorb commands are short-lived processes (hourly oneshot), so a
 # module-level singleton is the right scope — resetting per-process.
 COUNTERS = EmitCounters()
+
+
+def reset_counters() -> None:
+    """Reset the sent/dropped counters (per-run scope; used by tests)."""
+    COUNTERS.sent = 0
+    COUNTERS.dropped = 0
 
 # ── Background asyncio loop + persistent NATS connection ──────────────
 # emit_* is synchronous (the ingest runner is synchronous); we service the
@@ -183,28 +198,47 @@ def emit_run_started(batch_id: str, profile_id: str, version: int,
     return _emit(f"{DOMAIN}.run.started", _base_event(
         "run.started", aggregate_type="profile", aggregate_id=profile_id,
         correlation_id=batch_id,
-        payload={"profile_id": profile_id, "version": version,
-                 "planned_count": planned_count}))
+        payload={"batch_id": batch_id, "profile_id": profile_id,
+                 "version": version, "planned_count": planned_count}))
 
 
 def emit_source_completed(batch_id: str, run_id: str, content_hash: str,
                           watermark: str,
-                          causation_id: str | None = None) -> str | None:
+                          causation_id: str | None = None,
+                          caused_by_event_type: str | None = None) -> str | None:
+    # AC1: document-scoped events correlate on the absorb.runs run id, with
+    # the batch id retained in the payload for cross-level tracing.
+    parent_type = caused_by_event_type or (
+        f"{DOMAIN}.run.started" if causation_id else None)
     return _emit(f"{DOMAIN}.source.completed", _base_event(
         "source.completed", aggregate_type="source", aggregate_id=content_hash,
-        correlation_id=batch_id, causation_id=causation_id,
-        caused_by_event_type=f"{DOMAIN}.run.started" if causation_id else None,
-        payload={"run_id": run_id, "source_hash": content_hash,
-                 "watermark": watermark}))
+        correlation_id=run_id, causation_id=causation_id,
+        caused_by_event_type=parent_type,
+        payload={"batch_id": batch_id, "run_id": run_id,
+                 "source_hash": content_hash, "watermark": watermark}))
 
 
 def emit_step_failed(batch_id: str, run_id: str, step: str, error_code: str,
-                     retryable: bool) -> str | None:
+                     retryable: bool,
+                     content_hash: str | None = None,
+                     causation_id: str | None = None,
+                     caused_by_event_type: str | None = None) -> str | None:
+    # AC3: error_code / retryable are passed through by the runner verbatim
+    # from the corresponding absorb.run_steps row (no re-derivation here).
+    # AC1: aggregate is the source content hash when known; a pre-read failure
+    # has no hash yet, so the run id is the honest fallback aggregate id.
+    payload = {"batch_id": batch_id, "run_id": run_id, "step": step,
+               "error_code": error_code, "retryable": bool(retryable)}
+    if content_hash:
+        payload["source_hash"] = content_hash
+    parent_type = caused_by_event_type or (
+        f"{DOMAIN}.run.started" if causation_id else None)
     return _emit(f"{DOMAIN}.step.failed", _base_event(
-        "step.failed", aggregate_type="source", aggregate_id=run_id,
-        correlation_id=batch_id,
-        payload={"run_id": run_id, "step": step,
-                 "error_code": error_code, "retryable": bool(retryable)}))
+        "step.failed", aggregate_type="source",
+        aggregate_id=content_hash or run_id,
+        correlation_id=run_id, causation_id=causation_id,
+        caused_by_event_type=parent_type,
+        payload=payload))
 
 
 def emit_run_completed(batch_id: str, counts: dict, warnings: list,
@@ -213,7 +247,7 @@ def emit_run_completed(batch_id: str, counts: dict, warnings: list,
     return _emit(f"{DOMAIN}.run.completed", _base_event(
         "run.completed", aggregate_type="profile", aggregate_id="batch",
         correlation_id=batch_id, causation_id=causation_id,
-        payload={"counts": counts, "warnings": warnings,
+        payload={"batch_id": batch_id, "counts": counts, "warnings": warnings,
                  "policy_skips": policy_skips}))
 
 
