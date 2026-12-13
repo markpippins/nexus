@@ -27,7 +27,13 @@ DSN = os.environ.get(
     "EPISTEMOLOGIST_PG_DSN",
     os.environ.get("CONDUIT_PG_DSN", "postgresql://pguser:pgpass@localhost:5432/nexus"),
 )
-_FREEBUFF = "6d03abed-cd17-4623-b723-9d96e900f5f2"
+# Governed execution_backend value used to frame backfilled propositions. The
+# plan requires execution_backend=interactive; the value is seeded idempotently
+# into resolution.frame_dimension_value before the backfill writes any frame.
+# --backend / EPISTEMOLOGIST_EXECUTION_BACKEND overrides it explicitly.
+DEFAULT_EXECUTION_BACKEND = os.environ.get(
+    "EPISTEMOLOGIST_EXECUTION_BACKEND", "interactive"
+)
 
 def connect():
     return psycopg2.connect(DSN)
@@ -63,12 +69,77 @@ def fetch_candidates(cur):
 
 def get_dim_id(cur):
     cur.execute("SELECT id FROM resolution.frame_dimension WHERE name='execution_backend'")
-    return cur.fetchone()["id"]
+    row = cur.fetchone()
+    return row["id"] if row else None
+
+
+def get_execution_backend_value_id(cur, backend):
+    """Resolve the governed execution_backend frame_dimension_value by name.
+
+    Reading the value from the DB (instead of a hardcoded UUID) keeps the
+    backfill and the forward write path framed against the same vocabulary. A
+    missing value (e.g. ``interactive`` on a vocabulary seeded before plan
+    0006) is seeded idempotently so every backfilled proposition can be framed.
+    """
+    cur.execute(
+        """
+        SELECT fdv.id
+        FROM resolution.frame_dimension_value fdv
+        JOIN resolution.frame_dimension fd ON fd.id = fdv.dimension_id
+        WHERE fd.name = 'execution_backend'
+          AND LOWER(fdv.value) = LOWER(%s)
+        LIMIT 1
+        """,
+        (backend,),
+    )
+    row = cur.fetchone()
+    if row:
+        return row["id"]
+
+    dim_id = get_dim_id(cur)
+    if not dim_id:
+        return None
+    cur.execute(
+        """
+        INSERT INTO resolution.frame_dimension_value
+            (dimension_id, value, description)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (dimension_id, value) DO NOTHING
+        RETURNING id
+        """,
+        (
+            dim_id,
+            backend,
+            "Execution backend used to frame T24 propositions (plan 0006).",
+        ),
+    )
+    row = cur.fetchone()
+    if row:
+        return row["id"]
+    # ON CONFLICT DO NOTHING produced no row; re-read the survivor.
+    cur.execute(
+        """
+        SELECT fdv.id
+        FROM resolution.frame_dimension_value fdv
+        JOIN resolution.frame_dimension fd ON fd.id = fdv.dimension_id
+        WHERE fd.name = 'execution_backend'
+          AND LOWER(fdv.value) = LOWER(%s)
+        LIMIT 1
+        """,
+        (backend,),
+    )
+    row = cur.fetchone()
+    return row["id"] if row else None
 
 
 def main():
     ap = argparse.ArgumentParser(description="T24 Phase 2: backfill propositions for existing edges")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--backend",
+        default=DEFAULT_EXECUTION_BACKEND,
+        help="execution_backend frame value (default: %(default)s)",
+    )
     args = ap.parse_args()
 
     conn = connect()
@@ -91,11 +162,19 @@ def main():
         return 0
 
     dim_id = None
+    value_id = None
     with connect() as c:
         with c.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cc:
             dim_id = get_dim_id(cc)
+            value_id = get_execution_backend_value_id(cc, args.backend)
     if not dim_id:
         print("FATAL: resolution.frame_dimension 'execution_backend' not found")
+        return 1
+    if not value_id:
+        print(
+            "FATAL: execution_backend value '%s' is not seeded in "
+            "resolution.frame_dimension_value" % args.backend
+        )
         return 1
 
     created = failed = 0
@@ -104,7 +183,7 @@ def main():
         tn = e["to_name"] or f"concept:{e['to_concept_id'][:8]}"
         title = f"Relationship: {fn} --[{e['relationship_type']}]--> {tn}"
         desc = (
-            f"Backfill from T24 Phase 2 (plan 0006). "
+            f"Backfill from T24 Phase 2 (plan 0006). edge_id={e['edge_id']} "
             f"source={fn} target={tn} type={e['relationship_type']}"
         )
         try:
@@ -126,7 +205,7 @@ def main():
                         "INSERT INTO resolution.proposition_frame_value "
                         "(proposition_id, dimension_id, reference_value_id) "
                         "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                        (prop_id, dim_id, _FREEBUFF),
+                        (prop_id, dim_id, value_id),
                     )
 
                     # 3. Link evidence → proposition
@@ -134,8 +213,7 @@ def main():
                         "INSERT INTO semantics.statement_evidence "
                         "(evidence_item_id, statement_type, statement_id, role, strength, comment) "
                         "VALUES (%s, 'resolution_proposition', %s, 'epistemologist', %s, %s) "
-                        "ON CONFLICT (evidence_item_id, statement_type, statement_id, role) "
-                        "WHERE expired_at IS NULL DO NOTHING",
+                        "ON CONFLICT DO NOTHING",
                         (e["evidence_item_id"], prop_id,
                          e.get("ev_strength"), e.get("ev_comment")),
                     )
