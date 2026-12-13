@@ -264,8 +264,17 @@ export type PostRecord = (
   body: AttestationRecord
 ) => Promise<{ id?: string }>;
 
+// Strip trailing slashes by slicing, not with /\/+$/: Sonar flags that regex
+// as super-linear (typescript:S5852) and the gate fails on an unreviewed
+// hotspot, so a bounded loop is both the simpler and the passing form.
+function apiBase(nebulaUrl: string): string {
+  let base = nebulaUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return base;
+}
+
 const defaultPostRecord: PostRecord = async (nebulaUrl, body) => {
-  const response = await fetch(`${nebulaUrl.replace(/\/+$/, "")}/api/agent-records`, {
+  const response = await fetch(`${apiBase(nebulaUrl)}/api/agent-records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
