@@ -142,6 +142,83 @@ at a dedicated test DB is a **one-line flip, not a rework**.
 - Do **not** write night-shift receipts into the live conduit DB while
   the isolation flip is in place.
 
+## Deployed checkout (2026-12-13)
+
+The scheduled evaluator runs the **merged code from `main`**, never a
+developer working copy. `nexus-nightshift-scheduler.service` used
+`WorkingDirectory=/home/codex/dev/nexus/python`; on 2026-12-11 that checkout
+was 42 commits behind `main` and on another branch, so the merged scheduler
+fixes (model-id resolution, the PTY wrapper, the Planner permission) were
+not the code the night shift actually ran.
+
+The unit now sets `NIGHT_SHIFT_CHECKOUT=/home/codex/dev/nexus-nightshift`
+and before each tick runs `bin/nightshift-sync-checkout.sh`, which:
+
+1. refuses a checkout with local changes (exit 1 — the tick is skipped with
+a logged reason, because running stale code silently is the defect),
+2. fetches `origin/main`,
+3. moves the checkout to `origin/main` (detached HEAD), and
+4. records the revision in `~/.cache/nexus/nightshift-checkout.rev`.
+
+The first run clones the checkout (`ExecStartPre` with `-`, so an existing
+checkout is fine). `.env` files are not tracked by git, so the unit passes
+`NEXUS_SONAR_ENV_FILE=/home/codex/dev/nexus/typescript/sonar-mcp/.env` —
+the Planner's work-source probe keeps its token without copying secrets into
+the deploy clone.
+
+To re-point the deployment, change `NIGHT_SHIFT_CHECKOUT` in the unit
+(`systemctl --user edit nexus-nightshift-scheduler.service`) and restart the
+timer. Never point it at the interactive checkout.
+
+## Detached agent lifecycle (2026-12-13)
+
+A scheduled launch is **detached** from its tick: opencode `run` needs a PTY,
+and the oneshot tick must not wait five minutes for the agent. The unit sets
+`KillMode=process`, so stopping the unit stops the tick and leaves the child
+running. The runner therefore owns the child's lifetime, by this policy:
+
+| Bound | Mechanism | Value |
+|---|---|---|
+| Wall-clock cap | `timeout --signal=TERM --kill-after=60 <cap> script …` | `NEXUS_AGENT_MAX_RUNTIME=5400` (90 min) |
+| Tracking | one run record per launch, `~/.cache/nexus/nightshift-agents/runs/<pid>.json` | written at launch |
+| Reaping | every tick kills a tracked run past the cap, drops records whose pid is gone | cap = max runtime |
+| Overlap | a launch is refused while the same role has a live run (`skipped_busy`) | one live agent per role |
+| Transcripts | `nightshift-agent-<role>-<UTC>.log` pruned by the same sweep | `NEXUS_AGENT_LOG_RETENTION_DAYS=14` |
+
+**Stop path.** `systemctl --user stop nexus-nightshift-scheduler.service`
+does not stop a detached agent. To stop them now:
+
+```bash
+cd /home/codex/dev/nexus-nightshift/python && \
+  PYTHONPATH=$PWD /home/codex/opt/anaconda3/bin/python3 \
+  -m tackle.agent_scheduler_runner --reap-only --max-runtime 0
+```
+
+`--max-runtime 0` reaps every tracked run; the default reaps only runs past
+the cap. Each reaped pid gets `SIGTERM` to its process group, then `SIGKILL`
+after `NEXUS_AGENT_KILL_GRACE` (60 s). The sweep also runs at the start of
+every tick, so an agent that wedges cannot accumulate: the next tick ends it.
+
+Bounding the run does **not** replace the role's governance. The Planner's
+bash permission is a tool permission for its own worktree and commands; it
+does not widen the role lease, the merge gate, or receipt isolation.
+
+## Planner permissions in non-interactive runs (2026-12-13)
+
+`config/harnesses/opencode/agents/planner.md` asks for approval on every
+`bash` call (`bash '*': ask`). A scheduled run has nobody to answer, so the
+cycle on 2026-12-11 produced a full task prompt, an empty transcript, and a
+dead child. The unit sets an agent-level override that wins over the role
+file:
+
+```
+OPENCODE_CONFIG_CONTENT={"agent":{"planner":{"permission":{"bash":"allow"}}}}
+```
+
+Only `bash` is widened. The permission does not add MCP servers, does not
+change the role's lease, and does not touch the merge gate — those are
+separate surfaces.
+
 ## Go-live preconditions
 
 Before the night shift becomes a scheduled (non-manual) cycle:

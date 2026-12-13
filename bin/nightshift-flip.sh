@@ -103,6 +103,23 @@ restart_services() {
   done
 }
 
+# Dawn also ends the detached agents. The tick is gated by the marker, but a
+# launch from the last night window outlives its tick (KillMode=process), so
+# "off" must mean "no night-shift agent is still running", not just "the
+# scheduler may not launch". Reaping uses the deployed checkout's runner.
+reap_agents() {
+  local checkout="${NIGHT_SHIFT_CHECKOUT:-$HOME/dev/nexus-nightshift}"
+  local py="/home/codex/opt/anaconda3/bin/python3"
+  if [ -d "$checkout/python" ] && [ -x "$py" ]; then
+    log "reaping detached night-shift agents (--reap-only --max-runtime 0)..."
+    ( cd "$checkout/python" && PYTHONPATH="$checkout/python" "$py" \
+        -m tackle.agent_scheduler_runner --reap-only --max-runtime 0 ) \
+      || log "WARN: agent reap failed (see above)"
+  else
+    log "skip agent reap (no checkout at $checkout)"
+  fi
+}
+
 effective_target() {
   # Report the resolved DB each service would use: env override else default.
   local svc db
@@ -143,6 +160,7 @@ case "$cmd" in
     log "rolling back MCP surface -> ${DB_LIVE}"
     rm -f "$MARKER"
     log "marker removed: ${MARKER} (nightshift scheduler launches blocked)"
+    reap_agents
     remove_dropins
     restart_services
     log "flip OFF complete."
