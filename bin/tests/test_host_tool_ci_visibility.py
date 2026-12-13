@@ -183,6 +183,7 @@ EXEMPT_TOOL_SKIPS = {
     "bin/tests/test_jetstream_unconsumed_monitor.py": "skips on missing nats-py (Python package)",
     "python/absorb/tests/test_emitter.py": "skips on missing nats-py or unreachable NATS",
     "python/SOLScript/tests/test_resolution_shrapnel_bridge_sql.py": "skips on missing psycopg2 or unreachable database",
+    "python/SOLScript/tests/test_shrapnel_concept_bridge.py": "skips on missing psycopg2 or unreachable database",
     "python/SOLScript/tests/test_shrapnel_field_metadata_sync_sql.py": "skips on missing psycopg2 or unreachable database",
     "python/nebula/tests/test_v205_w_a_reconciliation_e2e.py": "skips on a missing migration file",
     "python/nexus_core/wrp/tests/test_conformance_ccnf_identity.py": "skips on missing built reference binaries (submodule Go bin, gitignored Rust target/release)",
