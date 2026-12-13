@@ -145,11 +145,13 @@ SONAR_ISSUES_PATH = "/api/issues/search"
 SONAR_TCP_TIMEOUT = 3.0
 SONAR_HTTP_TIMEOUT = 8.0
 
-#: Page size for the open-issue key read. The Planner gate compares this page
-#: against the keys pending plans already claim, so the page must be large
-#: enough to hold every open issue of the project before the gate may say
-#: "everything is covered".
+#: Page size and page cap for the open-issue key read. The Planner gate
+#: compares every page against the keys pending plans already claim, so it must
+#: hold the whole open set before it may say "everything is covered" — one page
+#: never does (nexus measured 1163 open findings on 2026-12-13). The cap bounds
+#: a runaway read: 10 pages of 500 is 5000 findings, far above the live set.
 SONAR_ISSUE_PAGE_SIZE = 500
+SONAR_ISSUE_MAX_PAGES = 10
 
 # ── Pending-plan coverage ──────────────────────────────────────────────
 #
@@ -623,11 +625,13 @@ def probe_sonar_open_keys(
     project_key: str = SONAR_PROJECT_KEY,
     timeout: float = SONAR_HTTP_TIMEOUT,
     page_size: int = SONAR_ISSUE_PAGE_SIZE,
+    max_pages: int = SONAR_ISSUE_MAX_PAGES,
 ) -> list[str] | None:
-    """Read the first page of open issue keys, or None on any failure.
+    """Read every open issue key, paging until the reported total is held.
 
-    Read-only, one GET. The caller compares this page with the keys pending
-    plans claim; None means "could not read", never "nothing open".
+    Read-only GETs. The caller compares this set with the keys pending plans
+    claim, so a partial read would be read as coverage it does not have:
+    ``None`` means "could not read", never "nothing open".
     """
     if base_url is None or token is None:
         resolved_url, resolved_token = sonar_settings()
@@ -637,31 +641,48 @@ def probe_sonar_open_keys(
     if not base_url or not token:
         return None
 
-    query = urllib.parse.urlencode({
-        "projectKeys": project_key,
-        "resolved": "false",
-        "ps": str(page_size),
-    })
     auth = base64.b64encode(f"{token}:".encode()).decode()
-    try:
-        with urllib.request.urlopen(
-            urllib.request.Request(
-                f"{base_url}{SONAR_ISSUES_PATH}?{query}",
-                headers={"Accept": "application/json",
-                         "Authorization": f"Basic {auth}"},
-            ),
-            timeout=timeout,
-        ) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError,
-            TimeoutError, json.JSONDecodeError) as exc:
-        _log.warning("open-key read failed: %s", exc)
-        return None
+    keys: list[str] = []
+    total: int | None = None
+    for page in range(1, max(1, int(max_pages)) + 1):
+        query = urllib.parse.urlencode({
+            "projectKeys": project_key,
+            "resolved": "false",
+            "ps": str(page_size),
+            "p": str(page),
+        })
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{base_url}{SONAR_ISSUES_PATH}?{query}",
+                    headers={"Accept": "application/json",
+                             "Authorization": f"Basic {auth}"},
+                ),
+                timeout=timeout,
+            ) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+                TimeoutError, json.JSONDecodeError) as exc:
+            _log.warning("open-key read failed on page %d: %s", page, exc)
+            return None
 
-    issues = payload.get("issues")
-    if not isinstance(issues, list):
-        return None
-    keys = [str(i.get("key")) for i in issues if isinstance(i, dict) and i.get("key")]
+        issues = payload.get("issues")
+        if not isinstance(issues, list):
+            return None
+        keys.extend(str(i.get("key")) for i in issues
+                    if isinstance(i, dict) and i.get("key"))
+        reported = payload.get("total")
+        if isinstance(reported, int):
+            total = reported
+        if not issues or total is None or len(keys) >= total:
+            break
+
+    if total is not None and len(keys) < total:
+        _log.info(
+            "open-key read stopped at %d of %d after %d page(s) — the cap, not the "
+            "project, ended it",
+            len(keys), total, max_pages,
+        )
     return keys
 
 
@@ -1316,7 +1337,7 @@ class Runner:
                     return True
                 else:
                     _log.info(
-                        "planner eligibility — open-key page (%d) is smaller than the "
+                        "planner eligibility — open-key set (%d) is smaller than the "
                         "reported total (%s); coverage cannot be subtracted, launching",
                         len(open_keys), probe.open_findings,
                     )
