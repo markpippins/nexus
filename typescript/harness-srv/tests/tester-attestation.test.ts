@@ -121,6 +121,14 @@ async function main(): Promise<void> {
       "a JSON-escaped tab before the label is read too"
     );
     assert(
+      extractVerdict("Verdict: approved") === "approved",
+      "a verdict at the very start of the text is read"
+    );
+    assert(
+      extractVerdict("done\\rVerdict: rejected") === "rejected",
+      "a carriage-return escape before the label is read too"
+    );
+    assert(
       extractVerdict("early.\\nVerdict: rejected\\n\\nlater Verdict: approved") === "approved",
       "the last declaration wins when both are at line starts"
     );
