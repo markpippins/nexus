@@ -11,7 +11,10 @@
  * The harness files the record at the end of the run, and it reads the facts
  * from GitHub itself rather than from the run's prose:
  *
- *   - PR number  — from the caller's prompt ("PR #1211", "pull/1211", "gate:1211")
+ *   - PR number  — from the checkout's branch (`gh pr list --head <branch>`),
+ *                  not from the prompt: the branch is what the run actually
+ *                  verified. A prompt that names a DIFFERENT PR is refused,
+ *                  so a record can never bind to the wrong PR.
  *   - verdict    — from the run's own output; the LAST declaration wins, so a
  *                  body that quotes an earlier verdict and then states its own
  *                  is read the way a human reads it (same rule as merge_pr.py)
@@ -96,6 +99,67 @@ const PR_PATTERNS = [
   /\b(?:gate|pr):(\d{1,6})\b/i,
   /(?:^|\s)#(\d{1,6})\b/,
 ];
+
+/** `git <args>` in a directory. Injected so tests need no git. */
+export type GitRunner = (args: string[], cwd: string) => Promise<string>;
+
+const defaultGitRunner: GitRunner = async (args, cwd) => {
+  const { stdout } = await execFileAsync("git", args, {
+    cwd,
+    timeout: 15_000,
+    maxBuffer: 1024 * 1024,
+  });
+  return stdout;
+};
+
+/**
+ * The branch the checkout is on, or null when HEAD is detached.
+ *
+ * A detached head names no branch, so no PR can be bound from it; the run
+ * stays unattested rather than guessing from the prompt.
+ */
+export async function readCheckoutBranch(
+  cwd: string,
+  git: GitRunner = defaultGitRunner
+): Promise<string | null> {
+  try {
+    const branch = String(await git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)).trim();
+    return branch && branch !== "HEAD" ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The one open PR whose head is `branch`, read from GitHub, or null.
+ *
+ * Throws when the branch has more than one open PR (possible with several
+ * base branches): picking one would be a guess about what was verified.
+ */
+export async function resolveBranchPr(
+  branch: string,
+  cwd: string,
+  gh: GhRunner = defaultGhRunner
+): Promise<number | null> {
+  const rows = JSON.parse(
+    await gh(
+      ["pr", "list", "--head", branch, "--state", "open", "--limit", "20", "--json", "number,headRefName"],
+      cwd
+    )
+  ) as Array<{ number?: number; headRefName?: string }>;
+  const numbers = [
+    ...new Set(
+      (Array.isArray(rows) ? rows : [])
+        .filter((row) => String(row?.headRefName ?? "") === branch && Number.isInteger(row?.number))
+        .map((row) => Number(row.number))
+    ),
+  ];
+  if (numbers.length === 0) return null;
+  if (numbers.length > 1) {
+    throw new Error(`branch ${branch} has ${numbers.length} open PRs (#${numbers.join(", #")})`);
+  }
+  return numbers[0];
+}
 
 /** The first PR number the text names, or null. */
 export function extractPrNumber(text: string | null | undefined): number | null {
@@ -288,7 +352,7 @@ const defaultPostRecord: PostRecord = async (nebulaUrl, body) => {
 
 export interface FileAttestationParams {
   role: string;
-  /** The caller's prompt: where the PR reference comes from. */
+  /** The caller's prompt: checked against the branch's PR, never trusted. */
   prompt: string;
   /** The run's output: where the verdict comes from. */
   output: string;
@@ -298,6 +362,7 @@ export interface FileAttestationParams {
   nebulaUrl: string;
   model?: string | null;
   gh?: GhRunner;
+  git?: GitRunner;
   post?: PostRecord;
 }
 
@@ -316,13 +381,41 @@ export async function fileTesterAttestation(
   if (String(params.role ?? "").toLowerCase() !== "tester") {
     return { filed: false, reason: "role is not tester" };
   }
-  const pr = extractPrNumber(params.prompt) ?? extractPrNumber(params.output);
-  if (pr === null) {
-    return { filed: false, reason: "no PR reference in the prompt or output" };
-  }
   const verdict = extractVerdict(params.output);
   if (verdict === null) {
     return { filed: false, reason: "the run printed no readable verdict" };
+  }
+
+  // The PR comes from the checkout, because the checkout is what the run
+  // verified. The prompt only gets a veto: if it names another PR, the run is
+  // not evidence for either one, so nothing is filed.
+  const branch = await readCheckoutBranch(params.cwd, params.git ?? defaultGitRunner);
+  if (branch === null) {
+    return {
+      filed: false,
+      reason: "the checkout is not on a branch (detached HEAD), so no PR can be bound",
+    };
+  }
+  let pr: number | null;
+  try {
+    pr = await resolveBranchPr(branch, params.cwd, params.gh ?? defaultGhRunner);
+  } catch (error: any) {
+    return {
+      filed: false,
+      reason: `cannot resolve the PR of branch ${branch}: ${error?.message ?? error}`,
+    };
+  }
+  if (pr === null) {
+    return { filed: false, reason: `branch ${branch} has no open PR` };
+  }
+  const namedPr = extractPrNumber(params.prompt);
+  if (namedPr !== null && namedPr !== pr) {
+    return {
+      filed: false,
+      reason:
+        `refusing to file: the prompt names PR #${namedPr} but the checkout is on ` +
+        `branch ${branch}, which is PR #${pr}`,
+    };
   }
 
   let evidence: CiEvidence | null;

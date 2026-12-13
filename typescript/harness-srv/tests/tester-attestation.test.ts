@@ -7,8 +7,10 @@
  * SECOND tester run was started only to call post-agent-record.py. These tests
  * pin the two halves of the fix:
  *
- *   1. the verdict and PR are read from the run, and the head / rollup / CI run
- *      come from GitHub (a fake gh here), never from the model's prose;
+ *   1. the verdict comes from the run, while the PR comes from the checkout's
+ *      branch and the head / rollup / CI run come from GitHub (a fake gh
+ *      here), never from the model's prose. A prompt that names another PR is
+ *      refused, so a record cannot bind to the wrong one;
  *   2. the record the harness builds is the shape bin/merge_pr.py accepts —
  *      policy line, verdict, head SHA, one "<n> checks" figure, one
  *      "CI run <id>" line, and status:done + type:approval + head:<sha> tags.
@@ -26,9 +28,12 @@ import {
   extractVerdict,
   fileTesterAttestation,
   gatherCiEvidence,
+  readCheckoutBranch,
+  resolveBranchPr,
   type AttestationRecord,
   type CiEvidence,
   type GhRunner,
+  type GitRunner,
 } from "../src/tester-attestation";
 
 let passed = 0;
@@ -237,11 +242,62 @@ async function main(): Promise<void> {
     );
   }
 
+  // ── the PR comes from the checkout's branch ──────────────────────────────
+  console.log("== branch PR ==");
+  {
+    const branchOf = (value: string): GitRunner => async (args) => {
+      assert(args[0] === "rev-parse", "asks git for the current branch");
+      return `${value}\n`;
+    };
+    assert(
+      (await readCheckoutBranch("/tmp/wt", branchOf("attestation-branch"))) === "attestation-branch",
+      "reads the branch the checkout is on"
+    );
+    assert(
+      (await readCheckoutBranch("/tmp/wt", branchOf("HEAD"))) === null,
+      "a detached head names no branch"
+    );
+    const gitDown: GitRunner = async () => {
+      throw new Error("not a git repository");
+    };
+    assert((await readCheckoutBranch("/tmp/wt", gitDown)) === null, "an unreadable checkout names no branch");
+
+    const list = (rows: unknown): GhRunner => async (args) => {
+      assert(args[0] === "pr" && args[1] === "list", "resolves the PR with gh pr list");
+      assert(args.includes("--head") && args.includes("attestation-branch"), "filters by the branch");
+      return JSON.stringify(rows);
+    };
+    assert(
+      (await resolveBranchPr("attestation-branch", "/tmp/wt", list([
+        { number: 1211, headRefName: "attestation-branch" },
+        { number: 1200, headRefName: "attestation-branch-old" },
+      ]))) === 1211,
+      "the branch's open PR is the one filed"
+    );
+    assert(
+      (await resolveBranchPr("attestation-branch", "/tmp/wt", list([]))) === null,
+      "a branch with no open PR yields no PR"
+    );
+    let ambiguous = "";
+    try {
+      await resolveBranchPr("attestation-branch", "/tmp/wt", list([
+        { number: 1211, headRefName: "attestation-branch" },
+        { number: 1213, headRefName: "attestation-branch" },
+      ]));
+    } catch (error: any) {
+      ambiguous = String(error?.message ?? error);
+    }
+    assert(/2 open PRs/.test(ambiguous), "two open PRs for one branch is refused, not guessed");
+  }
+
   // ── end to end: file or explain ──────────────────────────────────────────
   console.log("== fileTesterAttestation ==");
   {
     const posted: AttestationRecord[] = [];
-    const gh: GhRunner = async (args) => {
+    const BRANCH = "attestation-branch";
+    const git: GitRunner = async () => `${BRANCH}\n`;
+    const ghFor = (rows: Array<{ number: number; headRefName: string }>): GhRunner => async (args) => {
+      if (args[0] === "pr" && args[1] === "list") return JSON.stringify(rows);
       if (args[0] === "pr") {
         return JSON.stringify({
           headRefOid: HEAD,
@@ -252,9 +308,10 @@ async function main(): Promise<void> {
         { databaseId: 49044925262, name: "CI", status: "completed", conclusion: "success" },
       ]);
     };
+    const gh = ghFor([{ number: 1211, headRefName: BRANCH }]);
     const post = async (_url: string, body: AttestationRecord) => {
       posted.push(body);
-      return { id: "record-1" };
+      return { id: `record-${posted.length}` };
     };
 
     const ok = await fileTesterAttestation({
@@ -266,6 +323,7 @@ async function main(): Promise<void> {
       nebulaUrl: "http://localhost:3101",
       model: "nvidia/x",
       gh,
+      git,
       post,
     });
     assert(ok.filed === true && ok.recordId === "record-1", "a verdict with green CI files a record");
@@ -279,6 +337,67 @@ async function main(): Promise<void> {
       "head and run id are in the filed row"
     );
 
+    // The failure this guard exists for: the prompt names one PR, the checkout
+    // is another. Filing either one would bind evidence to the wrong PR.
+    const mismatch = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Verify PR #1212 and give a merge attestation.",
+      output: "Verdict: approved",
+      cwd: "/tmp/wt",
+      jobId: "job-mismatch",
+      nebulaUrl: "http://localhost:3101",
+      gh,
+      git,
+      post,
+    });
+    assert(mismatch.filed === false, "a prompt naming another PR files nothing");
+    assert(
+      mismatch.filed === false && /#1212/.test(mismatch.reason) && /#1211/.test(mismatch.reason),
+      "the refusal names both PRs"
+    );
+
+    const detached = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Verify PR #1211",
+      output: "Verdict: approved",
+      cwd: "/tmp/wt",
+      jobId: "job-detached",
+      nebulaUrl: "http://localhost:3101",
+      gh,
+      git: async () => "HEAD\n",
+      post,
+    });
+    assert(detached.filed === false, "a detached checkout files nothing");
+
+    const noBranchPr = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Verify PR #1211",
+      output: "Verdict: approved",
+      cwd: "/tmp/wt",
+      jobId: "job-no-branch-pr",
+      nebulaUrl: "http://localhost:3101",
+      gh: ghFor([]),
+      git,
+      post,
+    });
+    assert(noBranchPr.filed === false, "a branch with no open PR files nothing");
+
+    const noPromptPr = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Check the drift timer by hand.",
+      output: "Verdict: approved",
+      cwd: "/tmp/wt",
+      jobId: "job-4",
+      nebulaUrl: "http://localhost:3101",
+      gh,
+      git,
+      post,
+    });
+    assert(
+      noPromptPr.filed === true && noPromptPr.pr === 1211,
+      "a prompt with no PR binds to the branch's PR"
+    );
+
     const engineer = await fileTesterAttestation({
       role: "engineer",
       prompt: "Verify PR #1211",
@@ -287,6 +406,7 @@ async function main(): Promise<void> {
       jobId: "job-2",
       nebulaUrl: "http://localhost:3101",
       gh,
+      git,
       post,
     });
     assert(engineer.filed === false, "an engineer run never files a tester attestation");
@@ -299,21 +419,10 @@ async function main(): Promise<void> {
       jobId: "job-3",
       nebulaUrl: "http://localhost:3101",
       gh,
+      git,
       post,
     });
     assert(noVerdict.filed === false, "no declared verdict means no record");
-
-    const noPr = await fileTesterAttestation({
-      role: "tester",
-      prompt: "Check the drift timer by hand.",
-      output: "Verdict: approved",
-      cwd: "/tmp/wt",
-      jobId: "job-4",
-      nebulaUrl: "http://localhost:3101",
-      gh,
-      post,
-    });
-    assert(noPr.filed === false, "a run that names no PR files nothing");
 
     const ghDown: GhRunner = async () => {
       throw new Error("gh: not authenticated");
@@ -326,6 +435,7 @@ async function main(): Promise<void> {
       jobId: "job-5",
       nebulaUrl: "http://localhost:3101",
       gh: ghDown,
+      git,
       post,
     });
     assert(lookupFailed.filed === false, "an unreadable head is reported, not guessed");
@@ -341,11 +451,12 @@ async function main(): Promise<void> {
       jobId: "job-6",
       nebulaUrl: "http://localhost:3101",
       gh,
+      git,
       post: postFails,
     });
     assert(postError.filed === false, "a failed post is returned, never thrown");
 
-    assert(posted.length === 1, "failed paths filed nothing");
+    assert(posted.length === 2, "the two filing paths posted one record each; refused paths posted none");
   }
 }
 
