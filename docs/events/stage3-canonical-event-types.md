@@ -350,20 +350,48 @@ vocabulary is the target.
 Ingest (absorb) run lifecycle — plan 0003. Emitter: `python/absorb/absorb/emitter.py`
 publishes to NATS (`nexus.absorb.v1.<event_type>`, shared `CanonicalEnvelope`);
 `bus_mirror.py` projects into `cascade.events` (idempotent `ON CONFLICT (event_id) DO NOTHING`).
-Envelope columns: `aggregate_type`/`aggregate_id` travel in the envelope payload;
-`correlation_id` = batch/run id; `causation_id` chains step-to-step.
+No schema change is introduced by this emitter.
+
+Registered subjects (AC2 — exact names):
+
+| Subject | Canonical event type |
+|---|---|
+| `nexus.absorb.v1.run.started` | `run.started` |
+| `nexus.absorb.v1.source.completed` | `source.completed` |
+| `nexus.absorb.v1.step.failed` | `step.failed` |
+| `nexus.absorb.v1.run.completed` | `run.completed` |
+
+Envelope identity (AC1):
+
+- `correlation_id` is the **run id**. Batch-scoped events (`run.started`,
+  `run.completed`) carry the batch run id; document-scoped events
+  (`source.completed`, `step.failed`) carry the `absorb.runs.id` document run
+  id. The batch id travels in the payload as `batch_id` on every event.
+- `aggregate_type` / `aggregate_id` travel in the envelope payload.
+  `aggregate_id` is the **source content hash** wherever one exists; a
+  pre-read failure (`step.failed` before the hash is computed) uses the run id
+  as the honest fallback.
+- `causation_id` chains events **step-to-step** within a run: the batch-level
+  `run.started` event id is the parent of the document's first event, and each
+  subsequent document event names its predecessor. `caused_by_event_type`
+  records the parent subject.
 
 | # | Lifecycle occurrence | Canonical event type | Publish? | Payload keys |
 |---|---|---|---|---|
-| 1 | Batch run begins | `run.started` | **Yes** | profile_id, version, planned_count |
-| 2 | A source completed (content-hash aggregated) | `source.completed` | **Yes** | run_id, source_hash, watermark |
-| 3 | A step failed (C1 taxonomy) | `step.failed` | **Yes** | run_id, step, error_code, retryable |
-| 4 | Batch run ends (terminal outcome) | `run.completed` | **Yes** | counts, warnings, policy_skips |
+| 1 | Batch run begins | `run.started` | **Yes** | batch_id, profile_id, version, planned_count |
+| 2 | A source completed (content-hash aggregated) | `source.completed` | **Yes** | batch_id, run_id, source_hash, watermark |
+| 3 | A step failed (C1 taxonomy) | `step.failed` | **Yes** | batch_id, run_id, step, error_code, retryable, source_hash? |
+| 4 | Batch run ends (terminal outcome) | `run.completed` | **Yes** | batch_id, counts, warnings, policy_skips |
+
+`step.failed` carries the C1 `error_code` and `retryable` flag **verbatim from
+the corresponding `absorb.run_steps` row** (the runner reads the recorded row
+back before emitting, AC3).
 
 Registered per AC2 of plan 0003. No step-level completion events (deferred —
 ~7k events for the full corpus ruled excessive). Publish is best-effort and
-failure-isolated (AC4); sent/dropped counters surface in the run-summary
-warnings.
+failure-isolated (AC4): bus unavailability or a publish error never fails an
+ingest run, and the `sent` / `dropped` counters surface in the run-summary
+warnings section (`W_EVENT_BUS`).
 
 ---
 

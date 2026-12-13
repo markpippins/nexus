@@ -18,6 +18,7 @@ from .core import (pg_execute, pg_fetchall, pg, fingerprint_path,
                    sha256_text, source_rel_path)
 from .docklang import compile_docklang
 from .errors import AbsorbError
+from . import emitter
 from .events import (emit_source_completed, emit_step_failed)
 from .segmenter import segment
 
@@ -171,6 +172,37 @@ def finish_run(run_id: str, status: str, summary: dict) -> None:
                (status, json.dumps(summary), run_id))
 
 
+def _emit_failed_step(batch_id: str, run_id: str, step_idx: int,
+                      err: AbsorbError, content_hash: str | None,
+                      causation_id: str | None) -> str | None:
+    """Emit ``step.failed`` with C1 values read back from the recorded row.
+
+    AC3 requires ``error_code`` / ``retryable`` to be the *row* values, not a
+    re-derivation from the exception. The row was written immediately before
+    this call; reading it back keeps the event verbatim even if the exception
+    object and the persisted row ever diverge. A read failure must not affect
+    the ingest run, so the in-memory values are the fallback.
+    """
+    step, error_code, retryable = (STEP_ORDER[step_idx], err.error_code,
+                                   err.retryable)
+    try:
+        rows = pg_fetchall(
+            "SELECT step_type, error_code, retryable FROM absorb.run_steps "
+            "WHERE run_id=%s AND step_index=%s", (run_id, step_idx))
+        if rows:
+            row = rows[0]
+            step = row.get("step_type") or step
+            if row.get("error_code") is not None:
+                error_code = row["error_code"]
+            if row.get("retryable") is not None:
+                retryable = row["retryable"]
+    except Exception:                                       # noqa: BLE001
+        pass  # row read is best-effort; emission must stay failure-isolated
+    return emit_step_failed(batch_id, run_id, step, error_code, retryable,
+                            content_hash=content_hash,
+                            causation_id=causation_id)
+
+
 # ── The pipeline for one document ────────────────────────────────────
 
 def process_document(prof: dict, file_info: dict, repo_root: Path, *,
@@ -191,6 +223,11 @@ def process_document(prof: dict, file_info: dict, repo_root: Path, *,
     warnings: list[dict] = []
     skipped: list[dict] = []
     summary: dict = {"profile": f"{pid}@v{ver}", "document": rel}
+    batch_id = BATCH.get("id", "")
+    # AC1 causation chain: document events name the event that preceded them
+    # within this document run (run.started, then the terminal event).
+    last_event_id = BATCH.get("started_event_id")
+    content_hash: str | None = None
 
     def step(idx: int):
         return STEP_ORDER[idx]
@@ -208,7 +245,11 @@ def process_document(prof: dict, file_info: dict, repo_root: Path, *,
         summary["detection"] = det
         if det["action"] == "skip":
             err = AbsorbError(det["reason"].split(" ", 1)[0], det["reason"])
-            _record_step(rid, STEP_ORDER.index("detect"), "detect", "skipped", error=err)
+            detect_idx = STEP_ORDER.index("detect")
+            _record_step(rid, detect_idx, "detect", "skipped", error=err)
+            if BATCH:
+                _emit_failed_step(batch_id, rid, detect_idx, err, content_hash,
+                                  last_event_id)
             finish_run(rid, "failed", {**summary, "error": err.error_code})
             return "failed", summary
 
@@ -318,8 +359,9 @@ def process_document(prof: dict, file_info: dict, repo_root: Path, *,
                                   Path(path).stat().st_size)
             watermark_put(pid, ver, wm)
             if BATCH:
-                emit_source_completed(BATCH.get("id", ""), rid, content_hash, wm,
-                                      causation_id=BATCH.get("started_event_id"))
+                last_event_id = emit_source_completed(
+                    batch_id, rid, content_hash, wm,
+                    causation_id=last_event_id) or last_event_id
 
         for i, st in enumerate(STEP_ORDER):
             _record_step(rid, i, st, "done")
@@ -333,8 +375,8 @@ def process_document(prof: dict, file_info: dict, repo_root: Path, *,
                                          if err.message.find(s) >= 0), "sinks"))
         _record_step(rid, cls_idx, STEP_ORDER[cls_idx], "failed", error=err)
         if BATCH:
-            emit_step_failed(BATCH.get("id", ""), rid,
-                             STEP_ORDER[cls_idx], err.error_code, err.retryable)
+            _emit_failed_step(batch_id, rid, cls_idx, err, content_hash,
+                              last_event_id)
         finish_run(rid, "failed", {**summary, "warnings": warnings, "skipped": skipped,
                                    "error": err.error_code, "error_message": err.message})
         summary.update({"error": err.error_code, "error_message": err.message,
@@ -353,6 +395,12 @@ def render_summary(results: list[tuple[str, dict]]) -> str:
     for _, r in results:
         for w in r.get("warnings", []):
             warn_lines.append(f"  WARN  {w['code']}: {w['message']}")
+    # AC4: bus sent/dropped counters are part of the run-summary warnings —
+    # a bus outage is observable here and never fails the run.
+    counters = emitter.COUNTERS.snapshot()
+    if counters["sent"] or counters["dropped"]:
+        warn_lines.append("  WARN  W_EVENT_BUS: absorb.events: sent=%d dropped=%d"
+                          % (counters["sent"], counters["dropped"]))
     if warn_lines:
         lines.append("warnings:")   # distinct section — never mixed with skips
         lines.extend(warn_lines)
