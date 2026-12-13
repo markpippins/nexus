@@ -24,6 +24,7 @@ run as integration probes, not here — this suite is hermetic.
 import json
 import os
 import subprocess
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -1133,3 +1134,81 @@ class TestPendingPlanCoverage:
         summary = runner.evaluate_tick(shadow=True)
         assert summary["skipped_empty"] == 1
         assert summary["due"] == [] and runner.launched == []
+
+    def test_open_key_read_pages_until_the_total_is_held(self, monkeypatch):
+        # One page never holds the live set (1163 findings on 2026-12-13), so
+        # a single-page read would make every coverage subtraction impossible.
+        pages = {
+            1: {"total": 5, "issues": [{"key": "AaPAGE1111111111111A"},
+                                        {"key": "AaPAGE1111111111111B"}]},
+            2: {"total": 5, "issues": [{"key": "AaPAGE2222222222222A"},
+                                        {"key": "AaPAGE2222222222222B"}]},
+            3: {"total": 5, "issues": [{"key": "AaPAGE3333333333333A"}]},
+        }
+        seen = []
+
+        class _Resp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def read(self):
+                return json.dumps(self._payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            page = int(urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)["p"][0])
+            seen.append(page)
+            return _Resp(pages[page])
+
+        monkeypatch.setattr(asr.urllib.request, "urlopen", fake_urlopen)
+        keys = asr.probe_sonar_open_keys(base_url="https://sonar.test", token="t",
+                                         page_size=2)
+        assert seen == [1, 2, 3]
+        assert len(keys) == 5 and len(set(keys)) == 5
+
+    def test_open_key_read_stops_at_the_page_cap(self, monkeypatch):
+        class _Resp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def read(self):
+                return json.dumps(self._payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(
+            asr.urllib.request, "urlopen",
+            lambda req, timeout=None: _Resp(
+                {"total": 9999, "issues": [{"key": "AaCAPkey00000000000A"}]}),
+        )
+        keys = asr.probe_sonar_open_keys(base_url="https://sonar.test", token="t",
+                                         page_size=1, max_pages=3)
+        assert keys == ["AaCAPkey00000000000A"] * 3
+
+    def test_gate_subtracts_at_full_scale(self, monkeypatch):
+        # 1163 open findings, all paged, all covered: the cycle must not launch.
+        keys = [f"AaBULK{i:016d}A" for i in range(600)] + sorted(COVERED_ISSUES)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, len(keys), f"{len(keys)} open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", lambda *a, **k: list(keys))
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW, plan_rows=[] + DUP_PLAN_ROWS)
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is True  # 600 uncovered
+        runner._conn = _CoverageConn(
+            SONAR_ROW,
+            plan_rows=[("0100", "All findings", "goal",
+                        ['inputs.sonar = {"issueKeys":[' +
+                         ",".join(f'"{k}"' for k in keys) + "]}"])],
+        )
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is False
