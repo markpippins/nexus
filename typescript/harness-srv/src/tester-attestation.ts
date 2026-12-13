@@ -18,12 +18,17 @@
  *   - verdict    — from the run's own output; the LAST declaration wins, so a
  *                  body that quotes an earlier verdict and then states its own
  *                  is read the way a human reads it (same rule as merge_pr.py)
- *   - head SHA   — `gh pr view <n> --json headRefOid`, never typed by the model
+ *   - run head   — the checkout's `git rev-parse HEAD` at run start, recorded
+ *                  before the model is spawned. The head `gh pr view <n>
+ *                  --json headRefOid` reports at filing time must still be
+ *                  that commit: a push during the run means the verdict is
+ *                  about code the run never saw, so nothing is filed.
  *   - rollup     — every check completed and passing, or nothing is filed
  *   - CI run id  — `gh run list --commit <head>`, preferring the test suite
  *
- * A run that prints no readable verdict, names no PR, or ends at a head whose
- * rollup is not green files NOTHING. A record is evidence the gate reads; a
+ * A run that prints no readable verdict, names no PR, was never pinned to a
+ * checkout commit, or ends at a head that moved or whose rollup is not green
+ * files NOTHING. A record is evidence the gate reads; a
  * guessed one would merge on fiction, which is the failure the gate exists to
  * stop. Failures are returned, never thrown, so a filing problem cannot turn
  * a good verification into a failed job.
@@ -131,6 +136,25 @@ export async function readCheckoutBranch(
 }
 
 /**
+ * The commit the checkout holds, as a lowercase sha, or null.
+ *
+ * Called when the run starts, before the model is spawned: this is the commit
+ * the run's verdict is about. Reading it only at filing time would let a push
+ * during the run bind the verdict to code the run never saw.
+ */
+export async function readCheckoutHead(
+  cwd: string,
+  git: GitRunner = defaultGitRunner
+): Promise<string | null> {
+  try {
+    const head = String(await git(["rev-parse", "HEAD"], cwd)).trim().toLowerCase();
+    return /^[0-9a-f]{7,40}$/.test(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The one open PR whose head is `branch`, read from GitHub, or null.
  *
  * Throws when the branch has more than one open PR (possible with several
@@ -190,6 +214,14 @@ const defaultGhRunner: GhRunner = async (args, cwd) => {
   });
   return stdout;
 };
+
+/** Two shas name the same commit when they are equal or one is a prefix. */
+function sameCommit(a: string, b: string): boolean {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(left) || !/^[0-9a-f]{7,40}$/.test(right)) return false;
+  return left.startsWith(right) || right.startsWith(left);
+}
 
 function rollupEntryPassed(entry: any): boolean {
   // CheckRun carries status/conclusion; a StatusContext carries state. The
@@ -356,6 +388,8 @@ export interface FileAttestationParams {
   prompt: string;
   /** The run's output: where the verdict comes from. */
   output: string;
+  /** `git rev-parse HEAD` taken when the run started, before the spawn. */
+  verifiedHead?: string | null;
   /** Directory the run used; `gh` runs here. */
   cwd: string;
   jobId: string;
@@ -428,6 +462,28 @@ export async function fileTesterAttestation(
     return {
       filed: false,
       reason: `no green rollup and successful run at the head of PR #${pr} (nothing filed)`,
+    };
+  }
+
+  // The record must cite the commit the run actually verified. When the PR
+  // head is no longer the commit the checkout held at run start, a push landed
+  // mid-run (or the checkout was already behind it), and the verdict is about
+  // code the run never saw — so nothing is filed, and the two shas are named.
+  const pinned = String(params.verifiedHead ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(pinned)) {
+    return {
+      filed: false,
+      reason:
+        "the checkout head was not recorded when the run started, " +
+        "so the record cannot bind to the commit the run saw (nothing filed)",
+    };
+  }
+  if (!sameCommit(pinned, evidence.head)) {
+    return {
+      filed: false,
+      reason:
+        `PR #${pr} head moved: the checkout was at ${pinned.slice(0, 8)} when the run ` +
+        `started, but the PR head is ${evidence.head.slice(0, 8)} now (nothing filed)`,
     };
   }
 

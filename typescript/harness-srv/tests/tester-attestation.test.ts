@@ -10,7 +10,9 @@
  *   1. the verdict comes from the run, while the PR comes from the checkout's
  *      branch and the head / rollup / CI run come from GitHub (a fake gh
  *      here), never from the model's prose. A prompt that names another PR is
- *      refused, so a record cannot bind to the wrong one;
+ *      refused, and so is a run whose PR head is no longer the commit the
+ *      checkout held at run start, so a record can bind neither to the wrong
+ *      PR nor to code the run never saw;
  *   2. the record the harness builds is the shape bin/merge_pr.py accepts —
  *      policy line, verdict, head SHA, one "<n> checks" figure, one
  *      "CI run <id>" line, and status:done + type:approval + head:<sha> tags.
@@ -29,6 +31,7 @@ import {
   fileTesterAttestation,
   gatherCiEvidence,
   readCheckoutBranch,
+  readCheckoutHead,
   resolveBranchPr,
   type AttestationRecord,
   type CiEvidence,
@@ -262,6 +265,20 @@ async function main(): Promise<void> {
     };
     assert((await readCheckoutBranch("/tmp/wt", gitDown)) === null, "an unreadable checkout names no branch");
 
+    const headOf = (value: string): GitRunner => async (args) => {
+      assert(args[0] === "rev-parse" && args[1] === "HEAD", "asks git for the commit at HEAD");
+      return `${value}\n`;
+    };
+    assert(
+      (await readCheckoutHead("/tmp/wt", headOf(HEAD.toUpperCase()))) === HEAD,
+      "records the commit the checkout holds, and normalizes it"
+    );
+    assert(
+      (await readCheckoutHead("/tmp/wt", headOf("not-a-sha"))) === null,
+      "an unreadable commit records no head"
+    );
+    assert((await readCheckoutHead("/tmp/wt", gitDown)) === null, "an unreadable checkout records no head");
+
     const list = (rows: unknown): GhRunner => async (args) => {
       assert(args[0] === "pr" && args[1] === "list", "resolves the PR with gh pr list");
       assert(args.includes("--head") && args.includes("attestation-branch"), "filters by the branch");
@@ -318,6 +335,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211 and give a merge attestation.",
       output: "All checks pass.\n\n**Verdict: APPROVED**",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-1",
       nebulaUrl: "http://localhost:3101",
@@ -343,6 +361,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1212 and give a merge attestation.",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-mismatch",
       nebulaUrl: "http://localhost:3101",
@@ -360,6 +379,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-detached",
       nebulaUrl: "http://localhost:3101",
@@ -373,6 +393,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-no-branch-pr",
       nebulaUrl: "http://localhost:3101",
@@ -386,6 +407,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Check the drift timer by hand.",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-4",
       nebulaUrl: "http://localhost:3101",
@@ -402,6 +424,7 @@ async function main(): Promise<void> {
       role: "engineer",
       prompt: "Verify PR #1211",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-2",
       nebulaUrl: "http://localhost:3101",
@@ -415,6 +438,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211",
       output: "All good, no issues found.",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-3",
       nebulaUrl: "http://localhost:3101",
@@ -431,6 +455,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-5",
       nebulaUrl: "http://localhost:3101",
@@ -447,6 +472,7 @@ async function main(): Promise<void> {
       role: "tester",
       prompt: "Verify PR #1211",
       output: "Verdict: approved",
+      verifiedHead: HEAD,
       cwd: "/tmp/wt",
       jobId: "job-6",
       nebulaUrl: "http://localhost:3101",
@@ -455,6 +481,47 @@ async function main(): Promise<void> {
       post: postFails,
     });
     assert(postError.filed === false, "a failed post is returned, never thrown");
+
+    // A push during the run: the PR head is no longer the commit the checkout
+    // held when the run started, so the verdict would bind to code the run
+    // never saw. Filing it is the failure this guard exists to stop.
+    const moved = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Verify PR #1211",
+      output: "Verdict: approved",
+      verifiedHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      cwd: "/tmp/wt",
+      jobId: "job-moved",
+      nebulaUrl: "http://localhost:3101",
+      gh,
+      git,
+      post,
+    });
+    assert(moved.filed === false, "a PR head that moved during the run files nothing");
+    assert(
+      moved.filed === false &&
+        /moved/.test(moved.reason) &&
+        /aaaaaaaa/.test(moved.reason) &&
+        /2b348635/.test(moved.reason),
+      "the refusal names the commit the run started on and the head now"
+    );
+
+    const unpinned = await fileTesterAttestation({
+      role: "tester",
+      prompt: "Verify PR #1211",
+      output: "Verdict: approved",
+      cwd: "/tmp/wt",
+      jobId: "job-unpinned",
+      nebulaUrl: "http://localhost:3101",
+      gh,
+      git,
+      post,
+    });
+    assert(unpinned.filed === false, "a run with no recorded start head files nothing");
+    assert(
+      unpinned.filed === false && /run started/.test(unpinned.reason),
+      "the refusal says the start head was not recorded"
+    );
 
     assert(posted.length === 2, "the two filing paths posted one record each; refused paths posted none");
   }
