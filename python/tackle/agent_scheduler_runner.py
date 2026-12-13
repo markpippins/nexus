@@ -57,6 +57,7 @@ import json
 import logging
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -109,6 +110,33 @@ AGENT_LOG_DIR = os.environ.get(
     os.path.join(os.path.expanduser("~"), ".cache", "nexus", "nightshift-agents"),
 )
 
+# ── Detached-agent lifecycle ───────────────────────────────────────────
+#
+# A launch is detached from its tick on purpose: opencode `run` needs a PTY,
+# and the oneshot tick must not die waiting for a 5-minute agent. The unit
+# sets `KillMode=process` so systemd stops the TICK without killing the
+# child. That trade makes the runner — not systemd — the owner of the child's
+# lifetime, so the policy is written down here and enforced by code:
+#
+#   1. Bounded: `timeout --kill-after=<grace> <cap>` wraps every launch, so a
+#      detached agent can never outlive AGENT_MAX_RUNTIME (default 90 min).
+#   2. Tracked: every launch writes a run record under AGENT_RUN_DIR, which
+#      is what the next sweep reads. There is no loose process to hunt.
+#   3. Reaped: every tick sweeps the run records and kills a tracked run that
+#      outlived its cap or whose pid is gone; it also refuses a new launch for
+#      a role that still has a live run, so two Planners never overlap.
+#   4. Retained: transcripts and run records older than
+#      AGENT_LOG_RETENTION_DAYS (default 14) are pruned by the same sweep.
+#   5. Stoppable: `systemctl --user stop` does NOT stop a detached agent. The
+#      explicit stop path is `-m tackle.agent_scheduler_runner --reap-only
+#      --max-runtime 0`, which kills every tracked run now.
+AGENT_RUN_DIR = os.environ.get(
+    "NEXUS_AGENT_RUN_DIR", os.path.join(AGENT_LOG_DIR, "runs")
+)
+AGENT_MAX_RUNTIME = int(os.environ.get("NEXUS_AGENT_MAX_RUNTIME", "5400"))
+AGENT_KILL_GRACE = int(os.environ.get("NEXUS_AGENT_KILL_GRACE", "60"))
+AGENT_LOG_RETENTION_DAYS = int(os.environ.get("NEXUS_AGENT_LOG_RETENTION_DAYS", "14"))
+
 
 SONAR_PROJECT_KEY = os.environ.get("NIGHT_SHIFT_SONAR_PROJECT", "nexus")
 SONAR_STATUS_PATH = "/api/system/status"
@@ -160,7 +188,7 @@ def agent_log_path(role: str, now: datetime | None = None) -> str:
     return os.path.join(AGENT_LOG_DIR, f"nightshift-agent-{safe}-{stamp}.log")
 
 
-def pty_wrapper(cmd: list[str], log_path: str) -> list[str]:
+def pty_wrapper(cmd: list[str], log_path: str, max_runtime: int | None = None) -> list[str]:
     """Run a harness command on a pseudo-terminal, keeping a transcript.
 
     opencode's ``run`` subcommand waits for a terminal when stdout is a pipe;
@@ -170,8 +198,211 @@ def pty_wrapper(cmd: list[str], log_path: str) -> list[str]:
 
     ``script`` supplies the PTY and writes the transcript to ``log_path``, so
     the launch outlives the runner and the output survives for inspection.
+
+    ``timeout`` puts the wall-clock bound on that outliving: without it a
+    detached agent that wedges (waiting on a model, a lock, or stdin) runs
+    for ever, because nothing upstream of it is waiting to notice. GNU
+    ``timeout`` signals the child's whole process group, so the opencode
+    grandchildren go down with ``script``.
     """
-    return ["script", "-q", "-e", "-c", shlex.join(cmd), log_path]
+    cap = AGENT_MAX_RUNTIME if max_runtime is None else int(max_runtime)
+    script_cmd = ["script", "-q", "-e", "-c", shlex.join(cmd), log_path]
+    if cap <= 0:
+        return script_cmd
+    return [
+        "timeout",
+        "--signal=TERM",
+        f"--kill-after={AGENT_KILL_GRACE}",
+        str(cap),
+    ] + script_cmd
+
+
+# ── Detached-agent lifecycle (see the policy block above) ──────────────
+
+def agent_run_path(pid: int) -> str:
+    """Run record for one detached launch, keyed by pid."""
+    return os.path.join(AGENT_RUN_DIR, f"{int(pid)}.json")
+
+
+def register_agent_run(
+    pid: int,
+    role: str,
+    entry_id: int | str,
+    log_path: str,
+    now: datetime | None = None,
+) -> str:
+    """Record a detached launch so a later sweep can find and bound it."""
+    os.makedirs(AGENT_RUN_DIR, mode=0o700, exist_ok=True)
+    record = {
+        "pid": int(pid),
+        "role": role,
+        "entry_id": entry_id,
+        "log": log_path,
+        "started_at": (now or datetime.now(timezone.utc)).isoformat(),
+    }
+    path = agent_run_path(pid)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+    return path
+
+
+def _read_agent_run(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("pid"), int):
+        return None
+    return record
+
+
+def _pid_alive(pid: int) -> bool:
+    """True if the pid is a running process (a zombie is not).
+
+    A reaped-but-not-yet-waited child still answers ``kill(pid, 0)``, so a run
+    that was just killed would look alive until its parent waits for it. The
+    ``/proc`` state letter settles it: ``Z`` means the process is gone.
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            state = fh.read().rsplit(b")", 1)[1].split()[0]
+        if state == b"Z":
+            return False
+        return True
+    except (OSError, IndexError):
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _run_age_seconds(record: dict, now: datetime) -> float:
+    started = record.get("started_at")
+    try:
+        began = datetime.fromisoformat(str(started))
+    except (TypeError, ValueError):
+        return 0.0
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=timezone.utc)
+    return (now - began).total_seconds()
+
+
+def stop_agent_run(pid: int, grace: int = AGENT_KILL_GRACE) -> bool:
+    """Terminate one detached launch: its process group, then the pid.
+
+    The child is spawned with ``start_new_session=True``, so its process group
+    is its own. The runner never signals its own group.
+    """
+    try:
+        pgid = os.getpgid(pid)
+    except ProcessLookupError:
+        return False
+
+    def _signal(sig: int) -> None:
+        if pgid != os.getpgrp():
+            os.killpg(pgid, sig)
+        else:
+            os.kill(pid, sig)
+
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+        try:
+            _signal(sig)
+        except ProcessLookupError:
+            return True
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _pid_alive(pid):
+                return True
+            time.sleep(0.05)
+        if not _pid_alive(pid):
+            return True
+    return not _pid_alive(pid)
+
+
+def reap_stale_agents(
+    max_runtime: int | None = None,
+    now: datetime | None = None,
+    grace: int = AGENT_KILL_GRACE,
+) -> dict:
+    """Kill tracked runs past the cap and drop records whose pid is gone.
+
+    ``max_runtime=0`` reaps every tracked run: that is the stop path for
+    detached agents, which ``systemctl stop`` deliberately does not reach.
+    """
+    cap = AGENT_MAX_RUNTIME if max_runtime is None else int(max_runtime)
+    now = now or datetime.now(timezone.utc)
+    reaped: list[dict] = []
+    kept = 0
+    try:
+        names = sorted(os.listdir(AGENT_RUN_DIR))
+    except FileNotFoundError:
+        return {"reaped": reaped, "kept": kept, "max_runtime": cap}
+
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(AGENT_RUN_DIR, name)
+        record = _read_agent_run(path)
+        if record is None:
+            os.unlink(path)
+            continue
+        pid = record["pid"]
+        if not _pid_alive(pid):
+            os.unlink(path)
+            continue
+        age = _run_age_seconds(record, now)
+        if age < cap:
+            kept += 1
+            continue
+        stopped = stop_agent_run(pid, grace=grace)
+        os.unlink(path)
+        reaped.append({**record, "age_seconds": round(age, 1), "stopped": stopped})
+    return {"reaped": reaped, "kept": kept, "max_runtime": cap}
+
+
+def live_agent_run(role: str) -> dict | None:
+    """The tracked, still-running launch for a role, if there is one."""
+    try:
+        names = sorted(os.listdir(AGENT_RUN_DIR))
+    except FileNotFoundError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        record = _read_agent_run(os.path.join(AGENT_RUN_DIR, name))
+        if record is None or record.get("role") != role:
+            continue
+        if _pid_alive(record["pid"]):
+            return record
+    return None
+
+
+def prune_agent_logs(
+    retention_days: int | None = None, now: datetime | None = None
+) -> int:
+    """Delete transcripts older than the retention window. Returns the count."""
+    days = AGENT_LOG_RETENTION_DAYS if retention_days is None else int(retention_days)
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - days * 86400
+    removed = 0
+    try:
+        entries = list(os.scandir(AGENT_LOG_DIR))
+    except FileNotFoundError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith("nightshift-agent-") or not entry.name.endswith(".log"):
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                os.unlink(entry.path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 # ── SonarQube work-source probe (read-only) ────────────────────────────
@@ -685,7 +916,9 @@ class Runner:
                 cwd=launch_cwd,
                 start_new_session=True,
             )
-            _log.info("Launched PID %d for entry %d (role=%s)", proc.pid, entry["id"], role)
+            register_agent_run(proc.pid, role, entry["id"], log_path)
+            _log.info("Launched PID %d for entry %d (role=%s) — tracked under %s",
+                      proc.pid, entry["id"], role, AGENT_RUN_DIR)
             return {"status": "launched", "pid": proc.pid, "log": log_path}
         except FileNotFoundError:
             _log.error("Binary not found for: %s", cmd[0])
@@ -828,7 +1061,7 @@ class Runner:
         summary: dict[str, Any] = {
             "evaluated": 0, "due": [], "events_consumed": 0, "launched": 0,
             "errors": 0, "skipped_empty": 0, "skipped_interactive": 0,
-            "skipped_no_prompt": 0,
+            "skipped_no_prompt": 0, "skipped_busy": 0,
         }
         for entry in self.get_enabled_entries():
             summary["evaluated"] += 1
@@ -890,6 +1123,20 @@ class Runner:
                 summary["skipped_empty"] = summary.get("skipped_empty", 0) + 1
                 continue
 
+            # ── One live agent per role (detached-agent lifecycle) ───
+            # A detached agent outlives its tick, so the next tick can arrive
+            # while it is still working. Two Planners on one Sonar batch is
+            # duplicate work, so the launch is refused until the running one
+            # exits or the sweep reaps it. Dead records are ignored here.
+            running = live_agent_run(role)
+            if running:
+                _log.info(
+                    "skip (role=%s) — detached agent still running (pid=%s, started %s)",
+                    role, running.get("pid"), running.get("started_at"),
+                )
+                summary["skipped_busy"] += 1
+                continue
+
             if shadow:
                 _log.info("[shadow] would launch entry %d (%s, %s), events=%d",
                           entry_id, role, stype, len(events))
@@ -923,10 +1170,35 @@ def main():
     parser = argparse.ArgumentParser(description="Tackle agent scheduler runner (single tick)")
     parser.add_argument("--shadow", action="store_true",
                         help="Evaluate only — do not launch or consume events (T15/T16 acceptance)")
+    parser.add_argument("--reap-only", action="store_true",
+                        help="Only sweep detached agents: reap runs past the cap and "
+                             "prune old transcripts. The stop path for detached agents.")
+    parser.add_argument("--max-runtime", type=int, default=None,
+                        help="Wall-clock cap in seconds for one detached agent; "
+                             "0 reaps every tracked run (default: NEXUS_AGENT_MAX_RUNTIME)")
     args = parser.parse_args()
 
     _setup_logging()
-    _log.info("Agent scheduler runner starting (shadow=%s)", args.shadow)
+    max_runtime = AGENT_MAX_RUNTIME if args.max_runtime is None else args.max_runtime
+
+    if args.reap_only:
+        sweep = reap_stale_agents(max_runtime=max_runtime)
+        pruned = prune_agent_logs()
+        _log.info("Reap-only sweep — reaped=%d kept=%d pruned_transcripts=%d max_runtime=%ds",
+                  len(sweep["reaped"]), sweep["kept"], pruned, max_runtime)
+        for record in sweep["reaped"]:
+            _log.info("reaped pid=%s role=%s age=%ss stopped=%s",
+                      record.get("pid"), record.get("role"),
+                      record.get("age_seconds"), record.get("stopped"))
+        return
+
+    _log.info("Agent scheduler runner starting (shadow=%s, max_runtime=%ds, retention=%dd)",
+              args.shadow, max_runtime, AGENT_LOG_RETENTION_DAYS)
+    sweep = reap_stale_agents(max_runtime=max_runtime)
+    pruned = prune_agent_logs()
+    if sweep["reaped"] or pruned:
+        _log.info("Lifecycle sweep — reaped=%d kept=%d pruned_transcripts=%d",
+                  len(sweep["reaped"]), sweep["kept"], pruned)
     runner = Runner()
     try:
         runner.connect()
@@ -935,11 +1207,11 @@ def main():
         runner.close()
     _log.info("Tick complete — evaluated=%d launched=%d events_consumed=%d "
               "skipped_empty=%d skipped_interactive=%d skipped_no_prompt=%d "
-              "errors=%d due=%s",
+              "skipped_busy=%d errors=%d due=%s",
               summary["evaluated"], summary["launched"],
               summary["events_consumed"],
               summary.get("skipped_empty", 0), summary.get("skipped_interactive", 0),
-              summary.get("skipped_no_prompt", 0),
+              summary.get("skipped_no_prompt", 0), summary.get("skipped_busy", 0),
               summary["errors"],
               [d["entry_id"] for d in summary["due"]])
 

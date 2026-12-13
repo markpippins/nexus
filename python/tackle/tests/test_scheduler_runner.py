@@ -23,6 +23,7 @@ run as integration probes, not here — this suite is hermetic.
 
 import json
 import os
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -205,16 +206,26 @@ class TestModelResolution:
 
 
 class TestPtyLaunch:
-    def test_wrapper_uses_script_and_keeps_the_prompt(self):
+    def test_wrapper_bounds_the_runtime_and_keeps_the_prompt(self):
+        # A detached agent outlives its tick, so the wall-clock cap travels
+        # with the launch: without `timeout` a wedged agent runs for ever.
         log_path = os.path.join(asr.AGENT_LOG_DIR, "a.log")
         wrapped = asr.pty_wrapper(
             ["/bin/opencode", "run", "--model", "m", "line1\nline2"],
             log_path,
+            max_runtime=120,
         )
-        assert wrapped[0] == "script"
+        assert wrapped[0] == "timeout"
+        assert "script" in wrapped
+        assert "120" in wrapped
+        assert f"--kill-after={asr.AGENT_KILL_GRACE}" in wrapped
         assert wrapped[-1] == log_path
         payload = wrapped[wrapped.index("-c") + 1]
         assert "--model" in payload and "line1" in payload
+
+    def test_zero_cap_disables_the_timeout(self, tmp_path):
+        wrapped = asr.pty_wrapper(["/bin/true"], str(tmp_path / "a.log"), max_runtime=0)
+        assert wrapped[0] == "script"
 
     def test_agent_log_path_names_the_role_and_time(self):
         path = asr.agent_log_path("planner", now=NOW)
@@ -238,9 +249,30 @@ class TestPtyLaunch:
         assert result["status"] == "launched"
         assert result["pid"] == 4242
         assert result["log"].startswith(asr.AGENT_LOG_DIR)
-        assert captured["cmd"][0] == "script"
+        assert captured["cmd"][0] == "timeout"
+        assert "script" in captured["cmd"]
         assert captured["kwargs"]["stdout"] == asr.subprocess.DEVNULL
         assert captured["kwargs"]["start_new_session"] is True
+
+    def test_launch_records_the_detached_run(self, monkeypatch, tmp_path):
+        # The run record is what the next tick's sweep reads. A launch that
+        # is not tracked cannot be bounded or stopped.
+        monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(tmp_path / "logs" / "runs"))
+
+        class FakeProc:
+            pid = 4242
+
+        monkeypatch.setattr(asr.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+        result = Runner().launch_agent(_entry("m"))
+        assert result["status"] == "launched"
+        path = asr.agent_run_path(4242)
+        assert os.path.exists(path)
+        with open(path) as f:
+            record = json.load(f)
+        assert record["pid"] == 4242
+        assert record["role"] == "planner"
+        assert record["log"] == result["log"]
 
 
 # ── event matching (T15) ──────────────────────────────────────────────
@@ -721,3 +753,134 @@ class TestPlannerEligibility:
         probe = asr.probe_sonar_findings(base_url="", token="t")
         assert probe.ready is False
         assert "host" in probe.reason
+
+
+# ── detached-agent lifecycle (bounded, tracked, reaped, retained) ─────
+#
+# The unit sets KillMode=process: the tick ends, the agent keeps running. That
+# makes the runner the owner of the child's lifetime, so these are the
+# promises the deployment depends on: every launch is tracked, a run past the
+# cap is killed, a dead record is dropped, old transcripts are pruned, and a
+# role with a live run does not get a second one.
+
+
+def _lifecycle_dirs(monkeypatch, tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(logs))
+    monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(logs / "runs"))
+    return logs
+
+
+def _transcript(tmp_path):
+    """Per-test transcript path — never a shared, world-writable location."""
+    return str(tmp_path / "agent.log")
+
+
+def _sleep(seconds=30):
+    return subprocess.Popen(["sleep", str(seconds)], start_new_session=True)
+
+
+def _reap_and_release(proc, monkeypatch, tmp_path):
+    _lifecycle_dirs(monkeypatch, tmp_path)
+    if proc.poll() is None:
+        asr.stop_agent_run(proc.pid, grace=5)
+    proc.wait(timeout=10)
+
+
+class TestDetachedAgentLifecycle:
+    def test_a_run_past_the_cap_is_killed_and_forgotten(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(
+                proc.pid, "planner", 7, _transcript(tmp_path),
+                now=NOW - timedelta(hours=2),
+            )
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
+            assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
+            assert sweep["reaped"][0]["role"] == "planner"
+            assert sweep["reaped"][0]["stopped"] is True
+            assert not os.path.exists(asr.agent_run_path(proc.pid))
+            proc.wait(timeout=10)  # raises TimeoutExpired if the kill missed
+            assert proc.poll() is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_a_young_run_is_kept(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
+            assert sweep["reaped"] == []
+            assert sweep["kept"] == 1
+            assert proc.poll() is None
+            assert os.path.exists(asr.agent_run_path(proc.pid))
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_max_runtime_zero_reaps_every_tracked_run(self, monkeypatch, tmp_path):
+        # The explicit stop path: `--reap-only --max-runtime 0`. systemd stop
+        # does not reach a detached agent, so this must.
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "critic", 9, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=0, grace=5, now=NOW)
+            assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
+            assert proc.poll() is not None or proc.wait(timeout=10) is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_a_record_whose_pid_is_gone_is_dropped(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep(0)
+        proc.wait(timeout=10)
+        asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+        sweep = asr.reap_stale_agents(max_runtime=5400, grace=1, now=NOW)
+        assert sweep["reaped"] == [] and sweep["kept"] == 0
+        assert not os.path.exists(asr.agent_run_path(proc.pid))
+
+    def test_prune_deletes_only_old_transcripts(self, monkeypatch, tmp_path):
+        logs = _lifecycle_dirs(monkeypatch, tmp_path)
+        old = logs / "nightshift-agent-planner-old.log"
+        new = logs / "nightshift-agent-planner-new.log"
+        other = logs / "unrelated.log"
+        for path in (old, new, other):
+            path.write_text("x")
+        ancient = (NOW - timedelta(days=30)).timestamp()
+        os.utime(old, (ancient, ancient))
+        os.utime(other, (ancient, ancient))
+        assert asr.prune_agent_logs(retention_days=14, now=NOW) == 1
+        assert not old.exists()
+        assert new.exists() and other.exists()
+
+    def test_live_run_is_reported_per_role(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
+            assert asr.live_agent_run("planner")["pid"] == proc.pid
+            assert asr.live_agent_run("builder") is None
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_tick_refuses_a_second_agent_for_a_busy_role(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
+            runner = _TickRunner([_tick_entry()], _TaskConn(SONAR_ROW))
+            summary = runner.evaluate_tick(shadow=False)
+            assert summary["skipped_busy"] == 1
+            assert runner.launched == []
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
