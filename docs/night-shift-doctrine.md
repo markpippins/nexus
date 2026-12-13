@@ -141,13 +141,14 @@ A Sonar-triage cycle now reads the plan store as well as Sonar:
    claimed-key counts, and the full key list. Keys written as prose (the
    "spot-check" shape) are read too, so an older plan still excludes its
    findings.
-2. **Gate.** The Planner's work-source gate reads the first page of open
-   issue keys (`/api/issues/search`, page size 500). When that page holds
-   every open finding and all of them are claimed, the cycle is refused as
-   `skipped_empty`: there is nothing left to plan. A page smaller than the
-   reported total, or an unreadable page, is not evidence of coverage — the
-   gate then launches as before, because a transient Sonar error must not
-   stop triage.
+2. **Gate.** The Planner's work-source gate pages through the open issue
+   keys (`/api/issues/search`, 500 per page, at most 10 pages). When the read
+   holds every open finding and all of them are claimed, the cycle is refused
+   as `skipped_empty`: there is nothing left to plan. One page is not enough
+   to prove that — nexus carried 1163 open findings on 2026-12-13 — so a read
+   smaller than the reported total, or an unreadable one, is not evidence of
+   coverage. In that case the gate launches as before, because a transient
+   Sonar error must not stop triage.
 3. **Plan shape.** Every new plan must carry the complete `issueKeys` array.
    A summary ("67 keys in inputs.sonar.issueKeys") or a four-key spot-check
    list is not machine-readable, so the next cycle cannot subtract it.
