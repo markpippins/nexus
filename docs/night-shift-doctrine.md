@@ -164,7 +164,10 @@ The first run clones the checkout (`ExecStartPre` with `-`, so an existing
 checkout is fine). `.env` files are not tracked by git, so the unit passes
 `NEXUS_SONAR_ENV_FILE=/home/codex/dev/nexus/typescript/sonar-mcp/.env` —
 the Planner's work-source probe keeps its token without copying secrets into
-the deploy clone.
+the deploy clone. That file carries no host, so the unit also declares
+`SONAR_HOST_URL=http://vanadium:9000`. Without it the probe refuses every
+tick with "no Sonar host configured" and the Planner never launches
+(measured 2026-12-13, the first tick from the deployed checkout).
 
 To re-point the deployment, change `NIGHT_SHIFT_CHECKOUT` in the unit
 (`systemctl --user edit nexus-nightshift-scheduler.service`) and restart the

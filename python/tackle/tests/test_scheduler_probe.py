@@ -305,8 +305,11 @@ class TestBindingRefusals:
         result = runner.launch_agent({"id": 12, "role": "planner"})
         assert result == {"status": "error", "error": "no body_md"}
 
-    def test_launch_agent_reports_a_launched_pid(self, monkeypatch):
+    def test_launch_agent_reports_a_launched_pid(self, monkeypatch, tmp_path):
         runner = Runner()
+        # Keep the fake pid out of the real transcript/run directories.
+        monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(tmp_path / "logs" / "runs"))
         monkeypatch.setattr(
             runner, "_launch_command", lambda entry, task=None: (["/bin/true"], "/work/agent")
         )
