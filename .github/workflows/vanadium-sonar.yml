@@ -113,6 +113,25 @@ jobs:
             exit 1
           fi
 
+      - name: Generate governance-envelope coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The governance admission envelope (W1.04/W1.11) is pure, DB-free
+        # Python. Its tests are declared self-contained by pyproject.toml
+        # (pytest-cov is part of the `test` extra there) and were previously
+        # missing from the scan entirely, so the gate measured 0 for the module.
+        run: |
+          mkdir -p coverage
+          cd python/governance-envelope
+          python3 -m pytest tests \
+            --cov=governance_envelope \
+            --cov-report=xml:../../coverage/python-governance-envelope.xml \
+            --cov-report=term-missing -q
+          cd ../..
+          if [ ! -s coverage/python-governance-envelope.xml ]; then
+            echo "::error::coverage/python-governance-envelope.xml missing or empty — Sonar would record no governance-envelope coverage"
+            exit 1
+          fi
+
       - name: Generate absorb_candidates coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # The Ollama endpoint fix (#1007) is 10 new-code lines and its suite was
@@ -400,6 +419,23 @@ jobs:
             > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 
+      - name: Verify JaCoCo report (Java coverage)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Plan 0008 wires Java coverage to coverage/jacoco.xml. The JVM tree is
+        # not currently in sonar.sources (see sonar-project.properties), so a
+        # JaCoCo report is optional: stage it when another job produced one and
+        # say so plainly when there is none. This never fails the scan — a Java
+        # report with no analyzed Java sources would not contribute anyway.
+        run: |
+          mkdir -p coverage
+          report="$(find jvm -path '*/target/site/jacoco/jacoco.xml' -type f 2>/dev/null | head -n 1)"
+          if [ -n "$report" ]; then
+            cp "$report" coverage/jacoco.xml
+            echo "coverage/jacoco.xml: staged from $report"
+          else
+            echo "::warning::no JaCoCo XML under jvm/; Java coverage is not staged (JVM tree is outside sonar.sources)"
+          fi
+
       - name: Install sonar-scanner
         if: steps.sonar-preflight.outputs.ready == 'true'
         # Pinned digests for 8.1.0.6389 (verified by architect on 2026-08-27).
@@ -426,6 +462,57 @@ jobs:
             ln -sf "$HOME/sonar-scanner/${SCANNER_DIR}/bin/sonar-scanner" "$HOME/bin/sonar-scanner"
           fi
           "$HOME/bin/sonar-scanner" --version
+
+      - name: Ensure new_coverage quality-gate condition (nexus)
+        # Change log: on 2026-08-28 the new_coverage >= 80 condition was removed
+        # from the nexus project gate (gate AaBGMA1IkXJj3H-5iteA) because the
+        # scan produced no coverage reports for any language — the condition was
+        # permanently red, so it had to be deleted to keep the rest of the gate
+        # meaningful. With the coverage steps above now generating Python and
+        # TypeScript reports, the condition is restored here, idempotently, from
+        # the same source of truth (this workflow).
+        #
+        # Only a main push or a manual run mutates shared server configuration;
+        # a pull-request run must never change the gate it is evaluated against.
+        # A missing admin permission is a warning, not a red build: the scan
+        # still runs and the diagnostic step below prints what the gate saw.
+        if: steps.sonar-preflight.outputs.ready == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}
+        run: |
+          set -uo pipefail
+          TOKEN="${SONAR_GATE_ADMIN_TOKEN:-$SONAR_TOKEN}"
+          AUTH=(-u "$TOKEN":)
+          MP='import json,sys; d=json.load(sys.stdin); print(d.get("qualityGate",{}).get("id",""))'
+          lookup="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/get_by_project?project=nexus")"
+          if [ -z "$lookup" ]; then
+            echo "::warning::quality gate lookup returned nothing; new_coverage condition left unchanged"
+            exit 0
+          fi
+          GATE_ID="$(printf '%s' "$lookup" | python3 -c "$MP" 2>/dev/null || true)"
+          if [ -z "$GATE_ID" ]; then
+            echo "::warning::cannot resolve the nexus quality gate: $lookup"
+            exit 0
+          fi
+          show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
+          present="$(printf '%s' "$show" | python3 -c 'import json,sys; print(1 if any(c.get("metricKey")=="new_coverage" for c in json.load(sys.stdin).get("conditions",[])) else 0)' 2>/dev/null || echo 0)"
+          if [ "$present" = "1" ]; then
+            echo "new_coverage condition already present on gate $GATE_ID"
+            exit 0
+          fi
+          code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
+            -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
+            --data-urlencode "gateId=$GATE_ID" \
+            --data-urlencode "metric=new_coverage" \
+            --data-urlencode "op=LT" \
+            --data-urlencode "error=80")"
+          if [ "$code" = "200" ]; then
+            echo "restored new_coverage < 80 (LT 80) on gate $GATE_ID"
+          else
+            echo "::warning::could not restore new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
+          fi
 
       - name: SonarQube scan (vanadium CI)
         if: steps.sonar-preflight.outputs.ready == 'true'

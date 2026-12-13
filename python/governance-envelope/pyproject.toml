@@ -10,7 +10,12 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+# pytest-cov produces the Cobertura XML that the vanadium-sonar workflow feeds
+# to SonarQube (plan 0008):
+#   coverage/python-governance-envelope.xml → sonar.python.coverage.reportPaths
+# Without it the module measured 0 coverage and the new_coverage gate could not
+# be restored.
+test = ["pytest>=8", "pytest-cov>=6.0,<7.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -18,3 +23,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+# Coverage config shared by local runs and CI (`pytest --cov=governance_envelope`).
+# `source` is the import package, so the run works from this directory; the
+# workflow writes the XML report path explicitly.
+[tool.coverage.run]
+source = ["governance_envelope"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
