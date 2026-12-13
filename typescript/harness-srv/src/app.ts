@@ -64,7 +64,11 @@ import { codexArgs, codexModelFromEnv } from "./codex-cli";
 import { runSupervisedChild } from "./child-process";
 import type { AttemptOutcome } from "./terminal";
 import { ADMISSION_OUTCOME } from "./admission";
-import { fileTesterAttestation, type FileAttestationResult } from "./tester-attestation";
+import {
+  fileTesterAttestation,
+  readCheckoutHead,
+  type FileAttestationResult,
+} from "./tester-attestation";
 // Runaway watchdog rule + constants (T16 guardrail, 1285 remediation slice 2).
 // The decision lives in watchdog.ts so it is testable without timers
 // (tests/watchdog.test.ts); this module keeps the session registry and kill.
@@ -1410,6 +1414,10 @@ app.post("/run-direct", async (req, res) => {
     let testerAttestation: FileAttestationResult | null = null;
 
     const runJob = async (): Promise<void> => {
+      // Pin the commit the checkout holds before the spawn. The attestation
+      // demands this commit again at filing time: a push during the run must
+      // not let the verdict bind to a head the run never tested.
+      const verifiedHead = await readCheckoutHead(effectiveWorkDir);
       setJobState(jobId, "running");
       const interruptedBeforeStart = jobs.get(jobId)?.interrupted;
       if (interruptedBeforeStart) return; // cancelled by interrupt before spawn
@@ -1619,6 +1627,7 @@ app.post("/run-direct", async (req, res) => {
           role,
           prompt,
           output: stdout,
+          verifiedHead,
           cwd: effectiveWorkDir,
           jobId,
           nebulaUrl: process.env.NEBULA_URL || "http://localhost:3101",
