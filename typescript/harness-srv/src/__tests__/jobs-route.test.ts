@@ -50,7 +50,7 @@ describe("GET /jobs", () => {
         state: "completed",
         exit_code: 0,
         duration_ms: 900,
-        prompt_file: "/tmp/prompts/0b6f0d3e.md",
+        prompt_file: "/home/harness/prompts/0b6f0d3e.md",
         started_at: "2026-12-14T10:00:00.000Z",
         finished_at: "2026-12-14T10:00:00.900Z",
       },

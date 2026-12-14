@@ -39,7 +39,9 @@ const START = {
   role: "architect",
   model: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
   harness_id: "harness-1",
-  prompt_file: "/tmp/prompts/0b6f0d3e.md",
+  // A prompt path the service would really write: not a shared temp directory
+  // (Sonar S5443 hotspot), and irrelevant to what this test pins.
+  prompt_file: "/home/harness/prompts/0b6f0d3e.md",
   started_at: "2026-12-14T10:00:00.000Z",
 };
 
