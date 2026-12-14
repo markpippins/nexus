@@ -199,6 +199,7 @@ mcp-watch:
 mesh-test:
 	@echo "[mesh-test] running mesh-register probe + drive-guard tests..."
 	@python3 -m pytest bin/tests/test_mesh_register_probe.py bin/tests/test_sonar_preflight.py \
+		bin/tests/test_sonar_gate_condition.py \
 		bin/tests/test_drive_guard.py bin/tests/test_vdci_backup.py \
 		bin/tests/test_pg_escape_hatch.py bin/tests/test_adapter_health_probe.py \
 		bin/tests/test_fleet_blackboard_digest.py \
@@ -263,6 +264,10 @@ role-memory-integrity-e2e-test:
 sonar-preflight-test:
 	@echo "[sonar-preflight-test] running sonar pre-flight gate tests..."
 	@python3 -m pytest bin/tests/test_sonar_preflight.py -v
+
+sonar-gate-test:
+	@echo "[sonar-gate-test] running sonar quality-gate condition tests..."
+	@python3 -m pytest bin/tests/test_sonar_gate_condition.py -v
 
 # ─── Seed drift guard (wr-conf-006) ─────────────────────────────────────────
 # Backed by nexus/.github/workflows/seed-guard.yml — same commands locally and
