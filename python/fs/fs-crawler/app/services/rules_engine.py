@@ -3,7 +3,6 @@ Rules Engine for configurable duplicate deletion logic
 Implements the sophisticated "reasons" system for deletion decisions
 """
 
-import re
 import asyncio
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
@@ -16,6 +15,11 @@ from models.rules_models import (
     ConditionTarget
 )
 from config import settings
+
+try:
+    from services.rule_condition_eval import compare, extract_value, fold_case
+except ImportError:  # imported as part of the app package
+    from .rule_condition_eval import compare, extract_value, fold_case
 
 logger = structlog.get_logger()
 
@@ -234,119 +238,31 @@ class RulesEngine:
         return False
     
     async def _evaluate_condition(self, condition: RuleCondition, context: RuleExecutionContext) -> bool:
-        """Evaluate a single condition"""
-        
-        # Get the actual value from context
+        """Evaluate a single condition.
+
+        The operator table and the case folding live in rule_condition_eval;
+        this wrapper only supplies the context and keeps the error policy
+        (log once, treat as no match).
+        """
         actual_value = self._get_condition_value(condition.target, context)
-        expected_value = condition.value
-        
         if actual_value is None:
             return False
-        
-        # Handle case sensitivity for string comparisons
-        if isinstance(actual_value, str) and isinstance(expected_value, str):
-            if not condition.case_sensitive:
-                actual_value = actual_value.lower()
-                expected_value = expected_value.lower()
-        
-        # Apply comparison operator
+
         try:
-            if condition.operator == ComparisonOperator.EQUALS:
-                return actual_value == expected_value
-            elif condition.operator == ComparisonOperator.NOT_EQUALS:
-                return actual_value != expected_value
-            elif condition.operator == ComparisonOperator.GREATER_THAN:
-                return actual_value > expected_value
-            elif condition.operator == ComparisonOperator.LESS_THAN:
-                return actual_value < expected_value
-            elif condition.operator == ComparisonOperator.GREATER_EQUAL:
-                return actual_value >= expected_value
-            elif condition.operator == ComparisonOperator.LESS_EQUAL:
-                return actual_value <= expected_value
-            elif condition.operator == ComparisonOperator.CONTAINS:
-                return str(expected_value) in str(actual_value)
-            elif condition.operator == ComparisonOperator.NOT_CONTAINS:
-                return str(expected_value) not in str(actual_value)
-            elif condition.operator == ComparisonOperator.STARTS_WITH:
-                return str(actual_value).startswith(str(expected_value))
-            elif condition.operator == ComparisonOperator.ENDS_WITH:
-                return str(actual_value).endswith(str(expected_value))
-            elif condition.operator == ComparisonOperator.IN_LIST:
-                return actual_value in expected_value
-            elif condition.operator == ComparisonOperator.NOT_IN_LIST:
-                return actual_value not in expected_value
-            elif condition.operator == ComparisonOperator.REGEX_MATCH:
-                return bool(re.search(str(expected_value), str(actual_value)))
-            
+            actual_value, expected_value = fold_case(
+                actual_value, condition.value, condition.case_sensitive
+            )
+            return compare(condition.operator.value, actual_value, expected_value)
         except Exception as e:
             logger.warning("Condition evaluation error", 
                          target=condition.target, 
                          operator=condition.operator, 
                          error=str(e))
             return False
-        
-        return False
     
     def _get_condition_value(self, target: ConditionTarget, context: RuleExecutionContext) -> Any:
         """Extract the target value from execution context"""
-        
-        file_metadata = context.file_metadata
-        metadata_dict = file_metadata.get("metadata", {})
-        
-        # File properties
-        if target == ConditionTarget.FILE_PATH:
-            return file_metadata.get("absolute_path")
-        elif target == ConditionTarget.FILE_NAME:
-            return file_metadata.get("filename")
-        elif target == ConditionTarget.FILE_SIZE:
-            return file_metadata.get("file_size")
-        elif target == ConditionTarget.FILE_EXTENSION:
-            return file_metadata.get("file_extension")
-        
-        # Audio metadata
-        elif target == ConditionTarget.BITRATE:
-            return metadata_dict.get("bitrate")
-        elif target == ConditionTarget.SAMPLE_RATE:
-            return metadata_dict.get("sample_rate")
-        elif target == ConditionTarget.CODEC:
-            return metadata_dict.get("codec")
-        elif target == ConditionTarget.DURATION:
-            return metadata_dict.get("duration")
-        elif target == ConditionTarget.TITLE:
-            return metadata_dict.get("title")
-        elif target == ConditionTarget.ARTIST:
-            return metadata_dict.get("artist")
-        elif target == ConditionTarget.ALBUM:
-            return metadata_dict.get("album")
-        elif target == ConditionTarget.GENRE:
-            return metadata_dict.get("genre")
-        elif target == ConditionTarget.YEAR:
-            return metadata_dict.get("year")
-        
-        # Quality metrics
-        elif target == ConditionTarget.QUALITY_SCORE:
-            return file_metadata.get("quality_score")
-        elif target == ConditionTarget.PATH_TYPE:
-            return file_metadata.get("path_type")
-        
-        # Duplicate context
-        elif target == ConditionTarget.DUPLICATE_COUNT:
-            if context.duplicate_group:
-                return context.duplicate_group.get("file_count", 1)
-            return 1
-        elif target == ConditionTarget.IS_BEST_QUALITY:
-            return file_metadata.get("is_best_quality", False)
-        elif target == ConditionTarget.QUALITY_RANK:
-            if context.duplicate_group:
-                # Calculate rank based on quality score
-                files = context.duplicate_group.get("files", [])
-                sorted_files = sorted(files, key=lambda f: f.get("quality_score", 0), reverse=True)
-                for i, f in enumerate(sorted_files):
-                    if f.get("file_id") == str(file_metadata.get("_id")):
-                        return i + 1
-            return 1
-        
-        return None
+        return extract_value(target.value, context.file_metadata, context.duplicate_group)
     
     async def _execute_rule_action(self, rule: DeletionRule, context: RuleExecutionContext) -> Dict[str, Any]:
         """Execute the action specified by a rule"""

@@ -71,90 +71,101 @@ class MetadataProcessor:
             FileMetadata object or None if processing failed
         """
         try:
-            # Get basic file information
-            stat_info = os.stat(file_path)
-            path_obj = Path(file_path)
-            
-            # Determine file category and MIME type
-            mime_type, _ = mimetypes.guess_type(file_path)
-            file_category = self._determine_file_category(path_obj.suffix.lower(), mime_type)
-            
-            # Generate content hash for duplicate detection
-            content_hash = await self._generate_content_hash(file_path)
-            
-            # Classify path type for deletion rules
-            path_type = self._classify_path_type(file_path)
-            
-            # Create base metadata
-            base_metadata = {
-                "absolute_path": file_path,
-                "filename": path_obj.name,
-                "directory_path": str(path_obj.parent),
-                "file_size": stat_info.st_size,
-                "file_extension": path_obj.suffix.lower().lstrip('.'),
-                "mime_type": mime_type,
-                "file_category": file_category,
-                "file_modified": datetime.fromtimestamp(stat_info.st_mtime),
-                "file_created": datetime.fromtimestamp(stat_info.st_ctime) if hasattr(stat_info, 'st_birthtime') else None,
-                "content_hash": content_hash,
-                "path_type": path_type,
-                "metadata": {},
-                "tags": [],
-                "searchable_text": ""
-            }
-            
-            # Process with appropriate handlers
-            extracted_metadata = {}
-            
-            # Try category-specific handler first
-            if file_category in self.handlers:
-                try:
-                    category_metadata = await self.handlers[file_category].extract_metadata(file_path)
-                    if category_metadata:
-                        extracted_metadata.update(category_metadata)
-                except Exception as e:
-                    logger.warning("Category handler failed", 
-                                 category=file_category, 
-                                 file=file_path, 
-                                 error=str(e))
-            
-            # Always run generic handler for basic file info
-            try:
-                generic_metadata = await self.handlers['generic'].extract_metadata(file_path)
-                if generic_metadata:
-                    # Generic metadata has lower priority
-                    for key, value in generic_metadata.items():
-                        if key not in extracted_metadata:
-                            extracted_metadata[key] = value
-            except Exception as e:
-                logger.warning("Generic handler failed", file=file_path, error=str(e))
-            
+            base_metadata = await self._build_base_metadata(file_path)
+            extracted_metadata = await self._extract_metadata(
+                file_path, base_metadata["file_category"]
+            )
+
             # Merge extracted metadata
             base_metadata["metadata"] = extracted_metadata
-            
+
             # Generate searchable text
             base_metadata["searchable_text"] = self._generate_searchable_text(
                 base_metadata, extracted_metadata
             )
-            
+
             # Generate tags
             base_metadata["tags"] = self._generate_tags(base_metadata, extracted_metadata)
-            
-            # Create appropriate metadata object based on category
-            if file_category == "audio":
-                return AudioMetadata(**base_metadata)
-            elif file_category == "video":
-                return VideoMetadata(**base_metadata)
-            elif file_category == "image":
-                return ImageMetadata(**base_metadata)
-            elif file_category == "document":
-                return DocumentMetadata(**base_metadata)
-            else:
-                return FileMetadata(**base_metadata)
-                
+
+            return self._create_metadata_record(
+                base_metadata["file_category"], base_metadata
+            )
         except Exception as e:
             logger.error("Failed to process file", file=file_path, error=str(e))
             return None
+
+    async def _build_base_metadata(self, file_path: str) -> Dict[str, Any]:
+        """Collect the file-level fields every metadata record needs."""
+        stat_info = os.stat(file_path)
+        path_obj = Path(file_path)
+
+        # Determine file category and MIME type
+        mime_type, _ = mimetypes.guess_type(file_path)
+        file_category = self._determine_file_category(path_obj.suffix.lower(), mime_type)
+
+        # Generate content hash for duplicate detection
+        content_hash = await self._generate_content_hash(file_path)
+
+        # Classify path type for deletion rules
+        path_type = self._classify_path_type(file_path)
+
+        return {
+            "absolute_path": file_path,
+            "filename": path_obj.name,
+            "directory_path": str(path_obj.parent),
+            "file_size": stat_info.st_size,
+            "file_extension": path_obj.suffix.lower().lstrip('.'),
+            "mime_type": mime_type,
+            "file_category": file_category,
+            "file_modified": datetime.fromtimestamp(stat_info.st_mtime),
+            "file_created": datetime.fromtimestamp(stat_info.st_ctime) if hasattr(stat_info, 'st_birthtime') else None,
+            "content_hash": content_hash,
+            "path_type": path_type,
+            "metadata": {},
+            "tags": [],
+            "searchable_text": ""
+        }
+
+    async def _extract_metadata(self, file_path: str, file_category: str) -> Dict[str, Any]:
+        """Run the category handler, then fill the gaps from the generic handler."""
+        extracted_metadata: Dict[str, Any] = {}
+
+        # Try category-specific handler first
+        if file_category in self.handlers:
+            try:
+                category_metadata = await self.handlers[file_category].extract_metadata(file_path)
+                if category_metadata:
+                    extracted_metadata.update(category_metadata)
+            except Exception as e:
+                logger.warning("Category handler failed", 
+                             category=file_category, 
+                             file=file_path, 
+                             error=str(e))
+
+        # Always run generic handler for basic file info
+        try:
+            generic_metadata = await self.handlers['generic'].extract_metadata(file_path)
+            if generic_metadata:
+                # Generic metadata has lower priority
+                for key, value in generic_metadata.items():
+                    if key not in extracted_metadata:
+                        extracted_metadata[key] = value
+        except Exception as e:
+            logger.warning("Generic handler failed", file=file_path, error=str(e))
+
+        return extracted_metadata
+
+    def _create_metadata_record(
+        self, file_category: str, base_metadata: Dict[str, Any]
+    ) -> FileMetadata:
+        """Build the category-specific metadata model for a processed file."""
+        models = {
+            "audio": AudioMetadata,
+            "video": VideoMetadata,
+            "image": ImageMetadata,
+            "document": DocumentMetadata,
+        }
+        return models.get(file_category, FileMetadata)(**base_metadata)
     
     def _determine_file_category(self, extension: str, mime_type: Optional[str]) -> str:
         """Determine file category based on extension and MIME type"""
@@ -227,7 +238,9 @@ class MetadataProcessor:
                     if year.isdigit():
                         tags.append(f"year:{year}")
                         break
-                except:
+                except Exception:
+                    # A malformed year field only means no year tag
+                    # (Sonar python:S5754: never swallow SystemExit here).
                     pass
         
         return list(set(tags))  # Remove duplicates
