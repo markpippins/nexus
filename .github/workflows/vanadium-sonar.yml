@@ -38,7 +38,7 @@ jobs:
     # scan is skipped with a warning, and the job reports that skip instead of
     # a false code failure (DBA record f8b7f689). A real scan, with a real
     # quality-gate verdict, still needs vanadium up.
-    runs-on: [self-hosted, vanadium] # TEMP: pin the gate-apply dispatch; reverted below
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
