@@ -5083,7 +5083,7 @@ export async function cancelTicket(ticketId: string, reason: string): Promise<nu
  *
  * ADR-016: Accepts optional client to participate in caller's transaction.
  */
-async function _cancelWorkRequestsAndSessions(
+export async function _cancelWorkRequestsAndSessions(
   planId: string, now: string, client?: PoolClient,
 ): Promise<void> {
   const queryFn = client
@@ -5103,7 +5103,7 @@ async function _cancelWorkRequestsAndSessions(
   // same guard (see `workRequestsIsProjectionView`), so this one does too. The
   // canonical table has no `pending` status — the projection lowercases
   // business_status — so "pending" is DRAFT or APPROVED there.
-  const projectionView = await workRequestsIsProjectionView();
+  const projectionView = await workRequestsIsProjectionView(client);
 
   const affectedWRs = projectionView
     ? await allFn(
@@ -5229,7 +5229,21 @@ export interface WorkRequestRow {
  */
 let visionWorkRequestsIsView: boolean | undefined;
 
-async function workRequestsIsProjectionView(): Promise<boolean> {
+async function workRequestsIsProjectionView(client?: PoolClient): Promise<boolean> {
+  // Inside a caller's transaction the answer must come from that transaction's
+  // connection, and it must not be cached: a test schema can differ from the
+  // pooled one. Outside a transaction the cached single-row probe is used.
+  if (client) {
+    const result = await _rawQuery(
+      client,
+      `SELECT c.relkind::text AS relkind
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = @schema AND c.relname = 'work_requests'`,
+      { schema: VISION_SCHEMA },
+    );
+    return result.rows[0]?.relkind === "v";
+  }
   if (visionWorkRequestsIsView === undefined) {
     const row = await qOne(
       `SELECT c.relkind::text AS relkind
