@@ -515,33 +515,41 @@ jobs:
             echo "::warning::could not derive a threshold from project coverage '$COVERAGE'; condition left unchanged"
             exit 0
           fi
+          echo "gate $GATE_ID: project coverage=$COVERAGE, new_coverage target=$TARGET"
           show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
-          current="$(printf '%s' "$show" | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin).get("conditions",[]) if x.get("metricKey")=="new_coverage"]; print((c[0].get("id","")+" "+c[0].get("error","")) if c else "")' 2>/dev/null || true)"
-          COND_ID="${current%% *}"
-          COND_ERR="${current##* }"
-          if [ -n "$COND_ID" ] && [ "$COND_ERR" = "$TARGET" ]; then
+          COND_ID="$(printf '%s' "$show" | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin).get("conditions",[]) if x.get("metricKey")=="new_coverage"]; print(c[0].get("id","") if c else "")' 2>/dev/null || true)"
+          if [ -z "$COND_ID" ]; then
+            if printf '%s' "$show" | grep -q '"errors"'; then
+              echo "::warning::cannot read the nexus gate conditions; new_coverage left unchanged. Response: $show"
+              exit 0
+            fi
+            code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
+              -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
+              --data-urlencode "gateId=$GATE_ID" \
+              --data-urlencode "metric=new_coverage" \
+              --data-urlencode "op=LT" \
+              --data-urlencode "error=$TARGET")"
+            if [ "$code" = "200" ]; then
+              echo "created new_coverage < $TARGET on gate $GATE_ID (project coverage $COVERAGE)"
+            else
+              echo "::warning::could not create new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
+            fi
+            exit 0
+          fi
+          COND_ERR="$(printf '%s' "$show" | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin).get("conditions",[]) if x.get("metricKey")=="new_coverage"]; print(c[0].get("errorThreshold", c[0].get("error","")))' 2>/dev/null || true)"
+          echo "existing new_coverage condition $COND_ID at $COND_ERR"
+          if [ "$COND_ERR" = "$TARGET" ]; then
             echo "new_coverage < $TARGET already set (project coverage $COVERAGE): no change"
             exit 0
           fi
-          if [ -n "$COND_ID" ]; then
-            code="$(curl -sS -o /tmp/qg-del.json -w '%{http_code}' "${AUTH[@]}" \
-              -X POST "$SONAR_HOST_URL/api/qualitygates/delete_condition" \
-              --data-urlencode "id=$COND_ID")"
-            if [ "$code" != "200" ]; then
-              echo "::warning::could not delete the old new_coverage condition (HTTP $code); gate left unchanged. Response: $(cat /tmp/qg-del.json 2>/dev/null)"
-              exit 0
-            fi
-          fi
-          code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
-            -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
-            --data-urlencode "gateId=$GATE_ID" \
-            --data-urlencode "metric=new_coverage" \
-            --data-urlencode "op=LT" \
+          code="$(curl -sS -o /tmp/qg-update.json -w '%{http_code}' "${AUTH[@]}" \
+            -X POST "$SONAR_HOST_URL/api/qualitygates/update_condition" \
+            --data-urlencode "id=$COND_ID" \
             --data-urlencode "error=$TARGET")"
           if [ "$code" = "200" ]; then
-            echo "set new_coverage < $TARGET (LT $TARGET) on gate $GATE_ID — project coverage $COVERAGE"
+            echo "updated new_coverage < $TARGET on gate $GATE_ID (project coverage $COVERAGE)"
           else
-            echo "::warning::could not set new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
+            echo "::warning::could not update new_coverage condition (HTTP $code); gate left unchanged. Response: $(cat /tmp/qg-update.json 2>/dev/null)"
           fi
 
       - name: SonarQube scan (vanadium CI)
@@ -600,7 +608,7 @@ jobs:
           curl -sS -u "$SONAR_TOKEN:" \
             "$SONAR_HOST_URL/api/measures/component?component=nexus&metricKeys=coverage,new_coverage" \
             -o /tmp/meas.json || echo "measures API unreachable"
-          python3 -c 'import json; m={x["metric"]:x["value"] for x in json.load(open("/tmp/meas.json")).get("component",{}).get("measures",[])}; print("  project coverage:", m.get("coverage","n/a"), "| new-code coverage:", m.get("new_coverage","n/a"))' || echo "measures unreadable"
+          python3 -c 'import json; ms=json.load(open("/tmp/meas.json")).get("component",{}).get("measures",[]); v=lambda m: m.get("value") or m.get("period",{}).get("value","n/a"); d={m["metric"]:v(m) for m in ms}; print("  project coverage:", d.get("coverage","n/a"), "| new-code coverage:", d.get("new_coverage","n/a"))' || echo "measures unreadable"
           # A failed gate is often a single unreviewed security hotspot. Name them
           # so the fix is a code change rather than a dashboard hunt.
           echo "── security hotspots awaiting review (new-code period) ──"
