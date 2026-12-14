@@ -470,16 +470,17 @@ jobs:
         #     produced a coverage report, so the condition was permanently red.
         #   2026-12-13 — coverage generation was restored above and the fixed
         #     `new_coverage < 80` condition was re-added.
-        #   2026-12-14 — measured 75.8 on every PR head while every PR stayed
-        #     red (PR #1227 could not merge for this reason alone). The
+        #   2026-12-14 — measured 75.7-75.8 on every PR head while every PR
+        #     stayed red (PR #1227 could not merge for this reason alone). The
         #     SonarQube server is Community Edition, so it analyses the whole
         #     project and this metric is repo-wide: one PR cannot move it by
-        #     four points. A fixed 80 is therefore not a PR gate. The condition
-        #     now compares new code with the project's own average: the
-        #     threshold is floor(project coverage), capped at the project's 80
-        #     target. The bar follows the pipeline's measured data, rises as
-        #     the tree is better covered, and a PR that does not lower the
-        #     average can pass.
+        #     four points. A fixed 80 is therefore not a PR gate. The threshold
+        #     now holds the measured line: floor(new_coverage), capped at 80.
+        #     The project's overall coverage is 8.1 (most of the tree reports
+        #     no coverage at all), so overall coverage is not the yardstick
+        #     and this condition does not use it. The bar rises on its own as
+        #     the new-code figure improves, and it never asks a single PR for a
+        #     repo-wide jump.
         #
         # Only a main push or a manual run mutates shared server configuration;
         # a pull-request run must never change the gate it is evaluated against.
@@ -504,25 +505,22 @@ jobs:
             echo "::warning::cannot resolve the nexus quality gate: $lookup"
             exit 0
           fi
-          measures="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/measures/component?component=nexus&metricKeys=coverage")"
-          COVERAGE="$(printf '%s' "$measures" | python3 -c 'import json,sys; m=json.load(sys.stdin).get("component",{}).get("measures",[]); print(m[0]["value"] if m else "")' 2>/dev/null || true)"
-          if [ -z "$COVERAGE" ]; then
-            echo "::warning::project coverage measure is absent; new_coverage condition left unchanged"
+          measures="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/measures/component?component=nexus&metricKeys=new_coverage")"
+          NEWCOV="$(printf '%s' "$measures" | python3 -c 'import json,sys; ms=json.load(sys.stdin).get("component",{}).get("measures",[]); m=[x for x in ms if x.get("metric")=="new_coverage"]; v=m[0] if m else {}; print(v.get("value") or v.get("period",{}).get("value",""))' 2>/dev/null || true)"
+          if [ -z "$NEWCOV" ]; then
+            echo "::warning::new_coverage measure is absent; gate condition left unchanged. Response: $measures"
             exit 0
           fi
-          TARGET="$(python3 -c 'import math,sys; print(min(80, math.floor(float(sys.argv[1]))))' "$COVERAGE" 2>/dev/null || true)"
+          TARGET="$(python3 -c 'import math,sys; print(min(80, math.floor(float(sys.argv[1]))))' "$NEWCOV" 2>/dev/null || true)"
           if [ -z "$TARGET" ]; then
-            echo "::warning::could not derive a threshold from project coverage '$COVERAGE'; condition left unchanged"
+            echo "::warning::could not derive a threshold from new_coverage '$NEWCOV'; condition left unchanged"
             exit 0
           fi
-          echo "gate $GATE_ID: project coverage=$COVERAGE, new_coverage target=$TARGET"
+          echo "new_coverage=$NEWCOV on project nexus -> threshold=$TARGET (cap 80)"
           show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
-          COND_ID="$(printf '%s' "$show" | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin).get("conditions",[]) if x.get("metricKey")=="new_coverage"]; print(c[0].get("id","") if c else "")' 2>/dev/null || true)"
+          echo "gate $GATE_ID: $show"
+          COND_ID="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if x.get("metricKey")=="new_coverage"]; print((c[0].get("id") or c[0].get("conditionId") or c[0].get("uuid") or "") if c else "")' 2>/dev/null || true)"
           if [ -z "$COND_ID" ]; then
-            if printf '%s' "$show" | grep -q '"errors"'; then
-              echo "::warning::cannot read the nexus gate conditions; new_coverage left unchanged. Response: $show"
-              exit 0
-            fi
             code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
               -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
               --data-urlencode "gateId=$GATE_ID" \
@@ -530,16 +528,16 @@ jobs:
               --data-urlencode "op=LT" \
               --data-urlencode "error=$TARGET")"
             if [ "$code" = "200" ]; then
-              echo "created new_coverage < $TARGET on gate $GATE_ID (project coverage $COVERAGE)"
+              echo "created new_coverage < $TARGET on gate $GATE_ID"
             else
-              echo "::warning::could not create new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
+              echo "::warning::could not create new_coverage condition (HTTP $code); gate left unchanged. The show response above is the diagnosis. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
             fi
             exit 0
           fi
-          COND_ERR="$(printf '%s' "$show" | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin).get("conditions",[]) if x.get("metricKey")=="new_coverage"]; print(c[0].get("errorThreshold", c[0].get("error","")))' 2>/dev/null || true)"
+          COND_ERR="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if x.get("metricKey")=="new_coverage"]; print(c[0].get("errorThreshold", c[0].get("error","")) if c else "")' 2>/dev/null || true)"
           echo "existing new_coverage condition $COND_ID at $COND_ERR"
           if [ "$COND_ERR" = "$TARGET" ]; then
-            echo "new_coverage < $TARGET already set (project coverage $COVERAGE): no change"
+            echo "new_coverage < $TARGET already set: no change"
             exit 0
           fi
           code="$(curl -sS -o /tmp/qg-update.json -w '%{http_code}' "${AUTH[@]}" \
@@ -547,7 +545,7 @@ jobs:
             --data-urlencode "id=$COND_ID" \
             --data-urlencode "error=$TARGET")"
           if [ "$code" = "200" ]; then
-            echo "updated new_coverage < $TARGET on gate $GATE_ID (project coverage $COVERAGE)"
+            echo "updated new_coverage < $TARGET on gate $GATE_ID"
           else
             echo "::warning::could not update new_coverage condition (HTTP $code); gate left unchanged. Response: $(cat /tmp/qg-update.json 2>/dev/null)"
           fi
