@@ -54,6 +54,10 @@ from typing import Any
 
 import psycopg2
 
+#: Default source for the planner's events. One constant, so the five
+#: planner emitters cannot drift apart (Sonar python:S1192).
+PLANNER_SOURCE = "rover.planner"
+
 # ── DB config (matches other rover scripts) ──────────────────────────
 DB_CONFIG = {
     "host": os.getenv("PG_HOST", "localhost"),
@@ -411,7 +415,7 @@ def emit_candidate_assessed(
     cpf_score: float,
     components: dict | None = None,
     promotable: bool = False,
-    source: str = "rover.planner",
+    source: str = PLANNER_SOURCE,
     **kwargs,
 ) -> str:
     """Emit: candidate.assessed — CPF scoring completed for a candidate."""
@@ -436,7 +440,7 @@ def emit_question_created(
     requirement_id: str | None = None,
     category: str = "",
     title: str = "",
-    source: str = "rover.planner",
+    source: str = PLANNER_SOURCE,
     causation_id: str | None = None,
     **kwargs,
 ) -> str:
@@ -464,7 +468,7 @@ def emit_ripple_assessed(
     risk_level: str,
     blast_radius: dict | None = None,
     blocking_questions: int = 0,
-    source: str = "rover.planner",
+    source: str = PLANNER_SOURCE,
     **kwargs,
 ) -> str:
     """Emit: ripple.assessed — ripple assessment completed for a requirement."""
@@ -487,7 +491,7 @@ def emit_candidate_greenlit(
     candidate_id: str,
     cpf_score: float,
     risk_level: str,
-    source: str = "rover.planner",
+    source: str = PLANNER_SOURCE,
     causation_id: str | None = None,
     **kwargs,
 ) -> str:
@@ -514,7 +518,7 @@ def emit_candidate_escalated(
     cpf_score: float,
     risk_level: str,
     reason: str,
-    source: str = "rover.planner",
+    source: str = PLANNER_SOURCE,
     **kwargs,
 ) -> str:
     """Emit: candidate.escalated — candidate needs human review."""
