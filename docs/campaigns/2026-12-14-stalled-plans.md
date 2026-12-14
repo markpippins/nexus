@@ -372,3 +372,95 @@ calls whose verdicts are already recorded.
 - PR #1231 (plan 0018): head `a17d98d`, 74 checks green, sonar passed, tester attestation `1e6d9883`, squash commit `9754b40ab`.
 - Both merged by `bin/merge_pr.py`; no gate was relaxed. The two sonar failures met on the way were coverage gaps, repaired by adding coverage for `python/rover` and for the whole fs-crawler suite.
 
+
+## Second pass, 2026-12-14: the registry is live, plan 1288 is judged again
+
+### Why this pass exists
+
+The first pass could not cite three harness runs because harness-srv kept its job
+registry in memory. PR #1233 added the durable registry, but the migration was not
+applied and the service was not restarted, so `GET /jobs` still answered 503. This
+pass fixes that on the live host and then uses the harnesses for the one plan that
+is still stalled.
+
+### The registry is live, and a run survives a restart
+
+- `075-harness-jobs.sql` applied to the live `nexus` database by the repo's own
+  runner (`runMigrations`), target gate `localhost:5432:nexus`, content-hash binding
+  satisfied. Dry run said: `Would apply 1 file(s): 075-harness-jobs.sql`. Apply said:
+  `applying v75: harness jobs`, `v75 applied`. Ledger `max(version)=75`,
+  `nebula.harness_jobs` created, hash stamped.
+- harness-srv rebuilt from `origin/main` (`0d014183f`) and restarted
+  (`systemctl --user restart harness-srv.service`).
+- Proof run `0cf973d9-2a16-4c92-b9f3-2bcd3652b3e5` (role `analyst`, model
+  `opencode/deepseek-v4.1-flash-free`) returned 202 `accepted`, completed with
+  `exit_code=0`, `duration_ms=6523`.
+- `GET /jobs?role=analyst` returned that job id, role and model **before** the
+  restart, and the same values **after** it. `GET /jobs/:id` returned 404 after the
+  restart, which shows the list comes from the database and not from process memory.
+
+### The stalled set is now one plan
+
+`python3 bin/pipeline-health-sweep.py --dry-run` section 1 is empty and section 2
+lists only **1288**. The other seven plans from the first pass keep their recorded
+end states.
+
+### Plan 1288 judged again, with the registry citing every run
+
+Every call below was `POST /run-direct` on the live harness-srv, and every job id is
+read back from `nebula.harness_jobs`:
+
+| Step | Role | Job | Model | Duration |
+|---|---|---|---|---|
+| first architect verdict | architect | `090888a5-9d90-443f-89e3-569d4b3fc891` | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | 43,073 ms |
+| first analyst verdict | analyst | `6163afd7-51b5-4625-a5ed-80190695bde3` | requested `opencode/deepseek-v4.1-flash-free`; the model that ran was `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` after two fallbacks | 170,943 ms |
+| architect ruling on the split | architect | `fba3b1c9-2518-4bd7-a33b-fadea9d4b0ee` | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | 31,873 ms |
+| analyst final position | analyst | `783cedb0-64cd-47b3-b07a-cc5477c64780` | requested `opencode/deepseek-v4.1-flash-free`; the model that ran was `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | 30,767 ms |
+
+The two roles split, so the split is recorded rather than smoothed over:
+
+- **Architect, first verdict:** `relevant: true`, `disposition: implement`,
+  `next_action: implement`. Reason: pg_notify producers and consumers are still
+  present across `sql/V042`, `moleculer/kernel/services/notify.ts`,
+  `python/cascade/obs_subscriber.py` and others, so the W1.5 "zero pg_notify" gate is
+  unmet and the work is genuinely absent.
+- **Analyst, first verdict:** `justifiable: false`, `verdict: retire`, `cost: high`.
+  Reason: zero progress, marginal benefit, and the newer T19 event-spine work
+  suggests the scope drifted.
+- **Architect, ruling:** `ruling: implement`, `superseded_by: null`, with a direct
+  answer to the analyst: T19 covers only substance segment expiry re-emission, so
+  `kernel_transition`, `open_question`, `peb_governance`, vision lifecycle and
+  `wind_event_bridge` still emit pg_notify, and retiring would abandon an incomplete
+  migration.
+- **Analyst, final position:** `justifiable: true`, `verdict: proceed`, and it
+  concedes to the ruling: "concede to the architect's ruling that T19 does not
+  supersede W1 and that retiring would abandon an incomplete migration."
+
+**Disposition: stays open.** Both roles now agree the work is real and worth doing,
+but no code moved: the plan still has one PLAN_CREATE receipt, one cancelled builder
+ticket, no plan row and no implementation receipts.
+
+### What blocks 1288, exactly
+
+1. **The owner must authorize the work.** W1 rewrites live pg_notify triggers and
+   listeners across SQL, several services and Python subscribers. The analyst's first
+   verdict made explicit DB-write confirmation a precondition, and R9 asks about
+   replication. Neither approval exists. This is the owner's decision, not the
+   harnesses'.
+2. **There is no API that gives plan 1288 a plan row.** `update_plan` on :3100
+   answered `{"updated":false,"planNumber":"1288"}` and `POST /api/plans` assigns
+   `MAX(plan_number)+1`, i.e. a new number. Creating a replacement plan would renumber
+   the work and start a builder ticket, which is resourcing — so this pass did not do
+   it, and did not invent a third path.
+3. The analyst's own preconditions, in its words: create the plan row, bootstrap a
+   fresh builder ticket, claim the ticket before live work.
+
+So 1288 stays stalled on purpose. It is not abandoned and it is not silently
+retired: it carries a current architect verdict and a current analyst verdict, both
+with durable job ids, and the exact question the owner has to answer.
+
+### Sweep after this pass
+
+`python3 bin/pipeline-health-sweep.py --dry-run` still lists only 1288 in section 2,
+with 9 evidence rows and 1 cancelled ticket — the same picture, now with verdicts a
+campaign can cite, because the runs live in `nebula.harness_jobs`.
