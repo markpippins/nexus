@@ -6,13 +6,13 @@ Side-by-side Moleculer twin of `typescript/harness-srv` (incumbent `:3420`, cana
 
 **Dispatch-through-Express** (tackle/conduit/execution twin pattern):
 
-- `services/api.service.ts` exposes all 8 method/path contracts as literal aliases.
+- `services/api.service.ts` exposes all 9 method/path contracts as literal aliases.
 - `services/harness.service.ts` funnels every alias through one `harness.dispatch` action.
 - `services/harness-core.ts` is the incumbent `index.ts` verbatim, minus listen/error-handling (moved to the broker), minus the process-level `uncaughtException` handler, and with `startWatchdog()` exported so the twin's service starts it in `started()`.
 - `services/db.ts`, `model.ts`, `admission.ts`, `governance.ts` are verbatim (only `.js` import extensions added for NodeNext).
 - The watchdog, failover ladders, job registry, SSE job streams, and admission/governance paths are the incumbent implementations — shared PG, Redis, and filesystem surfaces with the incumbent.
 
-## Parity surface (8 routes, pinned to the incumbent's openapi.yaml)
+## Parity surface (9 routes, pinned to the incumbent's openapi.yaml)
 
 | Route | Notes |
 |---|---|
@@ -21,6 +21,7 @@ Side-by-side Moleculer twin of `typescript/harness-srv` (incumbent `:3420`, cana
 | `POST /run` | wind-task execution — **never canaried** |
 | `POST /resolve-context` | dry-run context resolution |
 | `POST /run-direct` | raw-prompt execution (sync/async) — **never canaried** |
+| `GET /jobs` | durable job list from `nebula.harness_jobs` (newest first, `?role=`, `?limit=`); 503 when the table is unreadable |
 | `GET /jobs/:jobId` | in-memory job envelope; 404 `{error:"job not found", job_id}` |
 | `GET /jobs/:jobId/events` | replayable SSE; 404 for unknown job |
 | `POST /jobs/:jobId/interrupt` | SIGTERM by pid — **never canaried** |
