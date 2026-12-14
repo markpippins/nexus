@@ -13,7 +13,7 @@ from pydantic import BaseModel
 import httpx
 import os
 import structlog
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Awaitable, Callable, Tuple
 
 # Configure logging
 logger = structlog.get_logger()
@@ -94,6 +94,146 @@ async def register_with_host_server():
         # Don't fail startup - service can still work without registration
 
 
+# ── Per-operation handlers ────────────────────────────────────────────────
+# Each handler turns one broker operation + params into the underlying
+# fs-crawler call, and returns (response, parsed_body). Raising HTTPException
+# from a handler keeps the old behavior: the endpoint's generic handler turns
+# it into a BrokerResponse(success=False, error="Unexpected error: ...").
+
+OperationHandler = Callable[
+    [httpx.AsyncClient, Dict[str, Any]], Awaitable[Tuple[httpx.Response, Any]]
+]
+
+
+async def _handle_start_scan(client: httpx.AsyncClient, params: Dict[str, Any]):
+    path = params.get("path")
+    response = await client.post(
+        f"{FS_CRAWLER_URL}/scan/start",
+        params={"path": path} if path else {}
+    )
+    return response, response.json()
+
+
+async def _handle_get_scan_status(client: httpx.AsyncClient, params: Dict[str, Any]):
+    response = await client.get(f"{FS_CRAWLER_URL}/scan/status")
+    return response, response.json()
+
+
+async def _handle_search_files(client: httpx.AsyncClient, params: Dict[str, Any]):
+    search_params = {
+        "q": params.get("query"),
+        "file_type": params.get("fileType"),
+        "limit": params.get("limit", 50),
+        "offset": params.get("offset", 0)
+    }
+    # Remove None values
+    search_params = {k: v for k, v in search_params.items() if v is not None}
+
+    response = await client.get(
+        f"{FS_CRAWLER_URL}/search",
+        params=search_params
+    )
+    return response, response.json()
+
+
+async def _handle_get_file_metadata(client: httpx.AsyncClient, params: Dict[str, Any]):
+    file_id = params.get("fileId")
+    if not file_id:
+        raise HTTPException(status_code=400, detail="fileId is required")
+
+    response = await client.get(f"{FS_CRAWLER_URL}/files/{file_id}")
+    return response, response.json()
+
+
+async def _handle_get_statistics(client: httpx.AsyncClient, params: Dict[str, Any]):
+    response = await client.get(f"{FS_CRAWLER_URL}/stats")
+    return response, response.json()
+
+
+async def _handle_get_duplicates(client: httpx.AsyncClient, params: Dict[str, Any]):
+    method = params.get("method", "fingerprint")
+    limit = params.get("limit", 50)
+
+    response = await client.get(
+        f"{FS_CRAWLER_URL}/duplicates/groups",
+        params={"method": method, "limit": limit}
+    )
+    return response, response.json()
+
+
+async def _handle_detect_duplicates(client: httpx.AsyncClient, params: Dict[str, Any]):
+    auto_mark = params.get("autoMark", False)
+
+    response = await client.post(
+        f"{FS_CRAWLER_URL}/duplicates/detect",
+        params={"auto_mark": auto_mark}
+    )
+    return response, response.json()
+
+
+async def _handle_list_rules(client: httpx.AsyncClient, params: Dict[str, Any]):
+    enabled_only = params.get("enabledOnly", True)
+
+    response = await client.get(
+        f"{FS_CRAWLER_URL}/rules",
+        params={"enabled_only": enabled_only}
+    )
+    return response, response.json()
+
+
+async def _handle_create_rule(client: httpx.AsyncClient, params: Dict[str, Any]):
+    rule_data = params.get("rule")
+    if not rule_data:
+        raise HTTPException(status_code=400, detail="rule data is required")
+
+    response = await client.post(
+        f"{FS_CRAWLER_URL}/rules",
+        json=rule_data
+    )
+    return response, response.json()
+
+
+async def _handle_delete_rule(client: httpx.AsyncClient, params: Dict[str, Any]):
+    rule_id = params.get("ruleId")
+    if not rule_id:
+        raise HTTPException(status_code=400, detail="ruleId is required")
+
+    response = await client.delete(f"{FS_CRAWLER_URL}/rules/{rule_id}")
+    return response, response.json()
+
+
+async def _handle_resolve_duplicates(client: httpx.AsyncClient, params: Dict[str, Any]):
+    dry_run = params.get("dryRun", True)
+    batch_size = params.get("batchSize", 50)
+
+    response = await client.post(
+        f"{FS_CRAWLER_URL}/duplicates/resolve",
+        params={"dry_run": dry_run, "batch_size": batch_size}
+    )
+    return response, response.json()
+
+
+OPERATION_HANDLERS: Dict[str, OperationHandler] = {
+    # Scanning Operations
+    "startScan": _handle_start_scan,
+    "getScanStatus": _handle_get_scan_status,
+    # Search Operations
+    "searchFiles": _handle_search_files,
+    "getFileMetadata": _handle_get_file_metadata,
+    # Statistics Operations
+    "getStatistics": _handle_get_statistics,
+    # Duplicate Operations
+    "getDuplicates": _handle_get_duplicates,
+    "detectDuplicates": _handle_detect_duplicates,
+    # Rules Operations
+    "listRules": _handle_list_rules,
+    "createRule": _handle_create_rule,
+    "deleteRule": _handle_delete_rule,
+    # Resolution Operations
+    "resolveDuplicates": _handle_resolve_duplicates,
+}
+
+
 @app.post("/api/broker/execute", response_model=BrokerResponse)
 async def execute_broker_operation(request: BrokerRequest):
     """
@@ -102,130 +242,29 @@ async def execute_broker_operation(request: BrokerRequest):
     """
     operation = request.operation
     params = request.params
-    
+
     logger.info("executing_operation", operation=operation, params=params)
-    
+
+    handler = OPERATION_HANDLERS.get(operation)
+    if handler is None:
+        return BrokerResponse(
+            success=False,
+            error=f"Unknown operation: {operation}"
+        )
+
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            
-            # Scanning Operations
-            if operation == "startScan":
-                path = params.get("path")
-                response = await client.post(
-                    f"{FS_CRAWLER_URL}/scan/start",
-                    params={"path": path} if path else {}
-                )
-                data = response.json()
-                
-            elif operation == "getScanStatus":
-                response = await client.get(f"{FS_CRAWLER_URL}/scan/status")
-                data = response.json()
-            
-            # Search Operations
-            elif operation == "searchFiles":
-                search_params = {
-                    "q": params.get("query"),
-                    "file_type": params.get("fileType"),
-                    "limit": params.get("limit", 50),
-                    "offset": params.get("offset", 0)
-                }
-                # Remove None values
-                search_params = {k: v for k, v in search_params.items() if v is not None}
-                
-                response = await client.get(
-                    f"{FS_CRAWLER_URL}/search",
-                    params=search_params
-                )
-                data = response.json()
-            
-            elif operation == "getFileMetadata":
-                file_id = params.get("fileId")
-                if not file_id:
-                    raise HTTPException(status_code=400, detail="fileId is required")
-                
-                response = await client.get(f"{FS_CRAWLER_URL}/files/{file_id}")
-                data = response.json()
-            
-            # Statistics Operations
-            elif operation == "getStatistics":
-                response = await client.get(f"{FS_CRAWLER_URL}/stats")
-                data = response.json()
-            
-            # Duplicate Operations
-            elif operation == "getDuplicates":
-                method = params.get("method", "fingerprint")
-                limit = params.get("limit", 50)
-                
-                response = await client.get(
-                    f"{FS_CRAWLER_URL}/duplicates/groups",
-                    params={"method": method, "limit": limit}
-                )
-                data = response.json()
-            
-            elif operation == "detectDuplicates":
-                auto_mark = params.get("autoMark", False)
-                
-                response = await client.post(
-                    f"{FS_CRAWLER_URL}/duplicates/detect",
-                    params={"auto_mark": auto_mark}
-                )
-                data = response.json()
-            
-            # Rules Operations
-            elif operation == "listRules":
-                enabled_only = params.get("enabledOnly", True)
-                
-                response = await client.get(
-                    f"{FS_CRAWLER_URL}/rules",
-                    params={"enabled_only": enabled_only}
-                )
-                data = response.json()
-            
-            elif operation == "createRule":
-                rule_data = params.get("rule")
-                if not rule_data:
-                    raise HTTPException(status_code=400, detail="rule data is required")
-                
-                response = await client.post(
-                    f"{FS_CRAWLER_URL}/rules",
-                    json=rule_data
-                )
-                data = response.json()
-            
-            elif operation == "deleteRule":
-                rule_id = params.get("ruleId")
-                if not rule_id:
-                    raise HTTPException(status_code=400, detail="ruleId is required")
-                
-                response = await client.delete(f"{FS_CRAWLER_URL}/rules/{rule_id}")
-                data = response.json()
-            
-            # Resolution Operations
-            elif operation == "resolveDuplicates":
-                dry_run = params.get("dryRun", True)
-                batch_size = params.get("batchSize", 50)
-                
-                response = await client.post(
-                    f"{FS_CRAWLER_URL}/duplicates/resolve",
-                    params={"dry_run": dry_run, "batch_size": batch_size}
-                )
-                data = response.json()
-            
-            else:
-                return BrokerResponse(
-                    success=False,
-                    error=f"Unknown operation: {operation}"
-                )
-            
+            response, data = await handler(client, params)
+
             # Check if the underlying service returned an error
             if response.status_code >= 400:
                 return BrokerResponse(
                     success=False,
                     error=f"FS Crawler error: {data.get('detail', 'Unknown error')}"
                 )
-            
+
             return BrokerResponse(success=True, data=data)
-            
+
     except httpx.TimeoutException:
         logger.error("operation_timeout", operation=operation)
         return BrokerResponse(

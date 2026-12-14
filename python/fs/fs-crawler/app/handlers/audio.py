@@ -27,95 +27,100 @@ class MutagenHandler(BaseMetadataHandler):
         try:
             # Import mutagen here to avoid import errors if not installed
             from mutagen import File as MutagenFile
-            from mutagen.id3 import ID3NoHeaderError
-            
+
             # Run mutagen in thread pool since it's blocking I/O
             loop = asyncio.get_event_loop()
             audio_file = await loop.run_in_executor(None, MutagenFile, file_path)
-            
+
             if audio_file is None:
                 return None
-            
-            metadata = {}
-            
-            # Extract common audio metadata
-            metadata.update({
-                'title': self._get_tag_value(audio_file, ['TIT2', 'TITLE', '\xa9nam']),
-                'artist': self._get_tag_value(audio_file, ['TPE1', 'ARTIST', '\xa9ART']),
-                'album': self._get_tag_value(audio_file, ['TALB', 'ALBUM', '\xa9alb']),
-                'albumartist': self._get_tag_value(audio_file, ['TPE2', 'ALBUMARTIST', 'aART']),
-                'date': self._get_tag_value(audio_file, ['TDRC', 'DATE', '\xa9day']),
-                'year': self._get_year_from_date(audio_file),
-                'genre': self._get_tag_value(audio_file, ['TCON', 'GENRE', '\xa9gen']),
-                'track_number': self._get_track_number(audio_file),
-                'disc_number': self._get_disc_number(audio_file),
-                'total_tracks': self._get_total_tracks(audio_file),
-                'total_discs': self._get_total_discs(audio_file),
-            })
-            
-            # Audio technical information
-            if hasattr(audio_file, 'info') and audio_file.info:
-                info = audio_file.info
-                duration = getattr(info, 'length', None)
-                bitrate = getattr(info, 'bitrate', None)
-                sample_rate = getattr(info, 'sample_rate', None)
-                
-                metadata.update({
-                    'duration': duration,
-                    'bitrate': bitrate,
-                    'sample_rate': sample_rate,
-                    'channels': getattr(info, 'channels', None),
-                    'bits_per_sample': getattr(info, 'bits_per_sample', None),
-                })
-                
-                # Format-specific codec information
-                codec = None
-                if hasattr(info, 'codec'):
-                    codec = info.codec
-                elif 'mp3' in file_path.lower():
-                    codec = 'MP3'
-                elif 'flac' in file_path.lower():
-                    codec = 'FLAC'
-                elif 'ogg' in file_path.lower():
-                    codec = 'OGG'
-                elif 'm4a' in file_path.lower():
-                    codec = 'AAC'
-                
-                if codec:
-                    metadata['codec'] = codec
-                
-                # Quality scoring for duplicate detection
-                metadata['quality_score'] = self._calculate_quality_score(codec, bitrate, sample_rate)
-                
-                # Audio fingerprint for duplicate detection
-                if duration and bitrate and sample_rate:
-                    fingerprint = self._generate_audio_fingerprint(
-                        duration, bitrate, sample_rate, 
-                        metadata.get('title', ''), 
-                        metadata.get('artist', ''),
-                        metadata.get('album', '')
-                    )
-                    metadata['audio_fingerprint'] = fingerprint
-            
-            # Clean up None values and convert to strings where appropriate
-            cleaned_metadata = {}
-            for key, value in metadata.items():
-                if value is not None:
-                    if isinstance(value, (list, tuple)) and len(value) > 0:
-                        cleaned_metadata[key] = str(value[0])
-                    elif not isinstance(value, (dict, list, tuple)):
-                        cleaned_metadata[key] = str(value) if value != '' else None
-                    else:
-                        cleaned_metadata[key] = value
-            
-            return {k: v for k, v in cleaned_metadata.items() if v is not None}
-            
+
+            metadata = self._read_common_tags(audio_file)
+            self._add_technical_info(metadata, audio_file, file_path)
+
+            return {k: v for k, v in self._clean_metadata(metadata).items() if v is not None}
+
         except ImportError:
             logger.error("Mutagen not installed - audio metadata extraction disabled")
             return None
         except Exception as e:
             logger.warning("Failed to extract audio metadata", file=file_path, error=str(e))
             return None
+
+    def _read_common_tags(self, audio_file) -> Dict[str, Any]:
+        """Read the standard text tags into the metadata dict."""
+        return {
+            'title': self._get_tag_value(audio_file, ['TIT2', 'TITLE', '\xa9nam']),
+            'artist': self._get_tag_value(audio_file, ['TPE1', 'ARTIST', '\xa9ART']),
+            'album': self._get_tag_value(audio_file, ['TALB', 'ALBUM', '\xa9alb']),
+            'albumartist': self._get_tag_value(audio_file, ['TPE2', 'ALBUMARTIST', 'aART']),
+            'date': self._get_tag_value(audio_file, ['TDRC', 'DATE', '\xa9day']),
+            'year': self._get_year_from_date(audio_file),
+            'genre': self._get_tag_value(audio_file, ['TCON', 'GENRE', '\xa9gen']),
+            'track_number': self._get_track_number(audio_file),
+            'disc_number': self._get_disc_number(audio_file),
+            'total_tracks': self._get_total_tracks(audio_file),
+            'total_discs': self._get_total_discs(audio_file),
+        }
+
+    def _add_technical_info(self, metadata: Dict[str, Any], audio_file, file_path: str) -> None:
+        """Add codec, bitrate, duration, quality score and fingerprint."""
+        info = getattr(audio_file, 'info', None)
+        if not info:
+            return
+
+        duration = getattr(info, 'length', None)
+        bitrate = getattr(info, 'bitrate', None)
+        sample_rate = getattr(info, 'sample_rate', None)
+
+        metadata.update({
+            'duration': duration,
+            'bitrate': bitrate,
+            'sample_rate': sample_rate,
+            'channels': getattr(info, 'channels', None),
+            'bits_per_sample': getattr(info, 'bits_per_sample', None),
+        })
+
+        codec = self._detect_codec(info, file_path)
+        if codec:
+            metadata['codec'] = codec
+
+        # Quality scoring for duplicate detection
+        metadata['quality_score'] = self._calculate_quality_score(codec, bitrate, sample_rate)
+
+        # Audio fingerprint for duplicate detection
+        if duration and bitrate and sample_rate:
+            metadata['audio_fingerprint'] = self._generate_audio_fingerprint(
+                duration, bitrate, sample_rate,
+                metadata.get('title', ''),
+                metadata.get('artist', ''),
+                metadata.get('album', ''),
+            )
+
+    def _detect_codec(self, info, file_path: str) -> Optional[str]:
+        """Return the codec name from the file info, else from the extension."""
+        if hasattr(info, 'codec'):
+            return info.codec
+
+        lower_path = file_path.lower()
+        for suffix, codec in self.EXTENSION_CODECS:
+            if suffix in lower_path:
+                return codec
+        return None
+
+    def _clean_metadata(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop None values and convert scalars to strings."""
+        cleaned_metadata = {}
+        for key, value in metadata.items():
+            if value is None:
+                continue
+            if isinstance(value, (list, tuple)) and len(value) > 0:
+                cleaned_metadata[key] = str(value[0])
+            elif not isinstance(value, (dict, list, tuple)):
+                cleaned_metadata[key] = str(value) if value != '' else None
+            else:
+                cleaned_metadata[key] = value
+        return cleaned_metadata
     
     def _get_tag_value(self, audio_file, tag_keys):
         """Get tag value trying multiple possible keys"""
@@ -192,59 +197,61 @@ class MutagenHandler(BaseMetadataHandler):
                     pass
         return None  
   
+    #: Format preference for duplicate comparison (higher = better).
+    CODEC_SCORES = {
+        'FLAC': 1000,      # Lossless - highest priority
+        'ALAC': 950,       # Apple Lossless
+        'APE': 900,        # Monkey's Audio
+        'WV': 850,         # WavPack
+        'AAC': 600,        # Modern lossy
+        'OGG': 550,        # Ogg Vorbis
+        'MP3': 500,        # Standard lossy
+        'WMA': 400,        # Windows Media
+        'MP2': 300,        # Older MPEG
+    }
+    LOSSLESS_CODECS = frozenset({'FLAC', 'ALAC', 'APE', 'WV'})
+    BITRATE_SCORES = ((320, 100), (256, 80), (192, 60), (128, 40))
+    SAMPLE_RATE_SCORES = ((96000, 30), (48000, 20), (44100, 10))
+    EXTENSION_CODECS = (('mp3', 'MP3'), ('flac', 'FLAC'), ('ogg', 'OGG'), ('m4a', 'AAC'))
+
     def _calculate_quality_score(self, codec: Optional[str], bitrate: Optional[int], sample_rate: Optional[int]) -> int:
         """
         Calculate a quality score for duplicate comparison
         Higher score = better quality
         """
+        codec_upper = codec.upper() if codec else None
         score = 0
-        
+
         # Codec scoring (format preference)
-        codec_scores = {
-            'FLAC': 1000,      # Lossless - highest priority
-            'ALAC': 950,       # Apple Lossless
-            'APE': 900,        # Monkey's Audio
-            'WV': 850,         # WavPack
-            'AAC': 600,        # Modern lossy
-            'OGG': 550,        # Ogg Vorbis
-            'MP3': 500,        # Standard lossy
-            'WMA': 400,        # Windows Media
-            'MP2': 300,        # Older MPEG
-        }
-        
-        if codec:
-            score += codec_scores.get(codec.upper(), 200)
-        
-        # Bitrate scoring
-        if bitrate:
-            if codec and codec.upper() in ['FLAC', 'ALAC', 'APE', 'WV']:
-                # Lossless formats - bitrate doesn't matter as much
-                score += min(bitrate // 100, 50)  # Cap at 50 points
-            else:
-                # Lossy formats - bitrate is crucial
-                if bitrate >= 320:
-                    score += 100
-                elif bitrate >= 256:
-                    score += 80
-                elif bitrate >= 192:
-                    score += 60
-                elif bitrate >= 128:
-                    score += 40
-                else:
-                    score += 20
-        
-        # Sample rate scoring
-        if sample_rate:
-            if sample_rate >= 96000:
-                score += 30
-            elif sample_rate >= 48000:
-                score += 20
-            elif sample_rate >= 44100:
-                score += 10
-            else:
-                score += 5
-        
+        if codec_upper:
+            score += self.CODEC_SCORES.get(codec_upper, 200)
+
+        # Bitrate and sample-rate scoring
+        score += self._bitrate_score(codec_upper, bitrate)
+        score += self._sample_rate_score(sample_rate)
+
         return score
+
+    def _bitrate_score(self, codec_upper: Optional[str], bitrate: Optional[int]) -> int:
+        """Score the bitrate; lossless formats get a capped bonus instead."""
+        if not bitrate:
+            return 0
+        if codec_upper in self.LOSSLESS_CODECS:
+            # Lossless formats - bitrate doesn't matter as much
+            return min(bitrate // 100, 50)  # Cap at 50 points
+        for threshold, points in self.BITRATE_SCORES:
+            if bitrate >= threshold:
+                return points
+        return 20
+
+    def _sample_rate_score(self, sample_rate: Optional[int]) -> int:
+        """Score the sample rate."""
+        if not sample_rate:
+            return 0
+        for threshold, points in self.SAMPLE_RATE_SCORES:
+            if sample_rate >= threshold:
+                return points
+        return 5
     
     def _generate_audio_fingerprint(self, duration: float, bitrate: int, sample_rate: int, 
                                   title: str, artist: str, album: str) -> str:
