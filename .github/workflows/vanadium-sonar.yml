@@ -113,6 +113,23 @@ jobs:
             exit 1
           fi
 
+      - name: Generate rover coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/rover is product code in sonar.sources but had no coverage
+        # report, so every changed line there counted as uncovered new code and
+        # could only push new_coverage down. The guard is hermetic: it stands in
+        # for psycopg2/embed_util/numpy when the runner lacks them.
+        run: |
+          mkdir -p coverage
+          python3 -m pytest bin/tests/test_rover_agenda_matcher.py \
+            --cov=python/rover \
+            --cov-report=xml:coverage/python-rover.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-rover.xml ]; then
+            echo "::error::coverage/python-rover.xml missing or empty — Sonar would record no rover coverage"
+            exit 1
+          fi
+
       - name: Generate governance-envelope coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # The governance admission envelope (W1.04/W1.11) is pure, DB-free
