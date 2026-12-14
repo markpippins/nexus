@@ -5083,7 +5083,7 @@ export async function cancelTicket(ticketId: string, reason: string): Promise<nu
  *
  * ADR-016: Accepts optional client to participate in caller's transaction.
  */
-async function _cancelWorkRequestsAndSessions(
+export async function _cancelWorkRequestsAndSessions(
   planId: string, now: string, client?: PoolClient,
 ): Promise<void> {
   const queryFn = client
@@ -5096,17 +5096,42 @@ async function _cancelWorkRequestsAndSessions(
     ? (sql: string, params: Record<string, any>) => queryFn(sql, params).then(r => r.rows)
     : qAll;
 
-  const affectedWRs = await allFn(
-    `SELECT work_request_uuid, status FROM ${VISION_SCHEMA}.work_requests
-     WHERE context->>'plan_id' = @planId AND status = 'pending'`,
-    { planId },
-  );
+  // `vision.work_requests` is a projection view over resolution.work_request on
+  // this schema, and a view cannot be updated: the UPDATE below used to fail
+  // with `cannot update view "work_requests"` after delete_plan had already
+  // archived the plan row. Every other write path in this file branches on the
+  // same guard (see `workRequestsIsProjectionView`), so this one does too. The
+  // canonical table has no `pending` status — the projection lowercases
+  // business_status — so "pending" is DRAFT or APPROVED there.
+  const projectionView = await workRequestsIsProjectionView(client);
 
-  const wrCancelled = await runFn(
-    `UPDATE ${VISION_SCHEMA}.work_requests SET status = 'cancelled', recorded_until_dt = NOW()
-     WHERE context->>'plan_id' = @planId AND status = 'pending'`,
-    { planId, now }
-  );
+  const affectedWRs = projectionView
+    ? await allFn(
+        `SELECT id::text AS work_request_uuid, lower(business_status) AS status
+           FROM resolution.work_request
+          WHERE COALESCE(context->>'plan_id', plan_id) = @planId
+            AND business_status IN ('DRAFT', 'APPROVED')`,
+        { planId },
+      )
+    : await allFn(
+        `SELECT work_request_uuid, status FROM ${VISION_SCHEMA}.work_requests
+         WHERE context->>'plan_id' = @planId AND status = 'pending'`,
+        { planId },
+      );
+
+  const wrCancelled = projectionView
+    ? await runFn(
+        `UPDATE resolution.work_request
+            SET business_status = 'CANCELLED', updated_at = now()
+          WHERE COALESCE(context->>'plan_id', plan_id) = @planId
+            AND business_status IN ('DRAFT', 'APPROVED')`,
+        { planId },
+      )
+    : await runFn(
+        `UPDATE ${VISION_SCHEMA}.work_requests SET status = 'cancelled', recorded_until_dt = NOW()
+         WHERE context->>'plan_id' = @planId AND status = 'pending'`,
+        { planId, now }
+      );
   if (wrCancelled > 0) {
     console.log(
       `[${now}] cancelled ${wrCancelled} pending work_request(s) for plan ${planId}`,
@@ -5204,7 +5229,21 @@ export interface WorkRequestRow {
  */
 let visionWorkRequestsIsView: boolean | undefined;
 
-async function workRequestsIsProjectionView(): Promise<boolean> {
+async function workRequestsIsProjectionView(client?: PoolClient): Promise<boolean> {
+  // Inside a caller's transaction the answer must come from that transaction's
+  // connection, and it must not be cached: a test schema can differ from the
+  // pooled one. Outside a transaction the cached single-row probe is used.
+  if (client) {
+    const result = await _rawQuery(
+      client,
+      `SELECT c.relkind::text AS relkind
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = @schema AND c.relname = 'work_requests'`,
+      { schema: VISION_SCHEMA },
+    );
+    return result.rows[0]?.relkind === "v";
+  }
   if (visionWorkRequestsIsView === undefined) {
     const row = await qOne(
       `SELECT c.relkind::text AS relkind
