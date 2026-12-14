@@ -519,7 +519,9 @@ jobs:
           echo "new_coverage=$NEWCOV on project nexus -> threshold=$TARGET (cap 80)"
           show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
           echo "gate $GATE_ID: $show"
-          COND_ID="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if x.get("metricKey")=="new_coverage"]; print((c[0].get("id") or c[0].get("conditionId") or c[0].get("uuid") or "") if c else "")' 2>/dev/null || true)"
+          # 9.9 returns each condition as {id, metric, op, error} — not
+          # {metricKey, errorThreshold}, which is the newer 10.x shape.
+          COND_ID="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if (x.get("metricKey") or x.get("metric"))=="new_coverage"]; print((c[0].get("id") or "") if c else "")' 2>/dev/null || true)"
           if [ -z "$COND_ID" ]; then
             code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
               -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
@@ -534,7 +536,7 @@ jobs:
             fi
             exit 0
           fi
-          COND_ERR="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if x.get("metricKey")=="new_coverage"]; print(c[0].get("errorThreshold", c[0].get("error","")) if c else "")' 2>/dev/null || true)"
+          COND_ERR="$(printf '%s' "$show" | python3 -c 'import json,sys; cs=json.load(sys.stdin).get("conditions") or []; c=[x for x in cs if (x.get("metricKey") or x.get("metric"))=="new_coverage"]; print((c[0].get("errorThreshold") or c[0].get("error") or "") if c else "")' 2>/dev/null || true)"
           echo "existing new_coverage condition $COND_ID at $COND_ERR"
           if [ "$COND_ERR" = "$TARGET" ]; then
             echo "new_coverage < $TARGET already set: no change"
