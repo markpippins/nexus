@@ -324,7 +324,7 @@ function registerJob(opts: {
     model: opts.model,
     harness_id: opts.harnessId,
   });
-  // Durable half of the registry (harness.jobs, migration 075). The in-memory
+  // Durable half of the registry (nebula.harness_jobs, migration 075). The in-memory
   // job above dies with the process; this row is what lets a campaign cite the
   // run after a restart. Fire-and-forget: a database failure must not fail the
   // run, so the safe wrapper logs and returns.
@@ -1762,7 +1762,7 @@ app.post("/run-direct", async (req, res) => {
   }
 });
 
-// ── GET /jobs — durable job list (harness.jobs, migration 075) ─────
+// ── GET /jobs — durable job list (nebula.harness_jobs, migration 075) ─
 // The in-memory registry has no listing endpoint and forgets everything on
 // restart. This reads the durable table instead, newest first, optionally
 // filtered by role. 503 when the table is unreachable, so a caller can tell
@@ -1772,12 +1772,12 @@ app.get("/jobs", async (req, res) => {
   const limit = clampLimit(req.query.limit);
   try {
     const rows = await listJobs({ limit, role });
-    res.json({ jobs: rows, count: rows.length, limit, role, source: "harness.jobs" });
+    res.json({ jobs: rows, count: rows.length, limit, role, source: "nebula.harness_jobs" });
   } catch (err) {
     res.status(503).json({
       error: "job registry unavailable",
       detail: String(err),
-      source: "harness.jobs",
+      source: "nebula.harness_jobs",
     });
   }
 });

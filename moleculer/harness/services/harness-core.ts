@@ -17,6 +17,12 @@ import express from "express";
 import rateLimit from "express-rate-limit";
 import { resolveContext, resolveRoleModel, emitEvent, pool, redis, checkConfigAdmission, incrementConsumedUnits, emitGovernanceReceipt } from "./db.js";
 import {
+  clampLimit,
+  listJobs,
+  safeRecordJobFinish,
+  safeRecordJobStart,
+} from "./job-registry.js";
+import {
   agyErrorMessages,
   classifyTerminal,
   codexErrorMessages,
@@ -217,6 +223,18 @@ function registerJob(opts: {
     model: opts.model,
     harness_id: opts.harnessId,
   });
+  // Durable half of the registry (nebula.harness_jobs, migration 075). The
+  // in-memory job above dies with the process; this row is what lets a
+  // campaign cite the run after a restart. Fire-and-forget: a database
+  // failure must not fail the run, so the safe wrapper logs and returns.
+  void safeRecordJobStart({
+    job_id: job.jobId,
+    role: job.role,
+    model: job.model,
+    harness_id: job.harnessId,
+    prompt_file: job.promptFile,
+    started_at: new Date(job.startedAt).toISOString(),
+  });
   return job;
 }
 
@@ -269,6 +287,15 @@ function setJobState(
       try { client.end(); } catch { /* noop */ }
     }
     job.sseClients.clear();
+    // Terminal state is the point a campaign cares about: record it durably.
+    void safeRecordJobFinish({
+      job_id: job.jobId,
+      state: job.state,
+      model_used: job.modelUsed,
+      exit_code: job.exitCode,
+      duration_ms: job.durationMs,
+      finished_at: new Date(job.finishedAt).toISOString(),
+    });
   }
   pushJobEvent(jobId, `job.${state}` as HarnessJobEvent["type"], {
     exit_code: job.exitCode,
@@ -1415,6 +1442,24 @@ app.post("/run-direct", async (req, res) => {
 // The async contract's read path: state envelope with the RAW accumulated
 // stdout (partial while running — preserved on timeout/failure), stderr,
 // and exact exit/timeout metadata. 404 for unknown jobs.
+// ── GET /jobs — durable job list (nebula.harness_jobs, migration 075) ─
+// Mirrors the incumbent: the in-memory registry has no listing endpoint and
+// forgets everything on restart, so this reads the durable table instead.
+app.get("/jobs", async (req, res) => {
+  const role = typeof req.query.role === "string" ? req.query.role : null;
+  const limit = clampLimit(req.query.limit);
+  try {
+    const rows = await listJobs({ limit, role });
+    res.json({ jobs: rows, count: rows.length, limit, role, source: "nebula.harness_jobs" });
+  } catch (err) {
+    res.status(503).json({
+      error: "job registry unavailable",
+      detail: String(err),
+      source: "nebula.harness_jobs",
+    });
+  }
+});
+
 app.get("/jobs/:jobId", (req, res) => {
   const job = jobs.get(req.params.jobId);
   if (!job) {

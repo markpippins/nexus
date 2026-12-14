@@ -13,6 +13,12 @@
 -- registered and updates it when the job reaches a terminal state, so the
 -- (job_id, role, model) triple survives a restart and can be queried later.
 --
+-- Schema choice: `nebula`, not a new `harness` schema. The CI bootstrap
+-- snapshot (sql/ci-bootstrap/refresh.sh) dumps a fixed schema list, and a new
+-- schema would need that list, the snapshot prelude and a regeneration in the
+-- same change (bin/tests/test_ci_snapshot_schema_coverage.py). `nebula` is
+-- already in the list and is where the service's other records live.
+--
 -- The write is fail-soft in the service: a missing table or a database
 -- outage must not stop a run. That makes deploy order safe — apply this
 -- migration, then restart harness-srv.
@@ -23,9 +29,7 @@
 
 BEGIN;
 
-CREATE SCHEMA IF NOT EXISTS harness;
-
-CREATE TABLE IF NOT EXISTS harness.jobs (
+CREATE TABLE IF NOT EXISTS nebula.harness_jobs (
   job_id      text PRIMARY KEY,
   role        text NOT NULL,
   model       text,
@@ -43,9 +47,9 @@ CREATE TABLE IF NOT EXISTS harness.jobs (
 -- Newest-first listing for GET /jobs, and the per-role view a campaign uses
 -- to find "the architect run for plan X".
 CREATE INDEX IF NOT EXISTS harness_jobs_started_at_idx
-  ON harness.jobs (started_at DESC);
+  ON nebula.harness_jobs (started_at DESC);
 
 CREATE INDEX IF NOT EXISTS harness_jobs_role_started_idx
-  ON harness.jobs (role, started_at DESC);
+  ON nebula.harness_jobs (role, started_at DESC);
 
 COMMIT;

@@ -6,7 +6,7 @@ import type { ApiSettingsSchema } from "moleculer-web";
  * Broker HTTP gateway for the harness-srv twin.
  *
  * Dispatch-through-Express (tackle/conduit/execution twin pattern): the
- * incumbent's 8-route Express app (3 write/execute routes, 2 SSE streams,
+ * incumbent's 9-route Express app (3 write/execute routes, 2 SSE streams,
  * job registry reads, health, sessions) runs verbatim behind one
  * harness.dispatch action. Every literal alias below is pinned to the
  * incumbent's committed openapi.yaml by the API drift gate.
@@ -38,6 +38,7 @@ export default class ApiService extends Service<ApiSettingsSchema> {
               "POST /run": "harness.dispatch",
               "POST /resolve-context": "harness.dispatch",
               "POST /run-direct": "harness.dispatch",
+              "GET /jobs": "harness.dispatch",
               "GET /jobs/:jobId": "harness.dispatch",
               "GET /jobs/:jobId/events": "harness.dispatch",
               "POST /jobs/:jobId/interrupt": "harness.dispatch",

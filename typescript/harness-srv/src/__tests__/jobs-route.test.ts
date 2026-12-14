@@ -64,7 +64,7 @@ describe("GET /jobs", () => {
     expect(body.count).toBe(1);
     expect(body.limit).toBe(5);
     expect(body.role).toBe("analyst");
-    expect(body.source).toBe("harness.jobs");
+    expect(body.source).toBe("nebula.harness_jobs");
     expect(body.jobs[0].job_id).toBe("0b6f0d3e-1111-4222-8333-444455556666");
     expect(body.jobs[0].model).toBe("opencode/deepseek-v4.1-flash-free");
   });
@@ -82,13 +82,13 @@ describe("GET /jobs", () => {
   });
 
   it("answers 503, not an empty list, when the registry cannot be read", async () => {
-    listJobsMock.mockRejectedValue(new Error('relation "harness.jobs" does not exist'));
+    listJobsMock.mockRejectedValue(new Error('relation "nebula.harness_jobs" does not exist'));
 
     const resp = await fetch(`${baseUrl}/jobs`);
     const body = await resp.json() as any;
 
     expect(resp.status).toBe(503);
     expect(body.error).toBe("job registry unavailable");
-    expect(body.detail).toContain("harness.jobs");
+    expect(body.detail).toContain("nebula.harness_jobs");
   });
 });

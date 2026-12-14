@@ -70,12 +70,12 @@ describe("recordJobStart", () => {
   });
 
   it("is idempotent on a repeated job id and never resets a terminal row", async () => {
-    // The ON CONFLICT branch updates identity columns only. `state` is set by
-    // the INSERT and deliberately absent from the UPDATE list.
-    expect(UPSERT_JOB_SQL).toContain("ON CONFLICT (job_id) DO UPDATE");
-    const updateClause = UPSERT_JOB_SQL.split("DO UPDATE SET")[1];
-    expect(updateClause).not.toMatch(/\bstate\s*=/);
-    expect(updateClause).not.toMatch(/\bfinished_at\s*=/);
+    // Insert-if-absent: a second start for the same job id writes nothing, so
+    // a terminal row keeps its state. No ON CONFLICT arbiter is involved.
+    expect(UPSERT_JOB_SQL).toContain("WHERE NOT EXISTS");
+    expect(UPSERT_JOB_SQL).not.toContain("ON CONFLICT");
+    expect(UPSERT_JOB_SQL).not.toMatch(/\bUPDATE\b/);
+    expect(UPSERT_JOB_SQL).not.toMatch(/\bfinished_at\b/);
   });
 });
 
@@ -170,7 +170,7 @@ describe("fail-soft wrappers", () => {
   it("swallows a start failure and warns, so a run is never failed by the registry", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const query: QueryFn = async () => {
-      throw new Error('relation "harness.jobs" does not exist');
+      throw new Error('relation "nebula.harness_jobs" does not exist');
     };
 
     await expect(safeRecordJobStart(START, query)).resolves.toBeUndefined();

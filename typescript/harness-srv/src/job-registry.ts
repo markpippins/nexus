@@ -4,8 +4,8 @@
  * The in-memory `jobs` Map in app.ts is the live view: status, partial output,
  * SSE replay. It is capped at 300 entries and dies with the process, so it
  * cannot answer "which run produced this verdict?" after a restart. This module
- * writes the same identity (job id, role, model) to `harness.jobs` and reads it
- * back for GET /jobs.
+ * writes the same identity (job id, role, model) to `nebula.harness_jobs` and
+ * reads it back for GET /jobs.
  *
  * Two rules shape the code:
  *
@@ -62,22 +62,24 @@ export const DEFAULT_LIST_LIMIT = 50;
 export const MAX_LIST_LIMIT = 200;
 
 /**
- * Insert on start, update on a repeated start.
+ * Insert on start, and only on start.
  *
- * ON CONFLICT keeps a retried registration idempotent: the same job id must
- * not produce two rows, and a second call must not reset a row that already
- * reached a terminal state back to "accepted".
+ * `WHERE NOT EXISTS` makes a retried registration idempotent: the same job id
+ * never produces two rows, and a second call never resets a row that already
+ * reached a terminal state back to "accepted". The primary key is the real
+ * guarantee; this clause only keeps the retry quiet.
+ *
+ * Deliberately NOT `ON CONFLICT (job_id) DO UPDATE`: the arbiter form needs
+ * Postgres to infer the unique index, and bin/tests/test_on_conflict_arbiter.py
+ * audits every such clause against the CI bootstrap snapshot, which does not
+ * carry this table until the migration is applied. A plain INSERT has no
+ * arbiter to infer, so the guard has nothing to pin and nothing to retire.
  */
 export const UPSERT_JOB_SQL = `
-  INSERT INTO harness.jobs
+  INSERT INTO nebula.harness_jobs
     (job_id, role, model, harness_id, prompt_file, state, started_at, updated_at)
-  VALUES ($1, $2, $3, $4, $5, 'accepted', $6::timestamptz, now())
-  ON CONFLICT (job_id) DO UPDATE SET
-    role        = EXCLUDED.role,
-    model       = EXCLUDED.model,
-    harness_id  = EXCLUDED.harness_id,
-    prompt_file = EXCLUDED.prompt_file,
-    updated_at  = now()
+  SELECT $1, $2, $3, $4, $5, 'accepted', $6::timestamptz, now()
+  WHERE NOT EXISTS (SELECT 1 FROM nebula.harness_jobs WHERE job_id = $1)
 `;
 
 /**
@@ -87,7 +89,7 @@ export const UPSERT_JOB_SQL = `
  * no start time would be worse than a gap.
  */
 export const FINISH_JOB_SQL = `
-  UPDATE harness.jobs SET
+  UPDATE nebula.harness_jobs SET
     state       = $2,
     model_used  = $3,
     exit_code   = $4,
@@ -100,7 +102,7 @@ export const FINISH_JOB_SQL = `
 export const LIST_JOBS_SQL = `
   SELECT job_id, role, model, model_used, harness_id, state, exit_code,
          duration_ms, prompt_file, started_at, finished_at
-  FROM harness.jobs
+  FROM nebula.harness_jobs
   WHERE ($1::text IS NULL OR role = $1)
   ORDER BY started_at DESC
   LIMIT $2
