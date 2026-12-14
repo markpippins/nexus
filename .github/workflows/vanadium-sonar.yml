@@ -542,9 +542,13 @@ jobs:
             echo "new_coverage < $TARGET already set: no change"
             exit 0
           fi
+          # 9.9's update_condition wants id, metric, op and error together;
+          # id + error alone fails with "The 'metric' parameter is missing".
           code="$(curl -sS -o /tmp/qg-update.json -w '%{http_code}' "${AUTH[@]}" \
             -X POST "$SONAR_HOST_URL/api/qualitygates/update_condition" \
             --data-urlencode "id=$COND_ID" \
+            --data-urlencode "metric=new_coverage" \
+            --data-urlencode "op=LT" \
             --data-urlencode "error=$TARGET")"
           if [ "$code" = "200" ]; then
             echo "updated new_coverage < $TARGET on gate $GATE_ID"
