@@ -2,10 +2,14 @@ package org.nexus.core.broker.execution;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.postgresql.util.PGobject;
 import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * SQL-shape tests for the execution list search. The search columns must
@@ -122,5 +126,46 @@ class ExecutionReadServiceTest {
 
             assertThat(jdbc.args).as("args for %s", c.table()).containsExactly(expected);
         }
+    }
+
+    @Test
+    void jsonColumnsSerializeAsPlainJsonObjects() throws Exception {
+        PGobject inputs = jsonb("jsonb", "{\"role\":\"sysadmin\",\"nested\":{\"ok\":true},\"tags\":[\"a\",\"b\"]}");
+        PGobject trace = jsonb("json", "{}");
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", UUID.fromString("57cdefe4-5cb3-427f-bae5-106e445d8e60"));
+        row.put("inputs", inputs);
+        row.put("op_trace", trace);
+        row.put("full_count", 1L);
+        JdbcTemplate jdbc = new JdbcTemplate() {
+            @Override
+            public List<Map<String, Object>> queryForList(String sql, Object... args) {
+                return List.of(row);
+            }
+        };
+
+        Map<String, Object> result = new ExecutionReadService(jdbc)
+                .list("requests", "status", "", "needle", 20, 0);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> item = ((List<Map<String, Object>>) result.get("items")).get(0);
+        assertThat(item.get("inputs")).isInstanceOf(Map.class).isEqualTo(Map.of(
+                "role", "sysadmin",
+                "nested", Map.of("ok", true),
+                "tags", List.of("a", "b")));
+        assertThat(item.get("op_trace")).isInstanceOf(Map.class).isEqualTo(Map.of());
+
+        String serialized = JsonMapper.builder().build().writeValueAsString(result);
+        assertThat(serialized)
+                .contains("\"inputs\":{\"role\":\"sysadmin\"")
+                .doesNotContain("_children")
+                .doesNotContain("_nodeFactory");
+    }
+
+    private static PGobject jsonb(String type, String value) throws Exception {
+        PGobject object = new PGobject();
+        object.setType(type);
+        object.setValue(value);
+        return object;
     }
 }
