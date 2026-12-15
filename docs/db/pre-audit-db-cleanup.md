@@ -112,8 +112,8 @@ For **each** consumer (obs_subscriber, kernel_subscriber, kernel-srv notify.ts, 
 
 ### W1.6 Execution record (plan `8261677`, 2026-12-15)
 
-Producer conversion (code + forward migrations; live apply still requires the
-owner's R9 confirmation):
+Producer conversion (code + forward migrations; applied live and replicated to
+vanadium — see live apply and R9 verification below):
 
 - `sql/V226__w1_pg_notify_to_cascade_events.sql` — forward migration for the
   `sql` family (`kernel.trg_notify_transition`, `duality.notify_comment_created`,
@@ -235,8 +235,28 @@ superseded by 8261677. Verification after these outcomes:
 `None — no plan has been stuck-pending`; `nebula.v_plan_status_drift` has 0
 rows; conduit `/state` lists 8261677 under `completed`.
 
-**Outstanding user decisions.** (1) R9: whether to replicate the applied
-database changes to vanadium. (2) The architect ruling on the
+**R9 replication (approved 2026-12-15).** The user approved live DB rights.
+Replicated the applied W1/V226 database changes to vanadium with the standard
+pipeline:
+
+- `systemctl --user start sync-pg-to-vanadium.service` — live dump/restore
+  sync ran 2026-12-15 09:21:52–09:55:21 EST (2009s, exit 0); `sync-vanadium.log`
+  records `Sync complete`.
+- `systemctl --user start backup-pg-to-vanadium.service` — fresh off-machine
+  backup including the post-migration database completed 2026-12-15 10:03:35
+  EST (exit 0), with remote checksum verification OK.
+- Vanadium verification after the sync: `resolution.migration_ledger` holds
+  `V226__w1_pg_notify_to_cascade_events` at `2026-12-15 11:35:29.936699+00`;
+  exactly one non-catalog `pg_notify` producer remains
+  (`duality.session_events_notify`); all 9 converted producers have
+  `has_pg_notify=f` and `inserts_cascade=t`; the converted trigger bindings and
+  `trg_session_events_notify` are enabled (`O`); `nebula.schema_version` 76 has
+  the same content hash; plan `8261677` is `completed`;
+  `nebula.v_plan_status_drift` has 0 rows; `cascade.events` has 23,177 rows;
+  `bin/r9-replication-verify.py --json` reports `green-with-honest-skips`
+  (V8 SKIP only, spool drive absent).
+
+**Outstanding user decision.** The architect ruling on the
 `duality_session_events` → `cascade.events` event-type mapping; `sql/V113`
 remains on `pg_notify` and the interactive-turn subscriber and assembly SSE
 remain on `LISTEN` until that ruling exists.
