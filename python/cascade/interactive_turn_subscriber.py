@@ -187,7 +187,8 @@ class _CascadeEventPoller:
 
     def _fetch(self) -> list[dict[str, Any]]:
         import psycopg2.extras
-        assert self.conn is not None, "poller connection is closed"
+        if self.conn is None:
+            raise ConnectionError("poller connection is closed")
         with self.conn.cursor(
             cursor_factory=psycopg2.extras.RealDictCursor
         ) as cur:
@@ -206,12 +207,27 @@ class _CascadeEventPoller:
 
     def _reconnect(self) -> None:
         self.close()
-        self.conn = self.connect()
+        try:
+            self.conn = self.connect()
+        except Exception:
+            self.conn = None
+            raise
         self.reconnect_count += 1
 
     async def run(self) -> None:  # noqa: C901
         backoff = _POLL_RECONNECT_BASE_S
         while not _shutdown.is_set():
+            if self.conn is None:
+                try:
+                    self._reconnect()
+                    _log("cascade.events reconnected (reconnect #%d)",
+                         self.reconnect_count)
+                    backoff = _POLL_RECONNECT_BASE_S
+                except Exception as re:  # noqa: BLE001
+                    _log("cascade.events reconnect failed: %s", re)
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, _POLL_RECONNECT_MAX_S)
+                    continue
             try:
                 rows = self._fetch()
                 backoff = _POLL_RECONNECT_BASE_S

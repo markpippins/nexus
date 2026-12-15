@@ -12,7 +12,9 @@ pin the replacement path:
   - a live session event enqueues a ``duality.session.*`` wakeup that the
     poller dispatches and records in the offset file;
   - a backend killed mid-stream is replaced by a fresh connection and an
-    event inserted during the outage is still dispatched from the cursor.
+    event inserted during the outage is still dispatched from the cursor;
+  - a failed reconnect attempt is retried with backoff instead of stopping
+    the poller on a closed connection.
 
 The live tests need PostgreSQL with ``duality.session_events`` (V113/V227);
 they skip when psycopg2 or the database is unavailable.
@@ -301,6 +303,54 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
             lambda: (self.thread_id, after_seq) in dispatched, 15,
             f"live dispatch after reconnect (seq {after_seq})",
         )
+
+    async def test_retries_reconnect_after_first_attempt_fails(self):
+        dispatched: list[tuple[str, int]] = []
+
+        async def dispatch(nc, conn, thread_id, seq):
+            dispatched.append((str(thread_id), int(seq)))
+
+        connect_attempts: list[float] = []
+
+        def flaky_connect():
+            connect_attempts.append(time.monotonic())
+            if len(connect_attempts) == 1:
+                raise OSError("simulated reconnect failure")
+            return its._connect_pg_poll()
+
+        start_seq = self._max_cascade_sequence()
+        self.poller = its._CascadeEventPoller(
+            its._connect_pg_poll(), object(), dispatch,
+            last_sequence=start_seq, connect=flaky_connect,
+        )
+        self.task = asyncio.create_task(self.poller.run())
+
+        # Kill the poller's backend so the next poll enters the reconnect path.
+        with self.poller.conn.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid()")
+            dead_pid = int(cur.fetchone()[0])
+        with self.consumer.cursor() as cur:
+            cur.execute("SELECT pg_terminate_backend(%s)", (dead_pid,))
+            self.assertTrue(cur.fetchone()[0])
+
+        missed_seq, _ = self._insert_event("reconnect-retry")
+        await self._await(
+            lambda: (self.thread_id, missed_seq) in dispatched, 30,
+            f"dispatch after failed first reconnect (seq {missed_seq})",
+        )
+
+        self.assertGreaterEqual(
+            len(connect_attempts), 2,
+            "poller did not retry after the failed reconnect",
+        )
+        self.assertGreaterEqual(
+            connect_attempts[1] - connect_attempts[0],
+            its._POLL_RECONNECT_BASE_S * 0.5,
+            "poller did not back off before retrying reconnect",
+        )
+        self.assertEqual(self.poller.reconnect_count, 1)
+        self.assertIsNotNone(self.poller.conn)
+        self.assertFalse(self.poller.conn.closed)
 
 
 if __name__ == "__main__":
