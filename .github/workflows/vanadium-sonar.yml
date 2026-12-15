@@ -123,6 +123,7 @@ jobs:
           mkdir -p coverage
           PYTHONPATH=python/cascade:python python3 -m pytest \
             python/cascade/test_interactive_turn_subscriber_cascade_poll.py \
+            python/cascade/test_obs_kernel_subscribers.py \
             python/cascade/test_watch_gate.py \
             python/cascade/test_peb_admission.py \
             python/cascade/test_coordinator.py \
@@ -139,6 +140,8 @@ jobs:
             python/cascade/test_evaluators_orange_red.py \
             python/cascade/test_write_queue_reconciler.py \
             --cov=cascade.interactive_turn_subscriber \
+            --cov=cascade.obs_subscriber \
+            --cov=cascade.kernel_subscriber \
             --cov=cascade.coordinator \
             --cov=cascade.conversation_coordinator \
             --cov=cascade.sol_gate \
