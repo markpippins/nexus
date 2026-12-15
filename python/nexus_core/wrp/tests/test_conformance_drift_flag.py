@@ -66,10 +66,12 @@ def _query_drift_source():
     text.
     """
     src = open(SWEEP_SOURCE, encoding="utf-8").read()
-    m = re.search(r'QUERY_DRIFT = """(.*?)"""\n', src, re.S)
+    m = re.search(r'QUERY_DRIFT = f?"""(.*?)"""\n', src, re.S)
     if not m:
         raise AssertionError(f"QUERY_DRIFT constant not found in {SWEEP_SOURCE}")
-    return m.group(1)
+    # The sweep source is an f-string; interpolate the one placeholder the
+    # fixture query needs so it can run directly in psql.
+    return m.group(1).replace("{RECEIPT_SURFACE}", "nebula.receipts_unified")
 
 
 def _shadow_query(query):
@@ -81,6 +83,7 @@ def _shadow_query(query):
     """
     return (
         query
+        .replace("nebula.receipts_unified", "pg_temp.receipts")
         .replace("vision.receipts", "pg_temp.receipts")
         .replace("vision.tickets", "pg_temp.tickets")
         .replace("nebula.agent_records", "pg_temp.agent_records")
@@ -104,7 +107,7 @@ _CREATE_TICKETS = (
 )
 _CREATE_RECORDS = (
     "CREATE TEMP TABLE agent_records ("
-    " plan_ref TEXT, content TEXT, record_type TEXT, title TEXT)"
+    " plan_ref TEXT, content TEXT, record_type TEXT, title TEXT, tags TEXT[])"
 )
 
 
@@ -133,9 +136,11 @@ def _run_drift(query, receipts=(), tickets=(), records=()):
                 row,
             )
         for row in records:
+            if len(row) == 4:
+                row = (*row, [])
             cur.execute(
-                "INSERT INTO pg_temp.agent_records (plan_ref, content, record_type, title)"
-                " VALUES (%s,%s,%s,%s)",
+                "INSERT INTO pg_temp.agent_records (plan_ref, content, record_type, title, tags)"
+                " VALUES (%s,%s,%s,%s,%s)",
                 row,
             )
         conn.commit()
@@ -332,6 +337,23 @@ class TestAc5NotStuckExcluded(unittest.TestCase):
         self.assertNotIn("9008", _by_plan(rows),
                          "terminal REVIEW_PASS overrides PLAN_CREATE — must be excluded")
 
+    def test_superseded_phantom_plan_absent(self):
+        """A phantom plan (no implementation_plans row) with a recorded
+        stale/superseded plan-status disposition is closed, not live stalled."""
+        rows = _run_drift(
+            _query_drift_source(),
+            receipts=[("9009", "PLAN_CREATE", _hours_ago(72))],
+            tickets=[("9009", "builder", "cancelled", None, _hours_ago(70), None)],
+            records=[
+                (None, "Plan 9009 superseded by 9010", "report",
+                 "Plan 9009 marked stale/superseded",
+                 ["type:plan-status", "plan:9009", "status:stale",
+                  "status:superseded", "status:done"]),
+            ],
+        )
+        self.assertNotIn("9009", _by_plan(rows),
+                         "recorded stale/superseded disposition must exclude a phantom plan")
+
 
 # ═══════════════════════════════════════════════════════════════════════
 #  AC6 — Structural: the source still expresses the ANDed flag contract
@@ -355,12 +377,16 @@ class TestAc6StructuralContract(unittest.TestCase):
 
     def test_query_references_all_three_tables(self):
         q = _query_drift_source()
-        for ref in ("vision.receipts", "vision.tickets", "nebula.agent_records"):
+        for ref in ("nebula.receipts_unified", "vision.tickets", "nebula.agent_records"):
             self.assertIn(ref, q, f"drift query must read {ref}")
+        self.assertIn("status:superseded", q,
+                      "drift query must honor recorded superseded dispositions")
+        self.assertIn("terminal_dispositions", q,
+                      "drift query must consult recorded plan-status dispositions")
 
     def test_shadow_query_repoints_all_three_tables(self):
         q = _shadow_query(_query_drift_source())
-        for live, shadow in (("vision.receipts", "pg_temp.receipts"),
+        for live, shadow in (("nebula.receipts_unified", "pg_temp.receipts"),
                              ("vision.tickets", "pg_temp.tickets"),
                              ("nebula.agent_records", "pg_temp.agent_records")):
             self.assertIn(shadow, q, f"shadow query must reference {shadow}")

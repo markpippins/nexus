@@ -14,6 +14,12 @@ projection, not the transport):
               → _emit_turn_requested → NATS publish
                 → nexus.duality.v1.conversation.turn.requested
 
+W1 (plan 8261677): the assembly.comment.created producer (trigger
+trg_comment_created, V095) no longer uses pg_notify — it enqueues onto
+cascade.events. The duality_session_events producer above is deliberately
+still on pg_notify: its cascade.events event_type mapping has no architect
+ruling yet, so producer and LISTEN consumer stay paired until one lands.
+
 The interactive_turn_subscriber systemd daemon must be running for
 this test to pass (it LISTENs on the PG channel and publishes to NATS),
 and assembly-srv must serve the /messages endpoint.
@@ -48,6 +54,7 @@ import time
 import unittest
 import urllib.request
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -539,13 +546,46 @@ class TestAc0SchemaSmoke(unittest.TestCase):
                           f"CHECK must include '{val}'")
 
     def test_trg_comment_created_exists(self):
-        """The trg_comment_created trigger (V095) must exist on assembly.comments."""
+        """The trg_comment_created trigger (V095) must exist on
+        assembly.comments and its producer must enqueue to cascade.events.
+
+        W1 (plan 8261677): the converted body lives in V226. Live apply is
+        gated on the owner's R9 confirmation, so until then the live function
+        may still be the old pg_notify body. The forward migration is checked
+        statically here; once applied, the live body must also be converted.
+        """
         count = _db_scalar(
             "SELECT count(*) FROM pg_trigger "
             "WHERE tgname = 'trg_comment_created' "
             "  AND tgrelid = 'assembly.comments'::regclass"
         )
         self.assertEqual(count, 1, "trg_comment_created must exist")
+
+        repo_root = Path(__file__).resolve().parents[4]
+        migration = (repo_root / "sql" /
+                     "V226__w1_pg_notify_to_cascade_events.sql").read_text()
+        start = migration.index(
+            "CREATE OR REPLACE FUNCTION duality.notify_comment_created()")
+        block = migration[start:start + 2500].split("-- ──", 1)[0].lower()
+        self.assertNotIn("pg_notify", block,
+                         "V226 comment producer must not use pg_notify")
+        self.assertIn("cascade.events", block,
+                      "V226 comment producer must enqueue to cascade.events")
+
+        src = _db_scalar(
+            "SELECT p.prosrc FROM pg_proc p "
+            "JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'duality' "
+            "  AND p.proname = 'notify_comment_created'"
+        )
+        self.assertIsNotNone(src, "duality.notify_comment_created must exist")
+        live = (src or "").lower()
+        if "pg_notify" in live:
+            # Pre-R9 state: V226 is the intended definition (asserted above).
+            self.assertIn("cascade.events", migration.lower())
+        else:
+            self.assertIn("cascade.events", live,
+                          "applied comment producer must enqueue to cascade.events")
 
     def test_duality_session_events_table_exists(self):
         """The duality.session_events table (V113) must exist with the
@@ -561,13 +601,30 @@ class TestAc0SchemaSmoke(unittest.TestCase):
 
     def test_trg_session_events_notify_exists(self):
         """The trg_session_events_notify trigger (V113) must exist — it fires
-        the dispatch channel the subscriber LISTENs on (P2 item 9)."""
+        the dispatch channel the subscriber LISTENs on (P2 item 9).
+
+        W1 (plan 8261677): this channel is NOT converted yet. The producer
+        still calls pg_notify pending an architect ruling on its
+        cascade.events event_type mapping; this assertion pins that state so
+        a silent conversion cannot land without the ruling.
+        """
         count = _db_scalar(
             "SELECT count(*) FROM pg_trigger "
             "WHERE tgname = 'trg_session_events_notify' "
             "  AND tgrelid = 'duality.session_events'::regclass"
         )
         self.assertEqual(count, 1, "trg_session_events_notify must exist")
+
+        src = _db_scalar(
+            "SELECT p.prosrc FROM pg_proc p "
+            "JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'duality' "
+            "  AND p.proname = 'session_events_notify'"
+        )
+        self.assertIsNotNone(src, "duality.session_events_notify must exist")
+        self.assertIn("pg_notify", (src or "").lower(),
+                      "session-events producer must stay on pg_notify until "
+                      "the duality_session_events mapping ruling exists")
 
     def test_duality_sessions_forum_exists(self):
         """The duality-sessions forum must exist for watch registration."""

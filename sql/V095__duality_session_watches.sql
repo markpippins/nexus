@@ -2,9 +2,10 @@
 --
 -- 1. duality.session_watches — registers which Assembly threads are
 --    managed by interactive turn subscribers (one row per role per thread).
--- 2. trg_comment_created — AFTER INSERT on assembly.comments emits
---    'assembly.comment.created' via pg_notify so the cascade
---    kernel_subscriber bridges it to NATS.
+-- 2. trg_comment_created — AFTER INSERT on assembly.comments enqueues
+--    'assembly.comment.created' onto cascade.events (W1, plan 8261677).
+--    The channel name 'kernel_transition' was a squat; the producer now
+--    emits the canonical event type and no longer NOTIFYs.
 
 -- ── 1. Session watches ─────────────────────────────────────────────
 
@@ -32,7 +33,7 @@ CREATE TABLE duality.session_watches (
 CREATE INDEX idx_session_watches_thread ON duality.session_watches (thread_id);
 CREATE INDEX idx_session_watches_status  ON duality.session_watches (status);
 
--- ── 2. Comment-created NOTIFY trigger ───────────────────────────────
+-- ── 2. Comment-created cascade.events producer ──────────────────────
 
 CREATE OR REPLACE FUNCTION duality.notify_comment_created()
 RETURNS trigger AS $$
@@ -46,20 +47,32 @@ BEGIN
     JOIN assembly.forums f ON f.id = p.forum_uuid
    WHERE p.id = NEW.post_id;
 
-  PERFORM pg_notify('kernel_transition',
-    json_build_object(
+  INSERT INTO cascade.events (
+    event_id, event_type, source, event_timestamp, payload,
+    aggregate_type, aggregate_id, actor_type, actor_id,
+    causation_id, caused_by_event_type
+  ) VALUES (
+    NEW.id,
+    'assembly.comment.created',
+    'duality',
+    COALESCE(NEW.created, NOW()),
+    jsonb_build_object(
       'event_type', 'assembly.comment.created',
       'aggregate_id', NEW.id,
-      'payload', json_build_object(
-        'thread_id',   NEW.post_id,
-        'comment_id',  NEW.id,
-        'forum_slug',  thread_forum_slug,
-        'role',        NEW.role,
-        'posted_by_id',NEW.posted_by_id,
-        'parent_id',   NEW.parent_id,
-        'created_at',  NEW.created
-      )
-    )::text
+      'thread_id',   NEW.post_id,
+      'comment_id',  NEW.id,
+      'forum_slug',  thread_forum_slug,
+      'role',        NEW.role,
+      'posted_by_id',NEW.posted_by_id,
+      'parent_id',   NEW.parent_id,
+      'created_at',  NEW.created
+    ),
+    'assembly_thread',
+    NEW.post_id::text,
+    'agent',
+    COALESCE(NEW.role, ''),
+    NULL,
+    NULL
   );
   RETURN NEW;
 END;

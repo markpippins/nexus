@@ -1,6 +1,9 @@
-# Pre-Audit Database Cleanup — Work Package (To Do)
+# Pre-Audit Database Cleanup — Work Package (In Progress)
 
-**Status:** Decided — all D1–D5 rulings recorded 2026-08-13. Ready for execution (Luna). DB writes require explicit user confirmation per R9; execute in reviewable chunks.
+**Status:** Decided — all D1–D5 rulings recorded 2026-08-13. W1 (pg_notify →
+cascade.events) execution started 2026-12-15 under plan `8261677`; DB writes
+remain gated on explicit user confirmation per R9 and are applied in reviewable
+chunks.
 **Source records:** `5f578a68` (DBA audit re-check), `51199fe3` (open_questions drift), `bcdaa333` (work package). Audit doc: `dba-audit-2026-07-22.md`.
 
 ## Recorded rulings (user, 2026-08-13)
@@ -38,6 +41,25 @@
 **cascade.events — canonical store:** 17,266 rows, ~185/24h. Writers: `python/cascade/event_store.py` (append_event), `typescript/harness-srv/src/db.ts` (`emitEvent`), `python/rover/event_emitter.py`, wind bridge triggers (`bridge_instance_to_cascade`, `bridge_ticket_to_cascade`). Consumer: `cascade-pg-bridge.py` polls → Redis `cascade-events` → SSE. Replay machinery exists: `python/cascade/offset.json` (last_timestamp + processed_ids dedup).
 
 **NATS consumers (read subjects):** interactive_turn_subscriber.py (kernel/duality/assembly subjects), wind-srv nats-listener.js (`nexus.wind.v1.events.>`), assembly_subscriber, assessment_subscriber, admission_subscriber, inference_subscriber, freebuff_turn_bridge/consumer, conversation_coordinator, projection_updater, coordinator. These continue to consume NATS (D1); only the *source* of NATS publications moves to cascade.events.
+
+#### W1.0a Live-inventory delta (verified 2026-12-15, plan `8261677`)
+
+The 2026-08-13 inventory above listed 9 producers. A live re-check on
+2026-12-15 found **10 functions / 9 channels / 8 attached triggers**: the
+extra producer is `duality.session_events_notify` on `duality.session_events`
+(channel `duality_session_events`, added by V113 after the W1.0 snapshot).
+
+**Open ruling — `duality_session_events` event_type mapping.** The W1.0 table
+has no mapping for this channel. The plan requires an architect ruling on the
+mapping *before* conversion, and forbids dropping the producer. As of this
+execution no such ruling exists, so:
+
+- `duality.session_events_notify` **remains on pg_notify** (V113 unchanged in
+  behaviour); the channel is *not* one of the converted producers.
+- `interactive_turn_subscriber.py` and `moleculer/assembly` SSE keep their
+  `LISTEN duality_session_events`; they are not migrated yet.
+- The producer is not dropped. Once a ruling lands, convert producer and
+  consumers together under the W1.5 bar, in a new reviewable chunk.
 
 ### W1.1 Convert DB notify functions → cascade.events enqueue
 
@@ -87,6 +109,137 @@ For **each** consumer (obs_subscriber, kernel_subscriber, kernel-srv notify.ts, 
 6. **Only then** remove the consumer's pg_notify LISTEN and the upstream function's pg_notify.
 7. Final gate (after all consumers): zero `pg_notify` in `pg_proc` (all schemas); no `LISTEN` statements in code; verify via sentinel test (start a dummy PG session with `LISTEN` on each former channel, fire a source event, confirm nothing arrives); **no `pg_notify` generation** (behavioral test after all conversions).
 8. Conduit WRP flow intact without pg_notify: runtime receipt → wind.events → cascade.events → NATS consumers.
+
+### W1.6 Execution record (plan `8261677`, 2026-12-15)
+
+Producer conversion (code + forward migrations; live apply still requires the
+owner's R9 confirmation):
+
+- `sql/V226__w1_pg_notify_to_cascade_events.sql` — forward migration for the
+  `sql` family (`kernel.trg_notify_transition`, `duality.notify_comment_created`,
+  `nebula.notify_open_question_event`, `nebula.notify_segment_expired`,
+  `public.notify_member_expired`, `peb.notify_governance_event`,
+  `vision.lifecycle_events_insert_trigger`).
+- `typescript/nebula-srv/migrations/076-w1-open-question-cascade-enqueue.sql` —
+  `nebula.record_answer` producer (`question.answered`).
+- `typescript/conduit-mcp/migrations/035-w1-wind-bridge-cascade-enqueue.sql` —
+  `wind.trg_bridge_conduit_events` (WR_* bridge semantics preserved; enqueues
+  instead of `NOTIFY`).
+
+The historical creation sites (V042/V048/V051/V095, nebula-srv 042,
+conduit-mcp 034) are updated in place so a fresh bootstrap cannot reintroduce
+`pg_notify` for those channels. `sql/V113` keeps its `pg_notify` producer:
+`duality_session_events` is deferred pending the architect ruling (W1.0a).
+Each converted producer uses the single canonical INSERT shape from W1.3; no
+shared enqueue library was introduced.
+
+Consumer conversion follows the W1.2 pattern: the durable Python subscribers
+(`obs_subscriber`, `kernel_subscriber`, `substance/listener`) poll
+`cascade.events` from a persisted sequence offset (`CASCADE_OFFSET_FILE`),
+dedup on `event_id`, and replay from a stale offset. The Node/SSE bridges
+(`kernel-srv`, `moleculer/kernel`, `adonis`, `moleculer/substance`,
+`wind-srv`, `moleculer/wind`) poll the same bus but seed at the current head:
+replaying historical transitions into a live SSE stream or a fresh in-memory
+cache would be wrong, and the wind path already has its periodic recovery
+poller over `wind.events`. LISTEN statements are removed from the code paths
+listed above, **except** the two `duality_session_events` consumers (deferred
+with their producer). `wind-srv`/`moleculer-wind` keep `publishToNats`, now
+fed from cascade.events.
+
+**Live apply and verification (2026-12-15, plan `8261677`).** All three
+migrations were rehearsed with `bin/rehearse-migration.py --allow-live
+--allow-self-transaction` (ROLLBACK) and then applied live on
+`postgresql://pguser@localhost:5432/nexus`:
+
+- `sql/V226__w1_pg_notify_to_cascade_events.sql` — applied via `psql -v
+  ON_ERROR_STOP=1`; ledgered at `2026-12-15 11:35:29.936699+00` as
+  `V226__w1_pg_notify_to_cascade_events` (renumbered from V223 on
+  2026-12-15 after main took V223–V225; the live ledger row label was
+  corrected to V226 to match).
+- `typescript/nebula-srv/migrations/076-w1-open-question-cascade-enqueue.sql`
+  — renumbered from 074 because live `nebula.schema_version` already holds
+  74 and 75; applied via the nebula-srv migration runner (dry-run first),
+  `schema_version` 76 recorded with hash
+  `b5bab183529813aec6236c6e3b670235478f65c01d7175b47ca94e264031ed9e`.
+- `typescript/conduit-mcp/migrations/035-w1-wind-bridge-cascade-enqueue.sql`
+  — applied via `psql -v ON_ERROR_STOP=1`; live `conduit.schema_version`
+  already had version 35, so the ledger `ON CONFLICT DO NOTHING` did not add a
+  duplicate row.
+
+Post-apply live verification (2026-12-15 11:50 UTC):
+
+- `pg_proc` in non-catalog schemas contains exactly **1** `pg_notify`
+  producer: `duality.session_events_notify`. Its body still calls
+  `PERFORM pg_notify('duality_session_events', ...)` and does **not** insert
+  into `cascade.events`.
+- All 9 converted producers (`kernel.trg_notify_transition`,
+  `duality.notify_comment_created`, `nebula.notify_open_question_event`,
+  `nebula.notify_segment_expired`, `public.notify_member_expired`,
+  `peb.notify_governance_event`, `vision.lifecycle_events_insert_trigger`,
+  `nebula.record_answer`, `wind.trg_bridge_conduit_events`) have
+  `has_pg_notify=f` and `inserts_cascade=t`.
+- All converted trigger bindings and `trg_session_events_notify` remain
+  enabled (`tgenabled='O'`).
+- `cascade.events` has 23,159 rows and 0 rows for `duality.*` or the
+  converted event types (no post-apply source events had been emitted at
+  check time).
+- Duality gate: deployed builder code at
+  `/home/codex/deploy/lilac-shadow/python/conduit/db_adapter.py` returns
+  `has_architect_ruling('duality_session_events', ['8261677','1288']) == False`;
+  live `nebula.agent_records` has no architect `decision` on the mapping, and
+  no `duality.session.event` event type exists. `sql/V113` behavior is
+  unchanged.
+- `pytest python/nexus_core/wrp/tests/test_conformance_freebuff_nats.py -k
+  TestAc0SchemaSmoke`: 8 passed.
+- Restarted consumers (`cascade-obs-subscriber`,
+  `cascade-kernel-subscriber`, `substance`, `wind-srv`, `kernel-srv`,
+  `nexus-control-edge`) are active and polling `cascade.events`; their health
+  endpoints respond. (`wind-srv`'s pre-existing missing local `nats` package
+  leaves its NATS real-time path disabled; the cascade poller and recovery
+  event processor are running.)
+
+**Known incomplete (explicit):** the "zero pg_notify producers" gate is not
+yet met — `duality.session_events_notify` remains on pg_notify until the
+mapping ruling exists. All other converted channels meet the W1.1 mapping.
+
+**Reviewer closeout (2026-12-15 13:19 UTC, plan `8261677`).** The `REVIEW_PASS`
+receipt `b0b705bb-cd5f-497d-a21d-e28139fc51cc` was issued through conduit for
+ticket `ticket-8261677-reviewer-exec-3fb2f342d9fd5a0a`; the ticket closed
+`completed` with `closure_reason='receipt:REVIEW_PASS'`. The supported
+`nebula.fn_blueprint_set_status('8261677','completed', ...)` writer moved the
+plan to `completed`, and `nebula.v_plan_status_drift` has 0 rows.
+
+**Stalled-plan harness review (2026-12-14/15).** The sweep originally listed
+eight stalled plans (0017, 0018, 0019, 1288, 1289, 1290, 1307, 7367837). Every
+one has an architect verdict and an analyst verdict recorded in
+`nebula.agent_records`; the full verdict payloads and harness job references are
+in `docs/campaigns/2026-12-14-stalled-plans.md` on `main`. No harness call was
+re-run because all eight verdicts were already recorded.
+
+| plan | architect verdict | analyst verdict | resulting state | durable record |
+|---|---|---|---|---|
+| 0017 | `open` / relevant | `proceed` / justifiable | delivered — PR #1230, commit `d57b49f6d`; IMPLEMENTATION `7bef5e4d` + REVIEW_PASS `5eab3c4e` | `8c3f30b9-6812-45eb-88d1-e657fc7e04a0` |
+| 0018 | `open` / relevant | `proceed` / justifiable | delivered — PR #1231, commit `9754b40ab`; IMPLEMENTATION `22aa069e` + REVIEW_PASS `c911cc6e` | `d6e109e0-3a9c-4c89-9c83-c8aff3e1fe5b` |
+| 0019 | `unclear` / not relevant | `retire` / not justifiable | retired — CANCELLED `67441771` | `a387ce8f-e87c-46a3-a1fe-1f93e338e273` |
+| 1288 | `open` / relevant | `proceed` / justifiable | re-armed as plan `8261677`; completed 2026-12-15 (REVIEW_PASS `b0b705bb`); planner record `0807116f` marks 1288 stale/superseded | `e2f33e6e-d21d-4f55-98df-5e9889aaee90`, second pass `0e6f96da-2f6f-4714-892e-2da99a84ad20` |
+| 1289 | `delivered` / not relevant | `retire` / not justifiable | closed completed — IMPLEMENTATION `120d9498` + REVIEW_PASS `2496adac`, citing `2cdc4e667` | `11f360c7-5ad7-4273-97ef-c38b8bb897d8` |
+| 1290 | `delivered` / not relevant | `retire` / not justifiable | closed completed — IMPLEMENTATION `0f957a9e` + REVIEW_PASS `f39c891e` | `d35cf0e1-b0eb-4d8b-90a9-1338f66a7a2a` |
+| 1307 | `unclear` / not relevant | `retire` / not justifiable | retired — CANCELLED `3b3be825` | `87f6f6de-3d56-4aca-801b-170ec0ae6711` |
+| 7367837 | `unclear` / not relevant | `retire` / not justifiable | retired — CANCELLED `6d9907bc` | `3adeba35-c38d-4c7b-9d5b-f1fa4055c65b` |
+
+1288 has no `nebula.blueprints_history` row and cannot take canonical receipts;
+the planner disposition record `0807116f-da16-4712-b18f-ea9e16b71fca` and the
+sweep's terminal-disposition rule (`bin/pipeline-health-sweep.py`) treat it as
+superseded by 8261677. Verification after these outcomes:
+`python3 bin/pipeline-health-sweep.py --dry-run` section 2 reports
+`None — no plan has been stuck-pending`; `nebula.v_plan_status_drift` has 0
+rows; conduit `/state` lists 8261677 under `completed`.
+
+**Outstanding user decisions.** (1) R9: whether to replicate the applied
+database changes to vanadium. (2) The architect ruling on the
+`duality_session_events` → `cascade.events` event-type mapping; `sql/V113`
+remains on `pg_notify` and the interactive-turn subscriber and assembly SSE
+remain on `LISTEN` until that ruling exists.
 
 ---
 

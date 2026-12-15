@@ -195,13 +195,29 @@ BEGIN
          answered_at = now()
    WHERE id = p_question_id;
 
-  PERFORM pg_notify('open_question_answered', json_build_object(
-    'event_type', 'question.answered',
-    'question_id', p_question_id,
-    'role', p_role,
-    'version', next_version,
-    'timestamp', now()
-  )::text);
+  INSERT INTO cascade.events (
+    event_id, event_type, source, event_timestamp, payload,
+    aggregate_type, aggregate_id, actor_type, actor_id,
+    causation_id, caused_by_event_type
+  ) VALUES (
+    gen_random_uuid(),
+    'question.answered',
+    'nebula',
+    now(),
+    jsonb_build_object(
+      'event_type', 'question.answered',
+      'question_id', p_question_id,
+      'role', p_role,
+      'version', next_version,
+      'timestamp', now()
+    ),
+    'open_question',
+    p_question_id::text,
+    'agent',
+    p_role,
+    NULL,
+    NULL
+  );
 END;
 $$;
 

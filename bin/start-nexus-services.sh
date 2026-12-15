@@ -45,13 +45,11 @@ ALL_SERVICES=(
     "secure-file-system-server.service" # port 4040 — secure file system operations (service-broker)
     "ui-event-bus.service"     # port 3200 — cross-app UI event bus (SSE)
     "peb-kernel.service"       # port 8098 — engineering brain
-    "kernel-srv.service"       # port 8100 — Semantic Kernel REST API (wraps sys_transition, sys_issue_receipt, v_* views; SSE over pg_notify)
+    "kernel-srv.service"       # port 8100 — Semantic Kernel REST API (wraps sys_transition, sys_issue_receipt, v_* views; SSE over cascade.events)
     "nebula-srv.service"       # Nebula RMS API
     "cascade-srv.service"      # port 3106 — Cascade Event API
     "role-memory-srv.service"  # port 3500 — PG→Redis sync
     "wrp-bridge-daemon.service" # conduit→kernel sync
-    "cascade-kernel-subscriber.service" # pg_notify → NATS (kernel transitions)
-    "cascade-obs-subscriber.service"   # pg_notify → NATS (PEB governance + Vision lifecycle)
     "cascade-admission-subscriber.service" # NATS → WR_VALIDATED + execution.requests mirror (ADR-006)
 
     # API servers

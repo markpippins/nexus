@@ -3371,6 +3371,29 @@ class DBAdapter:
             ).fetchone()
             return row is not None
 
+    def has_architect_ruling(self, topic: str, plan_ids: list[str]) -> bool:
+        """Return whether an architect decision record rules on topic for these plans."""
+        if not plan_ids:
+            return False
+        ids = [str(plan_id) for plan_id in plan_ids]
+        plan_tags = [f"plan:{plan_id}" for plan_id in ids]
+        topic_tag = [f"topic:{topic}"]
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM nebula.agent_records
+                   WHERE role = 'architect'
+                     AND record_type = 'decision'
+                     AND (plan_ref = ANY(%s) OR tags && %s::text[])
+                     AND (content ILIKE %s OR tags && %s::text[])
+                     AND (content ILIKE '%%event_type%%'
+                          OR content ILIKE '%%event type%%'
+                          OR content ILIKE '%%mapping%%'
+                          OR tags && %s::text[])
+                   LIMIT 1""",
+                (ids, plan_tags, f"%{topic}%", topic_tag, topic_tag),
+            ).fetchone()
+            return row is not None
+
     def mark_request_completed_after_attempt(self, attempt_id: str, request_id: str) -> bool:
         """Complete READY only when successful attempt evidence is durable.
 

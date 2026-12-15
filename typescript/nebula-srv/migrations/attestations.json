@@ -37,7 +37,7 @@
   "039-cpf-scoring-function.sql": "6a9a7ae2498159b1b001eb7d1ad1c2be6a984102b4f6a33c1ad00a3c4b578009",
   "040-create-plan-status-views.sql": "b491d172e61459b20b34a05fa53a515c90dc5f050210582c24ed375f07e72cbe",
   "041-restore-harvest-auto-segment.sql": "79a26b6feef72554d7066fc9087eb6d19ea150ab6912f9fa85394d86df19f914",
-  "042-open-question-integrity.sql": "94311d62a7e32884a8a15d8eba77f56e6595805127d5b75185d719f22525597c",
+  "042-open-question-integrity.sql": "957d4fdb3a6e0ed0275e4fb47223eae9b1d14fe747632622e7bc3bec1c7a2d6e",
   "043-dba-trigger-residue-ledger.sql": "73b5deeff26b0a351f59f6826c3c8940b8e590c2ab4ed681d4e6ce1d16a28f7a",
   "044-work-request-entity-key.sql": "5bf9cc3083ca00538fc0387a129c57d106a2c286d47d90ce564cd45b2e51b6d8",
   "045-work-request-entity-key-unique.sql": "c1509dace18f4ceb8f8d596f63e8f8e309c618b0602b382308ac7945693f6b6b",
@@ -60,5 +60,6 @@
   "070-restore-harvests-triggers.sql": "b9e2333808670c7825469d49fea4b19927ceef77ce3b609d62324b1db2083ed6",
   "071-role-inbox-pointers.sql": "cf39197efec8819018eab8c2efe054da832f5a7753c2393973c71a54b0be23ba",
   "072-requirement-compilation-receipts.sql": "f0ce66347e3dfba69b999219ab292d36560062dc50a0a7e4c77dfaf6f2eec564",
-  "073-artifact-provenance-active-pair-unique.sql": "d5c83c00212704f438dba3159ae0cb5bc97dceeae64290c752629c756430de77"
+  "073-artifact-provenance-active-pair-unique.sql": "d5c83c00212704f438dba3159ae0cb5bc97dceeae64290c752629c756430de77",
+  "076-w1-open-question-cascade-enqueue.sql": "b5bab183529813aec6236c6e3b670235478f65c01d7175b47ca94e264031ed9e"
 }

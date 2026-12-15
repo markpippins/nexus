@@ -497,6 +497,10 @@ dualityRouter.get('/sessions/:threadId/events', async (req, res, next) => {
 
     // Dedicated connection for LISTEN; destroyed on close so no pooled
     // connection leaks the subscription into unrelated queries.
+    //
+    // W1 (plan 8261677): retained until the duality_session_events ->
+    // cascade.events event_type mapping gets an architect ruling. The V113
+    // producer stays on pg_notify, so this consumer stays on LISTEN.
     client = await pool.connect();
     await client.query('LISTEN duality_session_events');
 

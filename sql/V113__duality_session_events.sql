@@ -13,6 +13,13 @@
 --
 -- A trigger NOTIFYs the 'duality_session_events' channel on every insert,
 -- so live SSE subscribers in assembly-srv get pushed without polling.
+--
+-- W1 (plan 8261677, 2026-12-15): this producer is intentionally left on
+-- pg_notify. The W1.0 inventory has no event_type mapping for this
+-- post-snapshot channel, and the plan requires an architect ruling on the
+-- mapping before conversion. Do not convert or drop this producer until
+-- that ruling exists; the interactive-turn subscriber and assembly-srv SSE
+-- therefore keep their LISTEN on this channel.
 
 CREATE TABLE duality.session_events (
   seq          BIGSERIAL PRIMARY KEY,        -- monotonic; per-thread via index

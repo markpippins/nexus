@@ -1630,6 +1630,11 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     # P2 item 9: the event stream is the transport; Assembly comments are a
     # projection. The V113 AFTER INSERT trigger NOTIFYs this channel with
     # { thread_id, seq }; we fetch the typed envelope and dispatch from it.
+    #
+    # W1 (plan 8261677): this LISTEN is intentionally retained. The
+    # duality_session_events -> cascade.events event_type mapping has no
+    # architect ruling yet, so the producer stays on pg_notify and this
+    # consumer stays on LISTEN. Remove both only after that ruling.
     _PG_LISTEN_CHANNEL = "duality_session_events"
     cur = pg_conn.cursor()
     cur.execute(f"LISTEN {_PG_LISTEN_CHANNEL};")

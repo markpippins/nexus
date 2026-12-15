@@ -1,14 +1,19 @@
 import type { Pool } from 'pg';
 import { EventEmitter } from 'events';
 
-// Dedicated pg client that LISTENs to the kernel_transition_committed
-// pg_notify channel and re-emits events locally for SSE subscribers.
+// Polls the canonical cascade.events bus for kernel transition commits and
+// re-emits them locally for SSE subscribers.
 //
-// Conduit already uses this same channel name; we add a second listener.
-// LISTEN is multiplexed per-session, so adding subscribers does not
-// affect kernel write throughput.
+// W1 (plan 8261677): this used to hold a dedicated pg client LISTENing on the
+// `kernel_transition_committed` channel. The kernel trigger now INSERTs into
+// cascade.events (event_type 'kernel.transition.committed'), so this module
+// polls that bus instead. The exported API is unchanged.
 
-const CHANNEL = 'kernel_transition_committed';
+const EVENT_TYPE = 'kernel.transition.committed';
+const POLL_MS = Number(process.env.CASCADE_POLL_INTERVAL_MS ?? 1000);
+const BATCH_SIZE = 200;
+const SEEN_CAP = 10_000;
+
 const emitter = new EventEmitter();
 emitter.setMaxListeners(100);
 
@@ -21,61 +26,73 @@ export interface KernelEvent {
   timestamp: string;
 }
 
-let client: import('pg').PoolClient | null = null;
-let reconnectTimer: NodeJS.Timeout | null = null;
+let pollTimer: NodeJS.Timeout | null = null;
 let alive = false;
+let running = false;
+let seeded = false;
+let lastSequence = 0;
+const seen = new Set<string>();
 
 export function isNotifyAlive(): boolean {
   return alive;
 }
 
 export function startNotifyListener(pool: Pool): void {
-  connect(pool);
+  if (running) return;
+  running = true;
+  void tick(pool);
 }
 
-function connect(pool: Pool): void {
-  pool
-    .connect()
-    .then((c) => {
-      client = c;
-      c.on('notification', (msg) => {
-        if (!msg.payload) return;
+async function tick(pool: Pool): Promise<void> {
+  try {
+    if (!seeded) {
+      // Start at the head so a fresh SSE consumer is not flooded with history.
+      const res = await pool.query(
+        'SELECT COALESCE(MAX(sequence_number), 0) AS seq FROM cascade.events',
+      );
+      lastSequence = Number(res.rows[0]?.seq ?? 0);
+      seeded = true;
+    }
+
+    const res = await pool.query(
+      `SELECT event_id, payload, sequence_number
+         FROM cascade.events
+        WHERE sequence_number > $1
+          AND event_type = $2
+        ORDER BY sequence_number
+        LIMIT $3`,
+      [lastSequence, EVENT_TYPE, BATCH_SIZE],
+    );
+
+    for (const row of res.rows) {
+      const eventId = String(row.event_id);
+      if (!seen.has(eventId)) {
         try {
-          const payload = JSON.parse(msg.payload) as KernelEvent;
-          emitter.emit('event', payload);
+          const payload =
+            typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+          emitter.emit('event', payload as KernelEvent);
         } catch {
           // ignore malformed payloads
         }
-      });
-      c.on('error', () => {
-        alive = false;
-        scheduleReconnect(pool);
-      });
-      c.on('end', () => {
-        alive = false;
-        scheduleReconnect(pool);
-      });
-      c.query(`LISTEN ${CHANNEL}`)
-        .then(() => {
-          alive = true;
-        })
-        .catch(() => {
-          alive = false;
-          scheduleReconnect(pool);
-        });
-    })
-    .catch(() => {
-      alive = false;
-      scheduleReconnect(pool);
-    });
-}
-
-function scheduleReconnect(pool: Pool): void {
-  if (reconnectTimer) return;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connect(pool);
-  }, 2000);
+        seen.add(eventId);
+        if (seen.size > SEEN_CAP) {
+          const oldest = seen.values().next().value;
+          if (oldest !== undefined) seen.delete(oldest);
+        }
+      }
+      lastSequence = Number(row.sequence_number);
+    }
+    alive = true;
+  } catch {
+    alive = false;
+  } finally {
+    if (running) {
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        void tick(pool);
+      }, POLL_MS);
+    }
+  }
 }
 
 export function subscribe(cb: (evt: KernelEvent) => void): () => void {
@@ -84,17 +101,13 @@ export function subscribe(cb: (evt: KernelEvent) => void): () => void {
 }
 
 export async function stopNotifyListener(): Promise<void> {
-  if (client) {
-    try {
-      client.release();
-    } catch {
-      // ignore
-    }
-    client = null;
-  }
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+  running = false;
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
   }
   alive = false;
+  seeded = false;
+  lastSequence = 0;
+  seen.clear();
 }

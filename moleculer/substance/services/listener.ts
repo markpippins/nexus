@@ -1,99 +1,34 @@
 // ── listener.ts ──────────────────────────────────────────────────────────────
 // Port of python/substance/listener.py.
 //
-// When a segments_history row is superseded (expiration_dt changed from the
-// sentinel 9999-12-31 to now()), a DB trigger emits:
+// W1 (plan 8261677): this used to LISTEN on pg_notify('segment_expired'). The
+// segment-expiry trigger now enqueues a `segment.expired` event onto the
+// canonical cascade.events bus. This polls that bus (from a seeded sequence
+// cursor, deduping on event_id) and invalidates every affected cached segment
+// set so the next GET lazily rebuilds with current-valid rows.
 //
-//   pg_notify('segment_expired', '{"segment_id":"<uuid>","segment_set_ids":[...]}')
-//
-// This listens for those notifications and invalidates every affected cached
-// segment set so the next GET lazily rebuilds with current-valid rows.
-//
-// Design (carried over unchanged):
-// - A dedicated pg Client (NOT from the pool) handles LISTEN — pool connections
-//   are recycled and LISTEN state is per-connection.
-// - Notifications are queued and drained by a bounded async queue; a saturated
-//   queue drops the event rather than applying backpressure.
-// - On connection loss the listener reconnects with backoff. Missed
-//   notifications are tolerated — the Redis TTL on segment-set keys is a safety
-//   net that bounds staleness.
+// Design:
+// - A dedicated pg Client (NOT from the pool) polls cascade.events.
+// - On connection loss the listener reconnects with backoff. Missed events are
+//   tolerated — the Redis TTL on segment-set keys is a safety net that bounds
+//   staleness.
 
 import { Client } from "pg";
 
 import { invalidateSegset } from "./cache";
 import { getSettings } from "./config";
 
-const CHANNEL = "segment_expired";
-const QUEUE_MAX = 256;
-const DRAIN_INTERVAL_MS = 1000;
+const EVENT_TYPE = "segment.expired";
+const POLL_MS = Number(process.env.CASCADE_POLL_INTERVAL_MS ?? 2000);
+const BATCH_SIZE = 200;
+const SEEN_CAP = 5_000;
 
 interface SegmentExpiredPayload {
   segment_id?: string;
   segment_set_ids?: string[];
 }
 
-/** Bounded queue of raw notification payloads awaiting invalidation. */
-class NotifyQueue {
-  private readonly items: string[] = [];
-  private dropped = 0;
-  private waiter: (() => void) | null = null;
-
-  push(payload: string): void {
-    if (this.items.length >= QUEUE_MAX) {
-      // Queue saturated — missed invalidation tolerated via the Redis TTL
-      // safety net. Losing an invalidation is strictly better than unbounded
-      // growth or blocking the socket.
-      this.dropped += 1;
-      return;
-    }
-    this.items.push(payload);
-    this.wake();
-  }
-
-  shift(): string | undefined {
-    return this.items.shift();
-  }
-
-  get size(): number {
-    return this.items.length;
-  }
-
-  get droppedCount(): number {
-    return this.dropped;
-  }
-
-  /** Resolve a pending shift() as soon as an item arrives. */
-  wait(ms: number): Promise<string | undefined> {
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (value: string | undefined) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        this.waiter = null;
-        resolve(value);
-      };
-      const timer = setTimeout(() => finish(undefined), ms);
-      if (timer.unref) {
-        timer.unref();
-      }
-      this.waiter = () => finish(this.items.length > 0 ? this.items.shift() : undefined);
-    });
-  }
-
-  private wake(): void {
-    const waiter = this.waiter;
-    if (waiter) {
-      waiter();
-    }
-  }
-}
-
-const queue = new NotifyQueue();
-
-/** Parse a notification payload. Returns null when malformed. */
+/** Parse a cascade.events payload. Returns null when malformed. */
 export function parseSegmentExpired(
   payload: string,
 ): SegmentExpiredPayload | null {
@@ -108,7 +43,7 @@ export function parseSegmentExpired(
   }
 }
 
-/** Invalidate every segment set named by one notification. */
+/** Invalidate every segment set named by one event payload. */
 export async function handleSegmentExpired(payload: string): Promise<number> {
   const data = parseSegmentExpired(payload);
   if (data === null) {
@@ -138,47 +73,79 @@ export async function handleSegmentExpired(payload: string): Promise<number> {
   return invalidated;
 }
 
-/** Run the drain loop. Resolves when `stop` is called. */
-export async function drainNotifications(stop: () => boolean): Promise<void> {
-  while (!stop()) {
-    const payload = (await queue.wait(DRAIN_INTERVAL_MS)) ?? queue.shift();
-    if (payload === undefined) {
-      continue; // heartbeat tick — loop back, check cancellation
-    }
-    await handleSegmentExpired(payload);
-  }
-}
-
 /**
- * Long-lived task: LISTEN segment_expired, invalidate affected caches.
- * Resolves when `stop` flips to true. Reconnects automatically on connection loss.
+ * Long-lived task: poll cascade.events for segment.expired, invalidate
+ * affected caches. Resolves when `stop` flips to true. Reconnects
+ * automatically on connection loss.
  */
 export async function listenSegmentExpirations(stop: () => boolean): Promise<void> {
   const settings = getSettings();
   let reconnectDelay = 1000;
+  let lastSequence = 0;
+  let seeded = false;
+  const seen = new Set<string>();
 
   while (!stop()) {
     let client: Client | null = null;
     try {
       // Dedicated connection — not from the main pool.
       client = new Client({ connectionString: settings.postgresDsn });
-      client.on("notification", (msg) => {
-        if (msg.channel === CHANNEL) {
-          queue.push(msg.payload ?? "");
-        }
-      });
       client.on("error", (err) => {
         // The reconnect loop below owns recovery; without a listener an emitted
         // 'error' would be an unhandled event and kill the process.
         console.warn(`[listener] client error: ${err.message}`);
       });
       await client.connect();
-      await client.query(`LISTEN ${CHANNEL}`);
+
+      if (!seeded) {
+        // Start at the head so historical expirations are not replayed on
+        // first boot; a seeded cursor advances from here.
+        const head = await client.query<{ seq: string }>(
+          "SELECT COALESCE(MAX(sequence_number), 0) AS seq FROM cascade.events",
+        );
+        lastSequence = Number(head.rows[0]?.seq ?? 0);
+        seeded = true;
+      }
+
       reconnectDelay = 1000;
       console.log(
-        `[listener] connected — LISTEN ${CHANNEL} on dedicated connection`,
+        `[listener] connected — polling cascade.events for ${EVENT_TYPE} from sequence ${lastSequence}`,
       );
-      await drainNotifications(stop);
+
+      while (!stop()) {
+        const res = await client.query<{
+          event_id: string;
+          payload: unknown;
+          sequence_number: string;
+        }>(
+          `SELECT event_id, payload, sequence_number
+             FROM cascade.events
+            WHERE sequence_number > $1
+              AND event_type = $2
+            ORDER BY sequence_number
+            LIMIT $3`,
+          [lastSequence, EVENT_TYPE, BATCH_SIZE],
+        );
+
+        for (const row of res.rows) {
+          const eventId = String(row.event_id);
+          if (!seen.has(eventId)) {
+            const payload =
+              typeof row.payload === "string"
+                ? row.payload
+                : JSON.stringify(row.payload);
+            await handleSegmentExpired(payload);
+            seen.add(eventId);
+            if (seen.size > SEEN_CAP) {
+              const oldest = seen.values().next().value;
+              if (oldest !== undefined) seen.delete(oldest);
+            }
+          }
+          lastSequence = Number(row.sequence_number);
+        }
+
+        await new Promise((r) => setTimeout(r, POLL_MS));
+      }
     } catch (err) {
       if (stop()) {
         break;
@@ -201,7 +168,7 @@ export async function listenSegmentExpirations(stop: () => boolean): Promise<voi
   }
 }
 
-/** Test hook: inspect the queue. */
+/** Test hook: retained for compatibility (polling has no local queue). */
 export function queueStats(): { size: number; dropped: number } {
-  return { size: queue.size, dropped: queue.droppedCount };
+  return { size: 0, dropped: 0 };
 }
