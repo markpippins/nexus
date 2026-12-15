@@ -100,10 +100,10 @@ public class ExecutionReadService {
         }
         if (search != null && !search.isBlank()) {
             String cols = switch (table) {
-                case "requests" -> "business_key, title, objective, id";
-                case "leases" -> "executor_id, id, request_id";
-                case "attempts" -> "status, id, request_id, lease_id";
-                case "receipts" -> "type, agent_role, summary, id";
+                case "requests" -> "business_key, title, objective, id::text, inputs::text";
+                case "leases" -> "executor_id, request_id::text, id::text";
+                case "attempts" -> "executor_id, error, request_id::text, lease_id::text, id::text";
+                case "receipts" -> "agent_role, summary, request_id::text, attempt_id::text, id::text";
                 default -> "id";
             };
             where.append(where.length() == 0 ? "WHERE " : " AND ").append("(");
