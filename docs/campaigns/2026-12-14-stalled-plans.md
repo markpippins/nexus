@@ -23,15 +23,17 @@ Sonar forum mirror.
 | 0017 | open | proceed | delivered |
 | 0018 | open | proceed | delivered |
 | 0019 | unclear | retire | retired |
-| 1288 | open | proceed | open |
+| 1288 | open | proceed | re-armed as 8261677 |
 | 1289 | delivered | retire | closed |
 | 1290 | delivered | retire | closed |
 | 1307 | unclear | retire | retired |
 | 7367837 | unclear | retire | retired |
 
 `pipeline-health-sweep.py --dry-run` shows only 1288 in section 2 after these actions.
-1288 stays open and untouched: its analyst verdict makes live database writes and service
-restarts a precondition, and that approval belongs to the user.
+1288 stayed open and untouched at that pass: its analyst verdict makes live database
+writes and service restarts a precondition, and that approval belongs to the user.
+The owner gave that approval on 2026-12-15 and the work was re-armed as plan 8261677
+(see "Owner authorization and re-arm" at the end of this file).
 
 ## Durable records
 
@@ -436,9 +438,10 @@ The two roles split, so the split is recorded rather than smoothed over:
   concedes to the ruling: "concede to the architect's ruling that T19 does not
   supersede W1 and that retiring would abandon an incomplete migration."
 
-**Disposition: stays open.** Both roles now agree the work is real and worth doing,
-but no code moved: the plan still has one PLAN_CREATE receipt, one cancelled builder
-ticket, no plan row and no implementation receipts.
+**Disposition at that pass: stayed open.** Both roles now agree the work is real and
+worth doing, but no code moved: the plan still has one PLAN_CREATE receipt, one
+cancelled builder ticket, no plan row and no implementation receipts. The owner
+authorized the work on 2026-12-15; see "Owner authorization and re-arm" below.
 
 ### What blocks 1288, exactly
 
@@ -462,5 +465,49 @@ with durable job ids, and the exact question the owner has to answer.
 ### Sweep after this pass
 
 `python3 bin/pipeline-health-sweep.py --dry-run` still lists only 1288 in section 2,
-with 9 evidence rows and 1 cancelled ticket — the same picture, now with verdicts a
+with 11 evidence rows and 1 cancelled ticket — the same picture, now with verdicts a
 campaign can cite, because the runs live in `nebula.harness_jobs`.
+
+### Owner authorization and re-arm, 2026-12-15
+
+The owner authorized the W1 work and asked for the plan row the pipeline needs and a
+re-armed builder ticket that lists the pg_notify channels to convert.
+
+**Plan row.** `POST http://localhost:3101/api/plans` created plan **8261677**, title
+"W1 — pg_notify functions must reach cascade.events", status `pending`. This is the
+only plan-creation path the API has, and it assigns `MAX(plan_number)+1`, so the work
+left the phantom number 1288 and now has a real row. Its goal carries the channel
+table, the consumer list, the W1.3 writer contract and all four harness job ids; its
+nine acceptance criteria carry the W1.5 gate.
+
+**Receipt and ticket.** The conduit watcher auto-bootstrapped them within 30 s:
+
+- PLAN_CREATE receipt `e0252ed3-0dc9-4e91-a8d7-51f10133b644`.
+- builder ticket `ticket-8261677-builder-e0252ed3-0dc9-4e91-a8d7-51f10133b644`.
+  Its `objective` lists all nine channels with producer function, trigger and target
+  event type. Its `completion_criteria` carries the W1.5 gate plus the architect job
+  `090888a5` (implement) and the analyst job `783cedb0` (proceed).
+- The execution worker claimed the ticket at 00:26:37Z, so the pipeline is running a
+  builder on it.
+
+**Verdicts.** The four job ids are in the plan goal, the ticket criteria and agent
+record `207aa89c-be0d-4988-add4-c095da9701fa` (architect, `plan:8261677,plan:1288`).
+No verdict is detached from the work.
+
+**Fresh channel inventory, verified live on 2026-12-15.** 10 functions contain
+`pg_notify`, they emit 9 channels, and 8 of them are attached triggers:
+`kernel_transition_committed`, `kernel_transition` (squatted by
+`duality.notify_comment_created`), `duality_session_events`, `open_question_resolved`,
+`open_question_answered`, `peb_governance_event_created`,
+`vision_lifecycle_event_created`, `segment_expired` (two producers) and
+`wind_event_bridge`. One channel is new since the W1.0 inventory: `duality_session_events`
+(V113). The W1 doc has no event_type mapping for it, so the plan requires a ruling
+before that producer is converted. `nebula.record_answer` and
+`vision.lifecycle_events_insert_trigger` are live functions with no trigger attached;
+they are listed so the builder does not miss them.
+
+**1288 itself cannot be closed.** `issue_receipt` on :3100 answers "Plan 1288 not
+found in database", because 1288 has no row in `nebula.blueprints_history`, and no
+sanctioned route accepts a receipt for a plan with no row. No raw insert was made.
+`pipeline-health-sweep.py --dry-run` therefore still lists 1288 in section 2 as a
+phantom row (11 evidence rows, 1 cancelled ticket). It is superseded, not closed.
