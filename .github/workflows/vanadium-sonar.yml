@@ -113,16 +113,49 @@ jobs:
             exit 1
           fi
 
-      - name: Generate cascade poll coverage (pytest-cov → Cobertura XML)
+      - name: Generate cascade coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # python/cascade is product code in sonar.sources with no coverage
-        # report, so every changed line counted as uncovered new code. The
-        # hermetic poller tests run without PostgreSQL; the live class skips
-        # when the database is unavailable.
+        # python/cascade is product code in sonar.sources; cover its DB-free
+        # modules with their hermetic suites (live classes skip when the
+        # database is unavailable). PYTHONPATH includes python/cascade because
+        # several legacy tests import cascade modules as top-level names.
         run: |
           mkdir -p coverage
-          python3 -m pytest python/cascade/test_interactive_turn_subscriber_cascade_poll.py \
+          PYTHONPATH=python/cascade:python python3 -m pytest \
+            python/cascade/test_interactive_turn_subscriber_cascade_poll.py \
+            python/cascade/test_obs_kernel_subscribers.py \
+            python/cascade/test_watch_gate.py \
+            python/cascade/test_peb_admission.py \
+            python/cascade/test_coordinator.py \
+            python/cascade/test_conformance_close_code_g3.py \
+            python/cascade/test_conformance_gate_concurrency_c2.py \
+            python/cascade/test_conformance_attribution_c1.py \
+            python/cascade/test_conformance_failure_visibility.py \
+            python/cascade/test_conformance_replay_idempotency.py \
+            python/cascade/test_event_store.py \
+            python/cascade/test_event_store_orange_red.py \
+            python/cascade/test_inference_subscriber.py \
+            python/cascade/test_nats_publisher_orange_red.py \
+            python/cascade/test_state_machine_orange_red.py \
+            python/cascade/test_evaluators_orange_red.py \
+            python/cascade/test_write_queue_reconciler.py \
             --cov=cascade.interactive_turn_subscriber \
+            --cov=cascade.obs_subscriber \
+            --cov=cascade.kernel_subscriber \
+            --cov=cascade.coordinator \
+            --cov=cascade.conversation_coordinator \
+            --cov=cascade.sol_gate \
+            --cov=cascade.watch_gate \
+            --cov=cascade.peb_admission \
+            --cov=cascade.evaluators \
+            --cov=cascade.state_machine \
+            --cov=cascade.nats_publisher \
+            --cov=cascade.write_queue_reconciler \
+            --cov=event_store \
+            --cov=inference_subscriber \
+            --cov=nats_publisher \
+            --cov=state_machine \
+            --cov=write_queue_reconciler \
             --cov-report=xml:coverage/python-cascade.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-cascade.xml ]; then
