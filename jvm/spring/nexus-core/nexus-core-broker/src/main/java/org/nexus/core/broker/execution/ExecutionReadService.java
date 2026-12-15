@@ -1,7 +1,6 @@
 package org.nexus.core.broker.execution;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Array;
 import java.sql.SQLException;
@@ -60,8 +59,11 @@ public class ExecutionReadService {
             if (val == null) return null;
             if ("json".equals(type) || "jsonb".equals(type)) {
                 try {
-                    JsonNode node = MAPPER.readTree(val);
-                    return node;
+                    // Spring Boot 4 serializes HTTP responses with Jackson 3,
+                    // which does not understand a Jackson 2 JsonNode and writes
+                    // its internal fields instead. Return plain Java values so
+                    // the HTTP converter emits the same JSON as the TS service.
+                    return MAPPER.readValue(val, Object.class);
                 } catch (JsonProcessingException e) {
                     return val;
                 }
