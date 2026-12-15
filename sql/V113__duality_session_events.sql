@@ -11,8 +11,15 @@
 -- delivery (NATS + PG LISTEN ingresses, subscriber restart) cannot double-
 -- emit. Rows are NEVER deleted — the log is the replayable history.
 --
--- A trigger NOTIFYs the 'duality_session_events' channel on every insert,
--- so live SSE subscribers in assembly-srv get pushed without polling.
+-- A trigger enqueues a wakeup onto cascade.events on every insert
+-- (event_type = 'duality.session.' || NEW.event_type), so live SSE
+-- subscribers and the interactive-turn subscriber get pushed without
+-- LISTEN. duality.session_events remains the durable source log.
+--
+-- W1 (plan 8261677, 2026-12-15): converted per architect ruling
+-- 41aa1cc8-3b86-4abc-80f5-f958e6ba7ee4 (harness job b124c7aa) and applied
+-- forward by V227; the CREATE OR REPLACE below keeps a fresh bootstrap on
+-- the canonical bus.
 
 CREATE TABLE duality.session_events (
   seq          BIGSERIAL PRIMARY KEY,        -- monotonic; per-thread via index
@@ -32,12 +39,29 @@ CREATE TABLE duality.session_events (
 CREATE INDEX idx_session_events_thread_seq
   ON duality.session_events (thread_id, seq);
 
--- ── Live push: NOTIFY every insert ─────────────────────────────────
+-- ── Live push: enqueue cascade.events on every insert ──────────────
 CREATE OR REPLACE FUNCTION duality.session_events_notify() RETURNS trigger AS $$
 BEGIN
-  PERFORM pg_notify(
-    'duality_session_events',
-    json_build_object('thread_id', NEW.thread_id::text, 'seq', NEW.seq)::text
+  INSERT INTO cascade.events (
+    event_id, event_type, source, event_timestamp, payload,
+    aggregate_type, aggregate_id, actor_type, actor_id,
+    causation_id, caused_by_event_type
+  ) VALUES (
+    gen_random_uuid(),
+    'duality.session.' || NEW.event_type,
+    'duality.session_events_notify',
+    NEW.created_at,
+    COALESCE(NEW.payload, '{}'::jsonb) || jsonb_build_object(
+      'thread_id', NEW.thread_id::text,
+      'seq',       NEW.seq,
+      'event_key', NEW.event_key
+    ),
+    'duality.session.thread',
+    NEW.thread_id::text,
+    'system',
+    '',
+    NULL,
+    NULL
   );
   RETURN NEW;
 END;

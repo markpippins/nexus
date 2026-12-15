@@ -297,43 +297,45 @@ EXECUTE FUNCTION execution.receipts_immutable_guard();
 -- ═══════════════════════════════════════════════════════════════════════
 -- Line 29: OLD.status != 'RESOLVED' is NULL-unsafe when OLD.status IS NULL.
 -- Replace with IS DISTINCT FROM.
+-- W1 (plan 8261677, 2026-12-15): enqueue to cascade.events, not pg_notify.
 
 CREATE OR REPLACE FUNCTION nebula.notify_open_question_event()
 RETURNS TRIGGER AS $$
 BEGIN
-  -- Fire when answered_by changes (answer recorded)
   IF (TG_OP = 'UPDATE') THEN
-    IF (NEW.answered_by IS NOT NULL AND OLD.answered_by IS NULL) THEN
-      PERFORM pg_notify('open_question_answered', json_build_object(
-        'event_type', 'question.answered',
-        'question_id', NEW.id,
-        'title', NEW.title,
-        'category', NEW.category,
-        'answered_by', NEW.answered_by,
-        'requirement_id', NEW.requirement_id,
-        'candidate_id', NEW.candidate_id,
-        'timestamp', NOW()
-      )::text);
+    -- Skip when fired by the answer-insert path (answered_by changed but
+    -- status did not). question.answered is owned by nebula.record_answer;
+    -- emitting it here too would double-publish on every answer.
+    IF (NEW.status = OLD.status AND NEW.answered_by IS DISTINCT FROM OLD.answered_by) THEN
+      RETURN NEW;
     END IF;
 
-    -- Fire when status changes to RESOLVED (NULL-safe comparison)
     IF (NEW.status = 'RESOLVED' AND OLD.status IS DISTINCT FROM 'RESOLVED') THEN
-      PERFORM pg_notify('open_question_resolved', json_build_object(
-        'event_type', 'question.resolved',
-        'question_id', NEW.id,
-        'title', NEW.title,
-        'category', NEW.category,
-        'resolved_by', NEW.resolved_by,
-        'requirement_id', NEW.requirement_id,
-        'candidate_id', NEW.candidate_id,
-        'timestamp', NOW()
-      )::text);
+      INSERT INTO cascade.events (
+        event_id, event_type, source, event_timestamp, payload,
+        aggregate_type, aggregate_id, actor_type, actor_id,
+        causation_id, caused_by_event_type
+      ) VALUES (
+        gen_random_uuid(), 'question.resolved', 'nebula', NOW(),
+        jsonb_build_object(
+          'event_type', 'question.resolved',
+          'question_id', NEW.id,
+          'title', NEW.title,
+          'category', NEW.category,
+          'resolved_by', NEW.resolved_by,
+          'requirement_id', NEW.requirement_id,
+          'candidate_id', NEW.candidate_id,
+          'timestamp', NOW()
+        ),
+        'open_question', NEW.id::text, 'agent', NEW.resolved_by, NULL, NULL
+      );
     END IF;
   END IF;
 
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+
 
 -- ═══════════════════════════════════════════════════════════════════════
 --  VERIFICATION

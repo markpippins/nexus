@@ -5,18 +5,19 @@ Guards the durable per-thread event stream that replaces count-based change
 detection in duality-ui:
 
     subscriber / assembly-srv → INSERT duality.session_events (event_key dedup)
-      → trg_session_events_notify → pg_notify('duality_session_events')
+      → trg_session_events_notify → cascade.events (duality.session.<event_type>)
         → assembly-srv GET /api/duality/sessions/:id/events?after=<seq>
           → connected + replay + live typed envelopes + heartbeats
 
 Tested invariants:
   AC0 — Schema: duality.session_events exists with the expected columns,
         event_type CHECK, UNIQUE event_key, (thread_id, seq) index, and the
-        NOTIFY trigger.
+        cascade.events wakeup trigger.
   AC1 — Durable dedup: inserting the same event_key twice yields exactly one
         row (ON CONFLICT DO NOTHING).
-  AC2 — NOTIFY trigger: LISTEN on duality_session_events receives a payload
-        {thread_id, seq} when a row is inserted.
+  AC2 — cascade.events trigger: inserting a session event enqueues one
+        cascade.events row with the per-type mapped event_type and payload
+        {thread_id, seq, event_key}.
   AC3 — SSE endpoint live: connecting streams a `connected` envelope and
         live-pushes a row inserted after connect (requires assembly-srv).
   AC4 — Replay cursor: connecting with after=<seq> replays only newer events.
@@ -55,7 +56,6 @@ if _NEXUS_PYTHON not in sys.path:
 DSN = os.environ.get("CONDUIT_PG_DSN", "postgresql://pguser:pgpass@localhost:5432/nexus")
 ASSEMBLY_URL = os.environ.get("ASSEMBLY_URL", "http://localhost:3107")
 
-_NOTIFY_CHANNEL = "duality_session_events"
 
 
 # ── DB helpers ──────────────────────────────────────────────────────
@@ -231,33 +231,31 @@ class TestSessionEventsDedupAndNotify(unittest.TestCase):
             _db_exec("DELETE FROM duality.session_events WHERE thread_id = %s::uuid",
                      (thread_id,))
 
-    def test_11_notify_trigger_fires(self):
-        import psycopg2
-        conn = psycopg2.connect(DSN)
-        conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
-        cur = conn.cursor()
-        cur.execute(f"LISTEN {_NOTIFY_CHANNEL}")
+    def test_11_cascade_trigger_fires(self):
         thread_id = str(uuid.uuid4())
         key = f"wr-conf-015-notify:{uuid.uuid4()}"
         try:
             _insert_event(thread_id, "comment.created", key, {"role": "engineer"})
-            deadline = time.time() + 5
-            payload = None
-            while time.time() < deadline:
-                cur.execute("SELECT 1")
-                conn.poll()
-                for notify in conn.notifies:
-                    if notify.channel == _NOTIFY_CHANNEL:
-                        payload = notify.payload
-                if payload:
-                    break
-                time.sleep(0.1)
-            self.assertIsNotNone(payload, "expected NOTIFY payload")
-            data = json.loads(payload)
+            rows = _db_rows(
+                "SELECT event_type, source, aggregate_type, aggregate_id, payload "
+                "FROM cascade.events WHERE payload->>'event_key' = %s",
+                (key,),
+            )
+            self.assertEqual(len(rows), 1,
+                             "one session event must enqueue one cascade.events wakeup")
+            event_type, source, aggregate_type, aggregate_id, payload = rows[0]
+            self.assertEqual(event_type, "duality.session.comment.created")
+            self.assertEqual(source, "duality.session_events_notify")
+            self.assertEqual(aggregate_type, "duality.session.thread")
+            self.assertEqual(aggregate_id, thread_id)
+            data = payload if isinstance(payload, dict) else json.loads(payload)
             self.assertEqual(data["thread_id"], thread_id)
+            self.assertEqual(data["event_key"], key)
             self.assertIsInstance(data["seq"], int)
+            self.assertEqual(data["role"], "engineer")
         finally:
-            conn.close()
+            _db_exec("DELETE FROM cascade.events WHERE payload->>'event_key' = %s",
+                     (key,))
             _db_exec("DELETE FROM duality.session_events WHERE thread_id = %s::uuid",
                      (thread_id,))
 

@@ -41,6 +41,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -76,6 +77,8 @@ RENEW_INTERVAL = 240  # renew every 4 min (well inside the 10-min TTL)
 OUTCOME_EXCERPT_CHARS = 2000
 EVIDENCE_FAILURE_OUTCOME = "evidence_failed"
 WORK_EVIDENCE_MARKER = "NEXUS_WORK_EVIDENCE:"
+DUALITY_PRODUCER_PATH = "sql/V113__duality_session_events.sql"
+DUALITY_RULING_TOPIC = "duality_session_events"
 PERMISSION_FAILURE_MARKERS = (
     "permission denied", "operation not permitted", "not permitted",
     "opencode permission", "approval required", "tool permission",
@@ -128,6 +131,57 @@ def _sha256_file(path: str) -> str:
         for chunk in iter(lambda: artifact_file.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _sql_code_without_comments(sql: str) -> str:
+    """Return SQL with comments stripped and normalized for keyword checks."""
+    text = re.sub(r"/\*.*?\*/", " ", sql or "", flags=re.S)
+    text = re.sub(r"--[^\n]*", " ", text)
+    return text.lower()
+
+
+def _duality_producer_intact(sql: str) -> bool:
+    code = _sql_code_without_comments(sql)
+    return bool(
+        re.search(r"create\s+(?:or\s+replace\s+)?function\s+duality\.session_events_notify\b", code)
+        and re.search(r"create\s+trigger\s+trg_session_events_notify\b", code)
+        and "pg_notify" in code
+    )
+
+
+def _sql_converts_or_removes_duality_producer(sql: str) -> bool:
+    """Detect a conversion or removal of the duality_session_events producer."""
+    code = _sql_code_without_comments(sql)
+    function_re = r"create\s+(?:or\s+replace\s+)?function\s+duality\.session_events_notify\b"
+    if re.search(function_re, code):
+        if "pg_notify" not in code or "cascade.events" in code:
+            return True
+    if (re.search(r"drop\s+trigger\s+(?:if\s+exists\s+)?trg_session_events_notify\b", code)
+            and not re.search(r"create\s+trigger\s+trg_session_events_notify\b", code)):
+        return True
+    if (re.search(r"drop\s+function\s+(?:if\s+exists\s+)?duality\.session_events_notify\b", code)
+            and not re.search(function_re, code)):
+        return True
+    if "trg_session_events_notify" in code and "cascade.events" in code and "pg_notify" not in code:
+        return True
+    return False
+
+
+def _has_real_architect_ruling(db: DBAdapter, plan_id: str | None) -> bool:
+    """Return True only when an architect decision on record names the topic."""
+    checker = getattr(db, "has_architect_ruling", None)
+    if not callable(checker):
+        return False
+    plan_ids = [str(plan_id)] if plan_id else []
+    if str(plan_id) == "8261677" and "1288" not in plan_ids:
+        plan_ids.append("1288")
+    if not plan_ids:
+        return False
+    try:
+        return bool(checker(DUALITY_RULING_TOPIC, plan_ids))
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("architect ruling lookup failed plan=%s: %s", plan_id, exc)
+        return False
 
 
 def capture_artifact_baseline(
@@ -217,6 +271,7 @@ def validate_work_evidence(
     artifact_refs = []
     target_dirs = []
     reported = parsed.get("artifacts") if isinstance(parsed.get("artifacts"), list) else []
+    reported_paths = []
     for raw_path in expected or []:
         path = str(raw_path)
         # F2 (review 48f213bc): reject a blank claim before filesystem
@@ -246,6 +301,8 @@ def validate_work_evidence(
             artifact_hash = raw_path.get("sha256")
         else:
             path = str(raw_path)
+        if path.strip():
+            reported_paths.append(path)
         if not path.strip():
             reasons.append("blank artifact path in work evidence marker")
             continue
@@ -273,6 +330,34 @@ def validate_work_evidence(
             for ref in artifact_refs
         ):
             reasons.append(f"missing reviewable artifact under target tree: {target_path}")
+
+    candidate_sql_paths = {
+        str(path) for path in list(expected or []) + reported_paths
+        if str(path).lower().endswith(".sql")
+    }
+    candidate_sql_paths.add(DUALITY_PRODUCER_PATH)
+    duality_changes = []
+    for rel_path in sorted(candidate_sql_paths):
+        candidate = os.path.realpath(os.path.join(root, rel_path))
+        if not (candidate == root or candidate.startswith(root + os.sep)):
+            continue
+        if not os.path.isfile(candidate):
+            continue
+        try:
+            with open(candidate, encoding="utf-8") as sql_file:
+                sql_text = sql_file.read()
+        except OSError:
+            continue
+        if _sql_converts_or_removes_duality_producer(sql_text):
+            duality_changes.append(rel_path)
+        elif (os.path.normpath(rel_path) == DUALITY_PRODUCER_PATH
+              and not _duality_producer_intact(sql_text)):
+            duality_changes.append(rel_path)
+    if duality_changes and not _has_real_architect_ruling(db, plan_id):
+        reasons.append(
+            "duality_session_events pg_notify producer was converted or removed "
+            "without a recorded architect ruling: " + ", ".join(duality_changes)
+        )
 
     durable_ref = parsed.get("agent_record") or parsed.get("pr") or parsed.get("docket")
     durable = False

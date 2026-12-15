@@ -483,3 +483,91 @@ def test_pending_governance_retry_cannot_settle_evidence_failed_attempt():
             "exit_code": 0,
         })
     assert db.execution_receipts == {}
+
+
+def _validate_duality_sql(tmp_path, replacement, *, ruling, rel_path="sql/V113__duality_session_events.sql"):
+    db = _WorkerDB()
+    db.has_builder_work_evidence = lambda _plan, **_kwargs: True
+    db.has_architect_ruling = lambda _topic, _plan_ids: ruling
+    artifact = tmp_path / rel_path
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("CREATE TRIGGER trg_session_events_notify;\n")
+    req = {
+        "id": "wr-1",
+        "metadata": {
+            "evidence_contract": {
+                "expected_files": [rel_path],
+                "allowed_root": str(tmp_path),
+                "durable_reference_required": True,
+            },
+        },
+        "artifacts": {"produced_files": [{"path": rel_path}]},
+    }
+    baseline = worker.capture_artifact_baseline(req, project_root=str(tmp_path))
+    artifact.write_text(replacement)
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    marker = {
+        "work_request_id": "wr-1",
+        "attempt_id": "attempt-1",
+        "session_id": "session-1",
+        "artifacts": [{"path": rel_path, "sha256": digest}],
+        "agent_record": "record-current",
+    }
+    return db, req, baseline, f'NEXUS_WORK_EVIDENCE: {__import__("json").dumps(marker)}'
+
+
+@pytest.mark.parametrize("replacement", [
+    "CREATE OR REPLACE FUNCTION duality.session_events_notify() RETURNS trigger AS $$\n"
+    "BEGIN\n  INSERT INTO cascade.events (event_type) VALUES ('duality.session.event');\n"
+    "  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;\n"
+    "CREATE TRIGGER trg_session_events_notify AFTER INSERT ON duality.session_events "
+    "FOR EACH ROW EXECUTE FUNCTION duality.session_events_notify();\n",
+    "DROP TRIGGER IF EXISTS trg_session_events_notify ON duality.session_events;\n",
+])
+def test_duality_producer_conversion_or_removal_requires_architect_ruling(tmp_path, replacement):
+    db, req, baseline, marker = _validate_duality_sql(
+        tmp_path, replacement, ruling=False
+    )
+    with pytest.raises(worker.WorkEvidenceError, match="duality_session_events pg_notify producer"):
+        worker.validate_work_evidence(
+            db, req, marker, "8261677", project_root=str(tmp_path),
+            work_request_id="wr-1", attempt_id="attempt-1", session_id="session-1",
+            artifact_baseline=baseline,
+        )
+
+
+def test_duality_producer_conversion_allowed_with_recorded_architect_ruling(tmp_path):
+    replacement = (
+        "CREATE OR REPLACE FUNCTION duality.session_events_notify() RETURNS trigger AS $$\n"
+        "BEGIN\n  INSERT INTO cascade.events (event_type) VALUES ('duality.session.event');\n"
+        "  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;\n"
+        "CREATE TRIGGER trg_session_events_notify AFTER INSERT ON duality.session_events "
+        "FOR EACH ROW EXECUTE FUNCTION duality.session_events_notify();\n"
+    )
+    db, req, baseline, marker = _validate_duality_sql(
+        tmp_path, replacement, ruling=True
+    )
+    result = worker.validate_work_evidence(
+        db, req, marker, "8261677", project_root=str(tmp_path),
+        work_request_id="wr-1", attempt_id="attempt-1", session_id="session-1",
+        artifact_baseline=baseline,
+    )
+    assert result["status"] == "valid"
+
+
+def test_duality_deferral_migration_without_ruling_is_valid(tmp_path):
+    replacement = (
+        "BEGIN;\n"
+        "-- duality_session_events is intentionally NOT converted here.\n"
+        "SELECT 1;\nEND;\n"
+    )
+    db, req, baseline, marker = _validate_duality_sql(
+        tmp_path, replacement, ruling=False,
+        rel_path="sql/V226__w1_pg_notify_to_cascade_events.sql",
+    )
+    result = worker.validate_work_evidence(
+        db, req, marker, "8261677", project_root=str(tmp_path),
+        work_request_id="wr-1", attempt_id="attempt-1", session_id="session-1",
+        artifact_baseline=baseline,
+    )
+    assert result["status"] == "valid"

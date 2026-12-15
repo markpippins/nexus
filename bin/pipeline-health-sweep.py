@@ -93,16 +93,31 @@ WITH latest AS (
   SELECT DISTINCT ON (plan_id) plan_id, type, created_at
   FROM {RECEIPT_SURFACE} WHERE plan_id ~ '^[0-9]+$'
   ORDER BY plan_id, created_at DESC),
+terminal_dispositions AS (
+  -- Plans with an explicit recorded disposition are closed even when there is
+  -- no canonical plan row. The planner's plan-status records carry tags
+  -- type:plan-status, plan:<id>, status:stale or status:superseded,
+  -- status:done. A phantom plan (receipt without a plan row) marked stale or
+  -- superseded must not remain live stalled work; unknown is still not closed.
+  SELECT DISTINCT substring(tag from '^plan:(.+)$') AS plan_id
+  FROM nebula.agent_records ar,
+       LATERAL unnest(ar.tags) AS tag
+  WHERE 'type:plan-status' = ANY(ar.tags)
+    AND ar.tags && ARRAY['status:stale','status:superseded']
+    AND tag LIKE 'plan:%'),
 terminal AS (
   -- Plans already closed in the canonical plan row cannot be "stuck pending";
   -- their receipt chain merely stops at PLAN_CREATE (drift in the chain, not
   -- in the lifecycle). Without this, six archived plans (0003, 0006, 0008,
   -- 0015, 1290, 8261652) were reported as implemented-but-pending on the
-  -- unified surface. Plans with no plan row are still reported: unknown is
-  -- not the same as closed.
+  -- unified surface. Plans with no plan row are still reported unless an
+  -- explicit stale/superseded plan-status disposition is recorded above.
   SELECT plan_number::text AS plan_id
   FROM nebula.implementation_plans
-  WHERE status IN ('completed','archived','closed')),
+  WHERE status IN ('completed','archived','closed')
+  UNION
+  SELECT plan_id FROM terminal_dispositions
+  WHERE plan_id IS NOT NULL AND plan_id <> ''),
 stuck AS (
   SELECT plan_id, created_at FROM latest
   WHERE type = 'PLAN_CREATE' AND created_at < NOW() - INTERVAL '24 hours'

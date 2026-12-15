@@ -27,6 +27,8 @@
 --     not stay permanently red.
 --  6. Teach wind.trg_bridge_conduit_events the dot-namespaced vocabulary while
 --     preserving the proven WR_* → wr.<verb> mapping via the runtime verb.
+--     W1 (plan 8261677): the bridge enqueues the same payload onto
+--     cascade.events instead of pg_notify('wind_event_bridge').
 --
 --  Emitter contract: WR_* is transcoded at the WRITE BOUNDARY
 --  (typescript/conduit-mcp/src/db.ts insert sites + synthetic backfill,
@@ -309,7 +311,26 @@ BEGIN
     'payload', v_payload
   )::text;
 
-  PERFORM pg_notify('wind_event_bridge', v_notify_payload);
+  -- W1 (plan 8261677): enqueue onto cascade.events instead of pg_notify.
+  -- WR_* bridge semantics and the wind.events row above are preserved; the
+  -- wind consumer polls cascade.events and publishes the same NATS subject.
+  INSERT INTO cascade.events (
+    event_id, event_type, source, event_timestamp, payload,
+    aggregate_type, aggregate_id, actor_type, actor_id,
+    causation_id, caused_by_event_type
+  ) VALUES (
+    gen_random_uuid(),
+    v_wind_event_type,
+    'wind',
+    NEW.occurred_at,
+    v_notify_payload::jsonb,
+    'work_request',
+    NEW.work_request_id::text,
+    NEW.actor_type,
+    NEW.actor_id,
+    NEW.causation_id,
+    NEW.event_type
+  );
 
   RETURN NEW;
 END;

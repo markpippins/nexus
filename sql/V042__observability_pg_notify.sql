@@ -1,16 +1,21 @@
 -- ═══════════════════════════════════════════════════════════════════════
---  Migration 042 — Observability pg_notify Triggers
+--  Migration 042 — Observability producers → cascade.events
 --
---  Adds pg_notify triggers for PEB governance events and Vision lifecycle
---  events so the observability subscriber can bridge them to NATS.
+--  Original purpose: add pg_notify triggers for PEB governance and Vision
+--  lifecycle events so the observability subscriber could bridge them to
+--  NATS. W1 (plan 8261677, 2026-12-15) converts those producers to the
+--  canonical cascade.events bus; the functions below keep their names and
+--  trigger bindings but INSERT the canonical event row instead of calling
+--  pg_notify. Consumers poll cascade.events (see obs_subscriber.py).
 --
 --  1. PEB: notify_governance_event() — fires on peb.governance_events
---     Channel: peb_governance_event_created
+--     event_type: peb.governance.created
 --
---  2. Vision: lifecycle_events_insert_trigger() — REPLACE to add pg_notify
---     Channel: vision_lifecycle_event_created
+--  2. Vision: lifecycle_events_insert_trigger() — REPLACE to enqueue
+--     event_type: vision.lifecycle.created
 --
---  Depends on: 001_create_vision_schema.sql (LOSM store), peb.governance_events
+--  Depends on: 001_create_vision_schema.sql (LOSM store), peb.governance_events,
+--              cascade.events
 -- ═══════════════════════════════════════════════════════════════════════
 
 BEGIN;
@@ -22,18 +27,32 @@ BEGIN;
 CREATE OR REPLACE FUNCTION peb.notify_governance_event()
 RETURNS TRIGGER AS $TRIG$
 BEGIN
-    PERFORM pg_notify('peb_governance_event_created', (
+    INSERT INTO cascade.events (
+        event_id, event_type, source, event_timestamp, payload,
+        aggregate_type, aggregate_id, actor_type, actor_id,
+        causation_id, caused_by_event_type
+    ) VALUES (
+        gen_random_uuid(),
+        'peb.governance.created',
+        'peb',
+        NEW.created_at,
         jsonb_build_object(
-            'event_id',       NEW.id,
-            'event_type',     NEW.event_type,
+            'event_id',        NEW.id::text,
+            'event_type',      NEW.event_type,
             'work_request_id', NEW.work_request_id,
-            'plan_id',        NEW.plan_id,
-            'agent_role',     NEW.agent_role,
-            'timestamp',      NEW.created_at,
-            'aggregate_type', 'governance',
-            'aggregate_id',   NEW.receipt_id
-        ) || NEW.payload
-    )::text);
+            'plan_id',         NEW.plan_id,
+            'agent_role',      NEW.agent_role,
+            'timestamp',       NEW.created_at,
+            'aggregate_type',  'governance',
+            'aggregate_id',    NEW.receipt_id
+        ) || NEW.payload,
+        'governance',
+        NEW.receipt_id,
+        'agent',
+        NEW.agent_role,
+        NULL,
+        NULL
+    );
 
     RETURN NEW;
 END;
@@ -46,11 +65,11 @@ CREATE TRIGGER trg_notify_governance_event
     EXECUTE FUNCTION peb.notify_governance_event();
 
 COMMENT ON FUNCTION peb.notify_governance_event() IS
-    'Bridges peb.governance_events onto the peb_governance_event_created
-     NOTIFY channel so obs_subscriber publishes them to NATS.';
+    'Enqueues peb.governance_events onto cascade.events (event_type
+     peb.governance.created) for downstream NATS fan-out.';
 
 -- ═══════════════════════════════════════════════════════════════════════
---  2. Vision — lifecycle_events_insert_trigger() with pg_notify
+--  2. Vision — lifecycle_events_insert_trigger() enqueues to cascade.events
 -- ═══════════════════════════════════════════════════════════════════════
 
 CREATE OR REPLACE FUNCTION vision.lifecycle_events_insert_trigger()
@@ -68,8 +87,16 @@ BEGIN
          NEW.actor, NEW.reason, NEW.metadata, COALESCE(NEW.created_at, NOW()),
          NOW(), '9999-12-31 23:59:59+00');
 
-    -- Bridge onto NOTIFY channel for observability subscriber
-    PERFORM pg_notify('vision_lifecycle_event_created', (
+    -- Enqueue onto the canonical bus for observability consumers.
+    INSERT INTO cascade.events (
+        event_id, event_type, source, event_timestamp, payload,
+        aggregate_type, aggregate_id, actor_type, actor_id,
+        causation_id, caused_by_event_type
+    ) VALUES (
+        gen_random_uuid(),
+        'vision.lifecycle.created',
+        'vision',
+        COALESCE(NEW.created_at, NOW()),
         jsonb_build_object(
             'event_id',       NEW.event_id,
             'wr_id',          NEW.wr_id,
@@ -80,8 +107,14 @@ BEGIN
             'timestamp',      COALESCE(NEW.created_at, NOW()),
             'aggregate_type', 'lifecycle',
             'aggregate_id',   NEW.wr_id
-        )
-    )::text);
+        ),
+        'lifecycle',
+        NEW.wr_id::text,
+        'system',
+        COALESCE(NEW.actor, ''),
+        NULL,
+        NULL
+    );
 
     NEW.id := new_id;
     NEW.created_at := COALESCE(NEW.created_at, NOW());
@@ -116,9 +149,9 @@ BEGIN
     RAISE EXCEPTION 'Expected trg_notify_governance_event trigger, found %', v_count;
   END IF;
 
-  RAISE NOTICE 'Migration 042 complete — observability pg_notify triggers applied';
-  RAISE NOTICE '   peb.notify_governance_event() — channel: peb_governance_event_created';
-  RAISE NOTICE '   vision.lifecycle_events_insert_trigger() — channel: vision_lifecycle_event_created';
+  RAISE NOTICE 'Migration 042 complete — observability producers enqueue to cascade.events';
+  RAISE NOTICE '   peb.notify_governance_event() — event_type: peb.governance.created';
+  RAISE NOTICE '   vision.lifecycle_events_insert_trigger() — event_type: vision.lifecycle.created';
 END $$;
 
 COMMIT;

@@ -8,7 +8,11 @@ Architecture::
 
     work_request_events  →  work_request_state  (projection)
           ↓                       ↑
-    append_event()         trigger / rebuild_state()
+    append()               trigger / rebuild_state()
+
+    The INSERT also fires wind.trg_bridge_conduit_events, which enqueues the
+    equivalent WR_* event onto cascade.events (the canonical bus) with
+    causation_id / correlation_id carried through.
 
 Usage::
 
@@ -327,6 +331,34 @@ class EventStore:
             causation_id=causation_id,
             sequence_number=row[0] if row else 0,
             occurred_at=str(row[1]) if row else datetime.now(timezone.utc).isoformat(),
+        )
+
+    def append_event(
+        self,
+        work_request_id: str,
+        event_type: str | LedgerEventType,
+        payload: dict[str, Any] | None = None,
+        actor_type: str = "system",
+        actor_id: str = "",
+        correlation_id: str | None = None,
+        causation_id: str | None = None,
+    ) -> LedgerEvent:
+        """Canonical-contract alias for :meth:`append`.
+
+        W1.3 names this writer ``append_event``; the implementation inserts
+        the full work_request_events shape (event_id, work_request_id,
+        event_type, event_version, correlation_id, causation_id, occurred_at,
+        payload, actor_type, actor_id, sequence_number) and passes causality
+        through.
+        """
+        return self.append(
+            work_request_id,
+            event_type,
+            payload=payload,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
         )
 
     def replay(self, work_request_id: str) -> list[LedgerEvent]:

@@ -113,6 +113,44 @@ async function main(): Promise<void> {
     assert(child.killed.includes("SIGTERM"), "an over-budget child gets SIGTERM");
   }
 
+  console.log("== post-first-token stall guard ==");
+  {
+    const child = stubChild();
+    const started = Date.now();
+    // First token arrived at t=0, then the stream went silent.
+    const { state, stop } = armSupervision({
+      child,
+      timeoutMs: 60_000, // budget far larger than the stall window
+      firstTokenGuardMs: 60_000,
+      firstTokenSeen: () => true,
+      stallGuardMs: 700,
+      lastActivityAt: () => started,
+    });
+    await wait(2_400);
+    stop();
+    assert(state.stalled === true, "a silent stream after the first token is marked stalled");
+    assert(state.timedOut === false, "…and not as an exhausted budget");
+    assert(state.noFirstToken === false, "…and not as a missing first token");
+    assert(child.killed.includes("SIGTERM"), "the stalled child is terminated");
+  }
+
+  console.log("== stall guard is disarmed before the first token ==");
+  {
+    const child = stubChild();
+    const { state, stop } = armSupervision({
+      child,
+      timeoutMs: 60_000,
+      firstTokenGuardMs: 60_000,
+      firstTokenSeen: () => false,
+      stallGuardMs: 300,
+      lastActivityAt: () => Date.now() - 10_000,
+    });
+    await wait(1_400);
+    stop();
+    assert(state.stalled === false, "no first token yet, so the stall guard stays out of the way");
+    assert(child.killed.length === 0, "…and the child is left to the first-token guard");
+  }
+
   // ── runSupervisedChild: the spawn + supervision assembly ───────────────
   //
   // armSupervision is pinned above against a stub; these run the real assembly

@@ -1,18 +1,20 @@
-"""kernel_subscriber.py — PostgreSQL LISTEN subscriber for kernel transitions.
+"""kernel_subscriber.py — cascade.events consumer for kernel transitions.
 
-Listens on the ``kernel_transition_committed`` NOTIFY channel and
-publishes each transition as a CanonicalEnvelope over NATS.
+W1 (plan 8261677): the subscriber no longer LISTENs on the
+``kernel_transition_committed`` channel. ``kernel.trg_notify_transition``
+enqueues each committed transition onto ``cascade.events`` with
+``event_type = 'kernel.transition.committed'``; this process polls that bus
+from a persisted sequence offset, dedups on ``event_id``, and publishes each
+transition as a CanonicalEnvelope over NATS.
 
 This is the bridge between the **PostgreSQL Semantic Kernel** (the
 append-only event log) and **Cascade** (the orchestration runtime that
 responds to events).
 
-Designed to run alongside ``main.py`` as its own process::
-
     # Terminal 1 — Cascade file poller (existing)
     python3 main.py
 
-    # Terminal 2 — Kernel NOTIFY subscriber (new)
+    # Terminal 2 — Kernel cascade.events subscriber
     DATABASE_URL=postgres://pguser:pgpass@localhost:5432/nexus python3 kernel_subscriber.py
 
 Architecture::
@@ -20,16 +22,15 @@ Architecture::
     PostgreSQL                              Python                     NATS
     kernel.transition_event                 kernel_subscriber.py       ──→ CanonicalEnvelope
         │  AFTER INSERT trigger                  │                          on subject:
-        │  ──→ pg_notify(...)                    │                          kernel.transition.committed
+        │  ──→ INSERT cascade.events             │                          kernel.transition.committed
         │                                       │
-        └──────────────── NOTIFY ────────────────┘
+        └────────────── poll cascade.events ─────┘
 """
 
 from __future__ import annotations
 
 import json
 import os
-import select
 import signal
 import sys
 import time
@@ -46,7 +47,15 @@ DATABASE_URL = os.getenv(
     "postgres://pguser:pgpass@localhost:5432/nexus",
 )
 NATS_URL = os.getenv("NATS_URL")
-LISTEN_CHANNEL = "kernel_transition_committed"
+EVENT_TYPE = "kernel.transition.committed"
+POLL_INTERVAL = float(os.getenv("CASCADE_POLL_INTERVAL_SECONDS", "1.0"))
+OFFSET_FILE = os.getenv(
+    "CASCADE_OFFSET_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "kernel_subscriber.offset.json"),
+)
+BATCH_SIZE = int(os.getenv("CASCADE_POLL_BATCH_SIZE", "200"))
+SEEN_CAP = 5000
 
 # ── Globals for graceful shutdown ──────────────────────────────────
 _running = True
@@ -63,6 +72,32 @@ signal.signal(signal.SIGTERM, _signal_handler)
 signal.signal(signal.SIGINT, _signal_handler)
 
 
+# ── Offset persistence (W1.5 replay/dedup) ─────────────────────────
+
+def read_offset() -> tuple[int, list[str]]:
+    try:
+        with open(OFFSET_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return int(data.get("last_sequence", 0)), list(
+                data.get("processed_ids", [])
+            )
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        return 0, []
+
+
+def write_offset(last_sequence: int, processed_ids: list[str]) -> None:
+    tmp = f"{OFFSET_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "last_sequence": int(last_sequence),
+                "processed_ids": processed_ids[-SEEN_CAP:],
+            },
+            fh,
+        )
+    os.replace(tmp, OFFSET_FILE)
+
+
 # ── Core subscriber ─────────────────────────────────────────────────
 
 def _build_kernel_transition_subject(event_type: str) -> str:
@@ -77,14 +112,25 @@ def _build_kernel_transition_subject(event_type: str) -> str:
     return f"nexus.kernel.v1.transition.{event_type}"
 
 
-def _build_envelope(
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    """Build the event dict that nats_publisher expects for enqueue.
+def _row_payload(row: dict[str, Any]) -> dict[str, Any]:
+    """Flatten a cascade.events row into the legacy kernel payload shape."""
+    payload = dict(row.get("payload") or {})
+    payload.setdefault("event_id", str(row["event_id"]))
+    payload.setdefault("event_type", "kernel.transition")
+    payload.setdefault("aggregate_type", row.get("aggregate_type"))
+    payload.setdefault("aggregate_id", row.get("aggregate_id"))
+    payload.setdefault("actor", row.get("actor_id"))
+    ts = row.get("event_timestamp")
+    payload.setdefault("timestamp", ts.isoformat() if hasattr(ts, "isoformat") else str(ts or ""))
+    payload.setdefault(
+        "causation_id",
+        str(row["causation_id"]) if row.get("causation_id") else None,
+    )
+    return payload
 
-    Returns a flat dict matching cascade's event format so the
-    existing ``try_enqueue_event()`` adapter can wrap it.
-    """
+
+def _build_envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    """Build the event dict that nats_publisher expects for enqueue."""
     return {
         "id": payload["event_id"],
         "type": payload["event_type"],
@@ -99,12 +145,82 @@ def _build_envelope(
     }
 
 
+def _publish_row(row: dict[str, Any]) -> None:
+    payload = _row_payload(row)
+    event_type = payload.get("event_type", "unknown")
+    subject = _build_kernel_transition_subject(event_type)
+
+    print(f"[kernel_subscriber] Transition committed: "
+          f"{event_type} ({payload.get('event_id', '?')})")
+
+    try:
+        from nats_publisher import enqueue_publish, publish_failure_event
+        from nats_envelope.envelope import CanonicalEnvelope, Classification
+
+        event_dict = _build_envelope(payload)
+
+        # ── D-T19-1: enforce identity, no self-correlation ──
+        # WorkRequest transitions MUST carry correlation_id (the WR identity)
+        # and causation_id (the conduit event that caused this transition).
+        correlation_id = payload.get("correlation_id")
+        causation_id = payload.get("causation_id")
+        if event_type.startswith("work_request.") and not correlation_id:
+            print(
+                f"[kernel_subscriber] SCHEMA VIOLATION: "
+                f"WorkRequest event {event_type} "
+                f"({payload.get('event_id', '?')}) missing "
+                f"correlation_id — rejecting (no self-correlation)",
+                file=sys.stderr,
+            )
+            publish_failure_event(
+                "watchdog",
+                f"WorkRequest event {event_type} missing correlation_id",
+                aggregate_id=payload.get("aggregate_id"),
+                causation_id=causation_id,
+            )
+            return
+        if event_type.startswith("work_request.") and not causation_id:
+            print(
+                f"[kernel_subscriber] SCHEMA VIOLATION: "
+                f"WorkRequest event {event_type} "
+                f"({payload.get('event_id', '?')}) missing "
+                f"causation_id — rejecting (no self-correlation)",
+                file=sys.stderr,
+            )
+            publish_failure_event(
+                "watchdog",
+                f"WorkRequest event {event_type} missing causation_id",
+                aggregate_id=payload.get("aggregate_id"),
+                correlation_id=correlation_id,
+            )
+            return
+
+        envelope = CanonicalEnvelope(
+            event_id=payload.get("event_id", ""),
+            event_type=event_type,
+            occurred_at=payload.get("timestamp", ""),
+            origin_component="kernel",
+            domain="kernel",
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+            classification=Classification.INTERNAL,
+            subject=subject,
+            payload=event_dict,
+        )
+        enqueue_publish(subject, envelope)
+    except ImportError as e:
+        print(f"[kernel_subscriber] Enqueue import error: {e}", file=sys.stderr)
+        print(f"[kernel_subscriber] [EVENT] {subject}")
+        print(json.dumps(payload, indent=2))
+    except Exception as e:
+        print(f"[kernel_subscriber] Enqueue error: {e}", file=sys.stderr)
+
+
 def run_kernel_subscriber() -> None:
-    """Main loop: connect to PostgreSQL, LISTEN, and publish over NATS."""
-    # ── Import optional deps with helpful error messages ──
+    """Main loop: poll cascade.events and publish over NATS."""
     try:
         import psycopg2
-        import psycopg2.extensions
+        import psycopg2.extras
     except ImportError:
         print(
             "[kernel_subscriber] FATAL: psycopg2 is not installed.\n"
@@ -114,7 +230,6 @@ def run_kernel_subscriber() -> None:
         )
         sys.exit(1)
 
-    # ── Start NATS sidecar (if NATS_URL is configured) ──
     if NATS_URL:
         try:
             from nats_publisher import start_nats_sidecar
@@ -129,124 +244,59 @@ def run_kernel_subscriber() -> None:
               "printed to stdout only",
               file=sys.stderr)
 
-    # ── Connect to PostgreSQL ──
     conn = psycopg2.connect(DATABASE_URL)
     conn.set_isolation_level(
         psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
     )
-    cur = conn.cursor()
-    cur.execute(f"LISTEN {LISTEN_CHANNEL};")
-    print(f"[kernel_subscriber] Listening on channel "
-          f"'{LISTEN_CHANNEL}' — waiting for kernel transitions...")
 
-    # ── Main notification loop ──
+    last_sequence, processed_ids = read_offset()
+    processed_set = set(processed_ids)
+
+    print(f"[kernel_subscriber] Polling cascade.events every {POLL_INTERVAL}s "
+          f"for {EVENT_TYPE} from sequence {last_sequence}; offset={OFFSET_FILE}")
+
     try:
         while _running:
-            # Poll PostgreSQL connection for incoming notifications.
-            # Without select() + conn.poll(), conn.notifies stays empty.
-            ready = select.select([conn], [], [], 0.5)
-            if ready[0]:
-                conn.poll()
-            while conn.notifies:
-                notify = conn.notifies.pop(0)
+            with conn.cursor(
+                cursor_factory=psycopg2.extras.RealDictCursor
+            ) as cur:
+                cur.execute(
+                    """
+                    SELECT event_id, event_type, source, event_timestamp,
+                           payload, aggregate_type, aggregate_id,
+                           actor_type, actor_id, causation_id,
+                           caused_by_event_type, sequence_number
+                      FROM cascade.events
+                     WHERE sequence_number > %s
+                       AND event_type = %s
+                     ORDER BY sequence_number
+                     LIMIT %s
+                    """,
+                    (last_sequence, EVENT_TYPE, BATCH_SIZE),
+                )
+                rows = cur.fetchall()
+
+            if not rows:
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            for row in rows:
+                event_id = str(row["event_id"])
+                if event_id in processed_set:
+                    last_sequence = int(row["sequence_number"])
+                    continue
                 try:
-                    payload: dict[str, Any] = json.loads(notify.payload)
-                    event_type = payload.get("event_type", "unknown")
-                    subject = _build_kernel_transition_subject(event_type)
+                    _publish_row(dict(row))
+                except Exception as e:
+                    print(f"[kernel_subscriber] row error: {e}", file=sys.stderr)
+                processed_set.add(event_id)
+                last_sequence = int(row["sequence_number"])
 
-                    print(f"[kernel_subscriber] Transition committed: "
-                          f"{event_type} ({payload.get('event_id', '?')})")
-
-                    # ── Build a CanonicalEnvelope and publish directly ──
-                    # We use enqueue_publish() instead of try_enqueue_event()
-                    # to control the subject namespace. try_enqueue_event
-                    # routes through cascade's workflow subject mapper,
-                    # which would turn kernel events into cascade subjects
-                    # (nexus.cascade.v1.workflow.*). Kernel events must
-                    # stay in the kernel namespace (nexus.kernel.v1.transition.*).
-                    try:
-                        from nats_publisher import enqueue_publish, publish_failure_event
-                        from nats_envelope.envelope import CanonicalEnvelope, Classification
-
-                        event_dict = _build_envelope(payload)
-
-                        # ── D-T19-1: enforce identity, no self-correlation ──
-                        # WorkRequest transitions MUST carry correlation_id
-                        # (the WR identity) and causation_id (the conduit event
-                        # that caused this transition). The retired legacy
-                        # conduit.notify_work_request_event path emitted these as
-                        # NULL, which the old `or event_id` fallback masked by
-                        # self-correlating. Reject instead of self-correlating.
-                        # NOTE: non-WR kernel events (observation.captured, etc.)
-                        # intentionally pass correlation_id=None until their
-                        # families get correlation wired (out of D-T19-1 scope).
-                        correlation_id = payload.get("correlation_id")
-                        causation_id = payload.get("causation_id")
-                        if event_type.startswith("work_request.") and not correlation_id:
-                            print(
-                                f"[kernel_subscriber] SCHEMA VIOLATION: "
-                                f"WorkRequest event {event_type} "
-                                f"({payload.get('event_id', '?')}) missing "
-                                f"correlation_id — rejecting (no self-correlation)",
-                                file=sys.stderr,
-                            )
-                            # D-T19 item 5: refusal is observable on the canonical channel.
-                            publish_failure_event(
-                                "watchdog",
-                                f"WorkRequest event {event_type} missing correlation_id",
-                                aggregate_id=payload.get("aggregate_id"),
-                                causation_id=causation_id,
-                            )
-                            continue
-                        if event_type.startswith("work_request.") and not causation_id:
-                            print(
-                                f"[kernel_subscriber] SCHEMA VIOLATION: "
-                                f"WorkRequest event {event_type} "
-                                f"({payload.get('event_id', '?')}) missing "
-                                f"causation_id — rejecting (no self-correlation)",
-                                file=sys.stderr,
-                            )
-                            # D-T19 item 5: refusal is observable on the canonical channel.
-                            publish_failure_event(
-                                "watchdog",
-                                f"WorkRequest event {event_type} missing causation_id",
-                                aggregate_id=payload.get("aggregate_id"),
-                                correlation_id=correlation_id,
-                            )
-                            continue
-
-                        envelope = CanonicalEnvelope(
-                            event_id=payload.get("event_id", ""),
-                            event_type=event_type,
-                            occurred_at=payload.get("timestamp", ""),
-                            origin_component="kernel",
-                            domain="kernel",
-                            correlation_id=correlation_id,
-                            causation_id=causation_id,
-                            classification=Classification.INTERNAL,
-                            subject=subject,
-                            payload=event_dict,
-                        )
-                        enqueue_publish(subject, envelope)
-                    except ImportError as e:
-                        # Fallback: print to stdout
-                        print(f"[kernel_subscriber] Enqueue import error: {e}",
-                              file=sys.stderr)
-                        print(f"[kernel_subscriber] [EVENT] {subject}")
-                        print(json.dumps(payload, indent=2))
-                    except Exception as e:
-                        print(f"[kernel_subscriber] Enqueue error: {e}",
-                              file=sys.stderr)
-
-                except json.JSONDecodeError as e:
-                    print(f"[kernel_subscriber] Invalid NOTIFY payload: "
-                          f"{e}", file=sys.stderr)
+            write_offset(last_sequence, list(processed_set))
     finally:
-        cur.close()
         conn.close()
         print("[kernel_subscriber] Connection closed")
 
-        # ── Stop NATS sidecar ──
         if NATS_URL:
             try:
                 from nats_publisher import stop_nats_sidecar
@@ -257,7 +307,7 @@ def run_kernel_subscriber() -> None:
 
 def main() -> None:
     """Entry point."""
-    print("[kernel_subscriber] Starting PostgreSQL Kernel Subscriber...")
+    print("[kernel_subscriber] Starting cascade.events Kernel Subscriber...")
     run_kernel_subscriber()
 
 
