@@ -16,8 +16,10 @@ pin the replacement path:
   - a failed reconnect attempt is retried with backoff instead of stopping
     the poller on a closed connection.
 
-The live tests need PostgreSQL with ``duality.session_events`` (V113/V227);
-they skip when psycopg2 or the database is unavailable.
+The reconnect retry is also covered hermetically (no database) so the Sonar
+coverage report sees the poll loop. The live tests need PostgreSQL with
+``duality.session_events`` (V113/V227); they skip when psycopg2 or the
+database is unavailable.
 
 Run: python3 -m pytest python/cascade/test_interactive_turn_subscriber_cascade_poll.py -v
 """
@@ -107,6 +109,162 @@ class ConnectionFaultClassificationTest(unittest.TestCase):
         err.pgcode = "42703"  # UndefinedColumn
         self.assertFalse(its._pg_connection_dead(err))
         self.assertFalse(its._pg_connection_dead(RuntimeError("unrelated")))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Poller loop (hermetic — no database)
+# ═══════════════════════════════════════════════════════════════════════
+
+class _FakeConn:
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self.closed = False
+        self.rows = rows or []
+
+    def close(self) -> None:
+        self.closed = True
+
+    def cursor(self, cursor_factory=None):
+        conn = self
+
+        class _Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params):
+                conn.last_query = (sql, params)
+
+            def fetchall(self):
+                return list(conn.rows)
+
+        return _Cursor()
+
+
+class HermeticPollerLoopTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._saved = (
+            its.OFFSET_FILE,
+            its._shutdown,
+            its.POLL_INTERVAL,
+            its._POLL_RECONNECT_BASE_S,
+            its._POLL_RECONNECT_MAX_S,
+        )
+        self._tmp = tempfile.TemporaryDirectory()
+        its.OFFSET_FILE = os.path.join(self._tmp.name, "offset.json")
+        its._shutdown = asyncio.Event()
+        its.POLL_INTERVAL = 0.01
+        its._POLL_RECONNECT_BASE_S = 0.02
+        its._POLL_RECONNECT_MAX_S = 0.05
+
+    async def asyncTearDown(self):
+        (
+            its.OFFSET_FILE,
+            its._shutdown,
+            its.POLL_INTERVAL,
+            its._POLL_RECONNECT_BASE_S,
+            its._POLL_RECONNECT_MAX_S,
+        ) = self._saved
+        self._tmp.cleanup()
+
+    async def _stop(self, task: asyncio.Task) -> None:
+        its._shutdown.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
+    async def test_retries_reconnect_with_backoff_after_failure(self):
+        attempts: list[float] = []
+        initial, replacement = _FakeConn(), _FakeConn()
+
+        def flaky_connect():
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                raise OSError("simulated reconnect failure")
+            return replacement
+
+        async def dispatch(nc, conn, thread_id, seq):
+            return None
+
+        poller = its._CascadeEventPoller(
+            initial, object(), dispatch, connect=flaky_connect,
+        )
+        fetch_calls = 0
+
+        def fake_fetch():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                raise ConnectionError("poller connection is closed")
+            return []
+
+        poller._fetch = fake_fetch  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if poller.reconnect_count >= 1 and fetch_calls >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(poller.reconnect_count, 1)
+            self.assertGreaterEqual(
+                len(attempts), 2, "poller did not retry after reconnect failure",
+            )
+            self.assertGreaterEqual(
+                attempts[1] - attempts[0],
+                its._POLL_RECONNECT_BASE_S * 0.5,
+                "poller did not back off before retrying reconnect",
+            )
+            self.assertIs(poller.conn, replacement)
+            self.assertTrue(initial.closed)
+        finally:
+            await self._stop(task)
+
+    async def test_dispatches_row_and_persists_offset(self):
+        conn = _FakeConn(rows=[{
+            "event_id": "evt-1",
+            "payload": json.dumps({"thread_id": "thread-1", "seq": 7}),
+            "sequence_number": 11,
+        }])
+        dispatched: list[tuple[str, int]] = []
+
+        async def dispatch(nc, c, thread_id, seq):
+            dispatched.append((str(thread_id), int(seq)))
+
+        poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        fetch_calls = 0
+        original_fetch = poller._fetch
+
+        def fetch_then_idle():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                return original_fetch()
+            return []
+
+        poller._fetch = fetch_then_idle  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if dispatched and os.path.exists(its.OFFSET_FILE):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(dispatched, [("thread-1", 7)])
+            self.assertEqual(poller.processed_count, 1)
+            self.assertEqual(its.read_offset(), (11, ["evt-1"]))
+            self.assertIn("evt-1", poller.processed_set)
+        finally:
+            await self._stop(task)
+
+    async def test_fetch_with_closed_connection_is_connection_fault(self):
+        poller = its._CascadeEventPoller(_FakeConn(), object(),
+                                         lambda *a: asyncio.sleep(0))
+        poller.close()
+        with self.assertRaises(ConnectionError):
+            poller._fetch()
+        self.assertTrue(its._pg_connection_dead(ConnectionError("closed")))
 
 
 # ═══════════════════════════════════════════════════════════════════════

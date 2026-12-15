@@ -113,6 +113,23 @@ jobs:
             exit 1
           fi
 
+      - name: Generate cascade poll coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/cascade is product code in sonar.sources with no coverage
+        # report, so every changed line counted as uncovered new code. The
+        # hermetic poller tests run without PostgreSQL; the live class skips
+        # when the database is unavailable.
+        run: |
+          mkdir -p coverage
+          python3 -m pytest python/cascade/test_interactive_turn_subscriber_cascade_poll.py \
+            --cov=cascade.interactive_turn_subscriber \
+            --cov-report=xml:coverage/python-cascade.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-cascade.xml ]; then
+            echo "::error::coverage/python-cascade.xml missing or empty — Sonar would record no cascade coverage"
+            exit 1
+          fi
+
       - name: Generate rover coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # python/rover is product code in sonar.sources but had no coverage
