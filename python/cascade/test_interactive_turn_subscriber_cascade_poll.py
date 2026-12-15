@@ -239,14 +239,14 @@ class HermeticPollerLoopTest(unittest.IsolatedAsyncioTestCase):
             dispatched.append((str(thread_id), int(seq)))
 
         poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        initialized_rows = list(conn.rows)
         fetch_calls = 0
-        original_fetch = poller._fetch
 
         def fetch_then_idle():
             nonlocal fetch_calls
             fetch_calls += 1
             if fetch_calls == 1:
-                return original_fetch()
+                return initialized_rows
             return []
 
         poller._fetch = fetch_then_idle  # type: ignore[method-assign]
@@ -564,14 +564,14 @@ class CrashSafeCursorTest(HermeticPollerLoopTest):
                 observed_during_row2.append(its.read_offset())
 
         poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        initialized_rows = list(conn.rows)
         fetch_calls = 0
-        original_fetch = poller._fetch
 
         def fetch_then_idle():
             nonlocal fetch_calls
             fetch_calls += 1
             if fetch_calls == 1:
-                return original_fetch()
+                return initialized_rows
             return []
 
         poller._fetch = fetch_then_idle  # type: ignore[method-assign]
@@ -626,14 +626,14 @@ class RetryAndDeadLetterTest(HermeticPollerLoopTest):
                 raise OSError("transient dispatch failure")
 
         poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        initialized_rows = list(conn.rows)
         fetch_calls = 0
-        original_fetch = poller._fetch
 
         def fetch_then_idle():
             nonlocal fetch_calls
             fetch_calls += 1
             if fetch_calls == 1:
-                return original_fetch()
+                return initialized_rows
             return []
 
         poller._fetch = fetch_then_idle  # type: ignore[method-assign]
@@ -666,14 +666,14 @@ class RetryAndDeadLetterTest(HermeticPollerLoopTest):
             raise RuntimeError("permanent dispatch failure")
 
         poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        initialized_rows = list(conn.rows)
         fetch_calls = 0
-        original_fetch = poller._fetch
 
         def fetch_then_idle():
             nonlocal fetch_calls
             fetch_calls += 1
             if fetch_calls == 1:
-                return original_fetch()
+                return initialized_rows
             return []
 
         poller._fetch = fetch_then_idle  # type: ignore[method-assign]

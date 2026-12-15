@@ -342,9 +342,9 @@ class _CascadeEventPoller:
                 pass
 
     def _fetch(self) -> list[dict[str, Any]]:
-        import psycopg2.extras
         if self.conn is None:
             raise ConnectionError("poller connection is closed")
+        import psycopg2.extras
         with self.conn.cursor(
             cursor_factory=psycopg2.extras.RealDictCursor
         ) as cur:
