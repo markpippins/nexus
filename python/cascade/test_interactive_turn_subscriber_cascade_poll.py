@@ -146,25 +146,31 @@ class HermeticPollerLoopTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._saved = (
             its.OFFSET_FILE,
+            its.DEAD_LETTER_FILE,
             its._shutdown,
             its.POLL_INTERVAL,
             its._POLL_RECONNECT_BASE_S,
             its._POLL_RECONNECT_MAX_S,
+            its._POLL_ROW_RETRY_DELAY_S,
         )
         self._tmp = tempfile.TemporaryDirectory()
         its.OFFSET_FILE = os.path.join(self._tmp.name, "offset.json")
+        its.DEAD_LETTER_FILE = os.path.join(self._tmp.name, "deadletter.json")
         its._shutdown = asyncio.Event()
         its.POLL_INTERVAL = 0.01
         its._POLL_RECONNECT_BASE_S = 0.02
         its._POLL_RECONNECT_MAX_S = 0.05
+        its._POLL_ROW_RETRY_DELAY_S = 0.0
 
     async def asyncTearDown(self):
         (
             its.OFFSET_FILE,
+            its.DEAD_LETTER_FILE,
             its._shutdown,
             its.POLL_INTERVAL,
             its._POLL_RECONNECT_BASE_S,
             its._POLL_RECONNECT_MAX_S,
+            its._POLL_ROW_RETRY_DELAY_S,
         ) = self._saved
         self._tmp.cleanup()
 
@@ -602,6 +608,194 @@ class CrashSafeCursorTest(HermeticPollerLoopTest):
         finally:
             its.SEEN_CAP = saved_cap
 
+
+
+class RetryAndDeadLetterTest(HermeticPollerLoopTest):
+    async def test_dispatch_fails_once_then_succeeds(self):
+        conn = _FakeConn(rows=[{
+            "event_id": "evt-1",
+            "payload": json.dumps({"thread_id": "thread-1", "seq": 7}),
+            "sequence_number": 11,
+        }])
+        attempts = 0
+
+        async def dispatch(nc, c, thread_id, seq):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError("transient dispatch failure")
+
+        poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        fetch_calls = 0
+        original_fetch = poller._fetch
+
+        def fetch_then_idle():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                return original_fetch()
+            return []
+
+        poller._fetch = fetch_then_idle  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if poller.processed_count == 1 and os.path.exists(its.OFFSET_FILE):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(attempts, 2)
+            self.assertEqual(poller.processed_count, 1)
+            self.assertEqual(poller.dispatch_failures, 0)
+            self.assertEqual(its.read_dead_letters(), [])
+            self.assertEqual(its.read_offset(), (11, ["evt-1"]))
+        finally:
+            await self._stop(task)
+
+    async def test_dispatch_fails_all_attempts_records_dead_letter(self):
+        conn = _FakeConn(rows=[{
+            "event_id": "evt-2",
+            "payload": json.dumps({"thread_id": "thread-2", "seq": 8}),
+            "sequence_number": 12,
+        }])
+        attempts = 0
+
+        async def dispatch(nc, c, thread_id, seq):
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("permanent dispatch failure")
+
+        poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        fetch_calls = 0
+        original_fetch = poller._fetch
+
+        def fetch_then_idle():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                return original_fetch()
+            return []
+
+        poller._fetch = fetch_then_idle  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if poller.dispatch_failures == 1 and os.path.exists(its.OFFSET_FILE):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(attempts, its._POLL_ROW_MAX_ATTEMPTS)
+            self.assertEqual(poller.dispatch_failures, 1)
+            letters = its.read_dead_letters()
+            self.assertEqual(len(letters), 1)
+            self.assertEqual(letters[0]["event_id"], "evt-2")
+            self.assertEqual(letters[0]["sequence_number"], 12)
+            self.assertIn("permanent dispatch failure", letters[0]["error"])
+            # Cursor still advances and the event is marked processed.
+            self.assertEqual(its.read_offset()[0], 12)
+            self.assertIn("evt-2", poller.processed_set)
+        finally:
+            await self._stop(task)
+
+    def test_dead_letter_cap_keeps_newest_entries(self):
+        saved = (its.DEAD_LETTER_FILE, its.DEAD_LETTER_CAP)
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                its.DEAD_LETTER_FILE = os.path.join(tmp, "deadletter.json")
+                its.DEAD_LETTER_CAP = 2
+                for n in range(1, 4):
+                    its._record_dead_letter(f"evt-{n}", n, "boom")
+                letters = its.read_dead_letters()
+                self.assertEqual([x["event_id"] for x in letters], ["evt-2", "evt-3"])
+            finally:
+                its.DEAD_LETTER_FILE, its.DEAD_LETTER_CAP = saved
+
+    async def test_poll_errors_and_health_counters(self):
+        conn = _FakeConn()
+        calls = 0
+
+        def flaky_fetch():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("statement failed")
+            return []
+
+        poller = its._CascadeEventPoller(conn, object(), lambda *a: None)
+        poller._fetch = flaky_fetch  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if poller.poll_errors >= 1 and calls >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            h = poller.health()
+            self.assertEqual(
+                set(h), {
+                    "processed_count", "reconnect_count", "poll_errors",
+                    "dispatch_failures", "last_sequence",
+                },
+            )
+            self.assertGreaterEqual(h["poll_errors"], 1)
+            self.assertEqual(h["processed_count"], 0)
+        finally:
+            await self._stop(task)
+
+
+class SingletonAndConnectTest(unittest.TestCase):
+    class _Cursor:
+        def __init__(self, value):
+            self.value = value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql):
+            self.sql = sql
+
+        def fetchone(self):
+            return (self.value,)
+
+    class _Conn:
+        def __init__(self, value):
+            self.value = value
+
+        def cursor(self):
+            return SingletonAndConnectTest._Cursor(self.value)
+
+    def test_singleton_lock_acquired_and_refused(self):
+        self.assertTrue(its._acquire_poller_singleton_lock(self._Conn(True)))
+        self.assertFalse(its._acquire_poller_singleton_lock(self._Conn(False)))
+
+    def test_connect_pg_poll_sets_timeouts_and_keepalives(self):
+        if psycopg2 is None:
+            self.skipTest("psycopg2 unavailable")
+        captured: dict = {}
+        orig = psycopg2.connect
+
+        class _Fake:
+            def set_isolation_level(self, level):
+                self.level = level
+
+        def fake_connect(dsn, **kwargs):
+            captured["dsn"] = dsn
+            captured.update(kwargs)
+            return _Fake()
+
+        psycopg2.connect = fake_connect
+        try:
+            its._connect_pg_poll()
+        finally:
+            psycopg2.connect = orig
+        self.assertEqual(captured["connect_timeout"], 10)
+        self.assertEqual(captured["keepalives"], 1)
+        self.assertEqual(captured["keepalives_idle"], 30)
+        self.assertEqual(captured["keepalives_interval"], 10)
+        self.assertEqual(captured["keepalives_count"], 5)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

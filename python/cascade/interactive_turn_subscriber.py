@@ -95,6 +95,17 @@ PG_APPLICATION_NAME = os.getenv(
 )
 _POLL_RECONNECT_BASE_S = 1.0
 _POLL_RECONNECT_MAX_S = 30.0
+_POLL_ROW_MAX_ATTEMPTS = 3
+_POLL_ROW_RETRY_DELAY_S = 0.5
+_HEALTH_LOG_INTERVAL_S = 60.0
+DEAD_LETTER_CAP = 500
+DEAD_LETTER_FILE = os.getenv(
+    "CASCADE_DEAD_LETTER_FILE",
+    OFFSET_FILE + ".deadletter.json",
+)
+_POLL_SINGLETON_LOCK_SQL = (
+    "SELECT pg_try_advisory_lock(hashtext('cascade-interactive-turn-poller'))"
+)
 
 
 def read_offset() -> tuple[int, list[str]]:
@@ -143,6 +154,55 @@ def write_offset(last_sequence: int, processed_ids: list[str]) -> None:
     os.replace(tmp, OFFSET_FILE)
 
 
+def read_dead_letters() -> list[dict[str, Any]]:
+    """Return dead-letter entries (oldest-to-newest), or [] when absent/invalid."""
+    try:
+        with open(DEAD_LETTER_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        return []
+
+
+def _record_dead_letter(
+    event_id: str, sequence_number: int, error: BaseException | str,
+) -> None:
+    """Persist a wakeup that failed all attempts, capped to the newest entries.
+
+    The dead-letter file is the durable record that a wakeup was lost, so a
+    skip is visible data rather than a log line that scrolls away. It is
+    best-effort: a write failure must not stop the poll loop.
+    """
+    entries = read_dead_letters()
+    entries.append({
+        "event_id": str(event_id),
+        "sequence_number": int(sequence_number),
+        "error": str(error)[:500],
+        "failed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    })
+    entries = entries[-DEAD_LETTER_CAP:]
+    tmp = f"{DEAD_LETTER_FILE}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(entries, fh)
+        os.replace(tmp, DEAD_LETTER_FILE)
+    except Exception as e:  # noqa: BLE001 — recording must not break polling
+        _log("Failed to write dead-letter record for %s: %s", event_id, e)
+
+
+def _acquire_poller_singleton_lock(pg_conn: Any) -> bool:
+    """Try to take the single-instance advisory lock for the poll loop.
+
+    The offset file is single-process state, so a second subscriber must not
+    start polling the same stream. The Postgres session advisory lock is
+    released automatically when the connection closes.
+    """
+    with pg_conn.cursor() as cur:
+        cur.execute(_POLL_SINGLETON_LOCK_SQL)
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
 def _connect_pg_poll() -> Any:
     """Open an autocommit connection for polling cascade.events."""
     try:
@@ -154,6 +214,11 @@ def _connect_pg_poll() -> Any:
     conn = psycopg2.connect(
         DATABASE_URL,
         application_name=PG_APPLICATION_NAME,
+        connect_timeout=10,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
     )
     conn.set_isolation_level(
         psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
@@ -198,12 +263,12 @@ class _CascadeEventPoller:
         self.connect = connect or _connect_pg_poll
         self.processed_count = 0
         self.reconnect_count = 0
+        self.poll_errors = 0
+        self.dispatch_failures = 0
+        self._last_health_log = time.monotonic()
         if processed_ids:
             # Preserve order when given an ordered list/tuple; cap to newest SEEN_CAP.
-            if isinstance(processed_ids, set):
-                initial = list(processed_ids)
-            else:
-                initial = list(processed_ids)
+            initial = list(processed_ids)
             for raw in initial[-SEEN_CAP:]:
                 event_id = str(raw)
                 if event_id in self._processed_members:
@@ -246,6 +311,28 @@ class _CascadeEventPoller:
         """Processed event ids in oldest-to-newest order."""
         return list(self._processed_order)
 
+    def health(self) -> dict[str, int]:
+        """Return the poller's observable counters for health checks."""
+        return {
+            "processed_count": self.processed_count,
+            "reconnect_count": self.reconnect_count,
+            "poll_errors": self.poll_errors,
+            "dispatch_failures": self.dispatch_failures,
+            "last_sequence": self.last_sequence,
+        }
+
+    def _maybe_log_health(self) -> None:
+        now = time.monotonic()
+        if now - self._last_health_log < _HEALTH_LOG_INTERVAL_S:
+            return
+        self._last_health_log = now
+        h = self.health()
+        _log(
+            "health: processed=%d reconnects=%d poll_errors=%d dispatch_failures=%d last_sequence=%d",
+            h["processed_count"], h["reconnect_count"], h["poll_errors"],
+            h["dispatch_failures"], h["last_sequence"],
+        )
+
     def close(self) -> None:
         conn, self.conn = self.conn, None
         if conn is not None:
@@ -283,67 +370,89 @@ class _CascadeEventPoller:
             raise
         self.reconnect_count += 1
 
+    async def _process_row(self, row: dict[str, Any]) -> None:
+        """Dispatch one cascade.events row with bounded retry and dead-lettering."""
+        event_id = str(row["event_id"])
+        last_error: BaseException | None = None
+        if event_id not in self._processed_members:
+            for attempt in range(1, _POLL_ROW_MAX_ATTEMPTS + 1):
+                try:
+                    payload = row["payload"]
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    payload = payload or {}
+                    thread_id = payload.get("thread_id")
+                    seq = payload.get("seq")
+                    if thread_id and seq is not None:
+                        _log(
+                            "cascade.events: session-event (thread=%s seq=%s)",
+                            str(thread_id)[:8], seq,
+                        )
+                        await self.dispatch(
+                            self.nc, self.conn, str(thread_id), int(seq),
+                        )
+                        self.processed_count += 1
+                    last_error = None
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last_error = e
+                    if attempt < _POLL_ROW_MAX_ATTEMPTS:
+                        _log(
+                            "Error processing cascade.events row %s (attempt %d/%d): %s — retrying",
+                            event_id, attempt, _POLL_ROW_MAX_ATTEMPTS, e,
+                        )
+                        await asyncio.sleep(_POLL_ROW_RETRY_DELAY_S)
+            if last_error is not None:
+                self.dispatch_failures += 1
+                _log(
+                    "cascade.events row %s failed after %d attempts: %s",
+                    event_id, _POLL_ROW_MAX_ATTEMPTS, last_error,
+                )
+                import traceback
+                _log("".join(traceback.format_exception(last_error)))
+                _record_dead_letter(
+                    event_id, int(row["sequence_number"]), last_error,
+                )
+        self._remember_processed(event_id)
+        self.last_sequence = int(row["sequence_number"])
+        # Persist cursor after EACH row so a crash mid-batch does not
+        # replay already-handled rows on restart.
+        write_offset(self.last_sequence, self._processed_ids())
+
     async def run(self) -> None:  # noqa: C901
         backoff = _POLL_RECONNECT_BASE_S
         while not _shutdown.is_set():
             if self.conn is None:
                 try:
-                    self._reconnect()
+                    await asyncio.to_thread(self._reconnect)
                     _log("cascade.events reconnected (reconnect #%d)",
                          self.reconnect_count)
                     backoff = _POLL_RECONNECT_BASE_S
                 except Exception as re:  # noqa: BLE001
+                    self.poll_errors += 1
                     _log("cascade.events reconnect failed: %s", re)
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, _POLL_RECONNECT_MAX_S)
                     continue
             try:
-                rows = self._fetch()
+                rows = await asyncio.to_thread(self._fetch)
                 backoff = _POLL_RECONNECT_BASE_S
                 if not rows:
+                    self._maybe_log_health()
                     await asyncio.sleep(POLL_INTERVAL)
                     continue
                 for row in rows:
-                    event_id = str(row["event_id"])
-                    try:
-                        if event_id not in self._processed_members:
-                            payload = row["payload"]
-                            if isinstance(payload, str):
-                                payload = json.loads(payload)
-                            payload = payload or {}
-                            thread_id = payload.get("thread_id")
-                            seq = payload.get("seq")
-                            if thread_id and seq is not None:
-                                _log(
-                                    "cascade.events: session-event (thread=%s seq=%s)",
-                                    str(thread_id)[:8], seq,
-                                )
-                                await self.dispatch(
-                                    self.nc, self.conn, str(thread_id), int(seq),
-                                )
-                                self.processed_count += 1
-                    except Exception as e:
-                        _log("Error processing cascade.events row %s: %s", event_id, e)
-                        import traceback
-                        _log(traceback.format_exc())
-                    self._remember_processed(event_id)
-                    self.last_sequence = int(row["sequence_number"])
-                    # Persist cursor after EACH row so a crash mid-batch does not
-                    # replay already-handled rows on restart.
-                    write_offset(self.last_sequence, self._processed_ids())
+                    await self._process_row(row)
+                    self._maybe_log_health()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self.poll_errors += 1
                 if _pg_connection_dead(e):
                     _log("cascade.events connection lost (%s) — reconnecting", e)
-                    try:
-                        self._reconnect()
-                        _log("cascade.events reconnected (reconnect #%d)",
-                             self.reconnect_count)
-                        backoff = _POLL_RECONNECT_BASE_S
-                        continue
-                    except Exception as re:  # noqa: BLE001
-                        _log("cascade.events reconnect failed: %s", re)
+                    self.close()
                 else:
                     _log("cascade.events poll error: %s", e)
                 await asyncio.sleep(backoff)
@@ -994,7 +1103,7 @@ def _compose_failure_detail(
     return detail
 
 
-def _invoke_agent_harness(
+async def _invoke_agent_harness(
     role: str,
     prompt: str,
     model: str | None = None,
@@ -1104,7 +1213,7 @@ def _invoke_agent_harness(
                 last_envelope = (json.loads(resp.read()) or {}).get("job", {})
         except Exception as e:
             _log("Job %s poll failed: %s", str(job_id)[:8], e)
-            time.sleep(1.0)
+            await asyncio.sleep(1.0)
             continue
         state = last_envelope.get("state", "")
         if state in terminal_states:
@@ -1117,7 +1226,7 @@ def _invoke_agent_harness(
                     "job_id": job_id,
                 }
             return _result(last_envelope)
-        time.sleep(1.0)
+        await asyncio.sleep(1.0)
 
     # Deadline exceeded — the job never reached terminal. Report honestly
     # as a timeout (exit 124) and preserve the partial output produced so
@@ -1644,7 +1753,7 @@ async def handle_comment_created(
         if backend == "harness":
             # No model override — harness-srv resolves the canonical Tackle
             # execution plan (P1 item 7).
-            result = _invoke_agent_harness(
+            result = await _invoke_agent_harness(
                 role=watch_role,
                 prompt=prompt,
             )
@@ -1822,7 +1931,7 @@ async def _handle_session_event(
     role — the self-reply guard inside handle_comment_created skips it, so no
     dispatch loop. System/thinking roles are skipped up front.
     """
-    event = _fetch_session_event(pg_conn, thread_id, seq)
+    event = await asyncio.to_thread(_fetch_session_event, pg_conn, thread_id, seq)
     if not event:
         return
     if event["event_type"] != "comment.created":
@@ -1892,14 +2001,15 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     # /api/cascade/subscriber-status → pg_stat_activity) can tell whether the
     # subscriber daemon is alive before a user sends a message.
     _log("Connecting to PostgreSQL...")
-    pg_conn = psycopg2.connect(
-        DATABASE_URL,
-        application_name=PG_APPLICATION_NAME,
-    )
-    pg_conn.set_isolation_level(
-        psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
-    )
-    _log("PostgreSQL connected")
+    pg_conn = _connect_pg_poll()
+    if not _acquire_poller_singleton_lock(pg_conn):
+        _log(
+            "FATAL: another cascade interactive-turn subscriber holds the "
+            "poll lock — refusing to start (the offset file is single-process state)"
+        )
+        pg_conn.close()
+        return
+    _log("PostgreSQL connected (poller singleton lock held)")
 
     # ── Poll cascade.events for duality.session.* wakeups ──
     # P2 item 9: the durable event stream is the transport; Assembly comments
