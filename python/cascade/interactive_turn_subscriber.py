@@ -39,7 +39,6 @@ import datetime
 import json
 import os
 import re
-import select
 import signal
 import sys
 import time
@@ -77,6 +76,46 @@ HARNESS_SRV_URL = os.getenv("HARNESS_SRV_URL", "http://localhost:3420")
 ASSEMBLY_URL = os.getenv("ASSEMBLY_URL", "http://localhost:3107")
 NEBULA_URL = os.getenv("NEBULA_URL", "http://localhost:3101")
 FORUM_SLUG = os.getenv("DUALITY_FORUM_SLUG", "duality-sessions")
+
+# ── W1 cascade.events consumer config (V227 architect ruling) ────────
+EVENT_TYPE_PREFIX = "duality.session."
+POLL_INTERVAL = float(os.getenv("CASCADE_POLL_INTERVAL_SECONDS", "1.0"))
+BATCH_SIZE = int(os.getenv("CASCADE_POLL_BATCH_SIZE", "200"))
+SEEN_CAP = 10_000
+OFFSET_FILE = os.getenv(
+    "CASCADE_OFFSET_FILE",
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "interactive_turn_subscriber.offset.json",
+    ),
+)
+
+
+def read_offset() -> tuple[int, list[str]]:
+    """Return (last_sequence, processed_event_ids) from the offset file."""
+    try:
+        with open(OFFSET_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return int(data.get("last_sequence", 0)), list(
+                data.get("processed_ids", [])
+            )
+    except (FileNotFoundError, json.JSONDecodeError, ValueError):
+        return 0, []
+
+
+def write_offset(last_sequence: int, processed_ids: list[str]) -> None:
+    """Persist the cascade.events cursor and processed event ids."""
+    tmp = f"{OFFSET_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "last_sequence": int(last_sequence),
+                "processed_ids": processed_ids[-SEEN_CAP:],
+            },
+            fh,
+        )
+    os.replace(tmp, OFFSET_FILE)
+
 
 # Author-of-record fallback for Assembly projections when the acting role
 # has no Assembly user (inspector C1, post 5d45f921). Legacy behavior
@@ -1588,20 +1627,23 @@ async def _handle_session_event(
 # subscription eliminates the duplicate PG+NATS delivery path (items 5/10).
 
 async def run_interactive_turn_subscriber() -> None:  # noqa: C901
-    """Main loop: connect NATS + DB, LISTEN for session events, dispatch turns.
+    """Main loop: poll cascade.events for session-event wakeups, dispatch turns.
 
     One event source:
-    PostgreSQL LISTEN on ``duality_session_events`` — the durable event
-    stream is the dispatch source (P2 item 9). The /messages endpoint
-    writes a comment.created envelope first and the V113 AFTER INSERT
-    trigger NOTIFYs this channel; the Assembly comment is a projection,
-    not the transport. NATS is publish-only (conversation.turn.requested
-    for freebuff sessions); the legacy assembly.comment.created subscription
-    was removed so there is no second ingress to double-deliver (item 5/10).
+    The durable ``duality.session_events`` stream is the dispatch source
+    (P2 item 9). The /messages endpoint writes a comment.created envelope
+    first; the V113/V227 AFTER INSERT trigger enqueues a wakeup onto
+    ``cascade.events`` (event_type ``duality.session.<event_type>``); this
+    loop polls that bus from a persisted sequence offset, fetches the
+    source row by (thread_id, seq) and dispatches turns. NATS is
+    publish-only (conversation.turn.requested for freebuff sessions); the
+    legacy assembly.comment.created subscription was removed so there is
+    no second ingress to double-deliver (item 5/10).
     """
     try:
         import psycopg2
         import psycopg2.extensions
+        import psycopg2.extras
     except ImportError as e:
         _log("FATAL: %s — install with: pip install psycopg2-binary", e)
         sys.exit(1)
@@ -1626,20 +1668,24 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     )
     _log("PostgreSQL connected")
 
-    # ── LISTEN for session-event inserts (the durable dispatch source) ──
-    # P2 item 9: the event stream is the transport; Assembly comments are a
-    # projection. The V113 AFTER INSERT trigger NOTIFYs this channel with
-    # { thread_id, seq }; we fetch the typed envelope and dispatch from it.
-    #
-    # W1 (plan 8261677): this LISTEN is intentionally retained. The
-    # duality_session_events -> cascade.events event_type mapping has no
-    # architect ruling yet, so the producer stays on pg_notify and this
-    # consumer stays on LISTEN. Remove both only after that ruling.
-    _PG_LISTEN_CHANNEL = "duality_session_events"
-    cur = pg_conn.cursor()
-    cur.execute(f"LISTEN {_PG_LISTEN_CHANNEL};")
-    _log("Listening on PostgreSQL channel '%s' for session events",
-         _PG_LISTEN_CHANNEL)
+    # ── Poll cascade.events for duality.session.* wakeups ──
+    # P2 item 9: the durable event stream is the transport; Assembly comments
+    # are a projection. The V113/V227 AFTER INSERT trigger inserts a wakeup
+    # row onto cascade.events with payload {thread_id, seq, event_key}; we
+    # fetch the typed envelope from duality.session_events and dispatch it.
+    last_sequence, processed_ids = read_offset()
+    processed_set = set(processed_ids)
+    if not os.path.exists(OFFSET_FILE):
+        # First run after conversion: start at the head so historical session
+        # events are not replayed as fresh turns.
+        with pg_conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(MAX(sequence_number), 0) FROM cascade.events"
+            )
+            last_sequence = int(cur.fetchone()[0])
+        write_offset(last_sequence, [])
+    _log("Polling cascade.events every %ss for %s%% from sequence %s; offset=%s",
+         POLL_INTERVAL, EVENT_TYPE_PREFIX, last_sequence, OFFSET_FILE)
 
     # ── Connect to NATS (publish-only: conversation.turn.requested) ──
     _log("Connecting to NATS at %s...", NATS_URL)
@@ -1649,44 +1695,62 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     processed_count = 0
     _log("Forum: %s | Harness: %s", FORUM_SLUG, HARNESS_SRV_URL)
 
-    # ── PG notification polling loop ──
+    # ── cascade.events polling loop ──
 
-    async def poll_pg_notifications() -> None:
-        """Background task: poll PG for trigger notifications."""
-        nonlocal processed_count
+    async def poll_session_events() -> None:
+        """Background task: poll cascade.events for session-event wakeups."""
+        nonlocal processed_count, last_sequence
         while not _shutdown.is_set():
             try:
-                ready = select.select([pg_conn], [], [], 0.5)
-                if ready[0]:
-                    pg_conn.poll()
-                while pg_conn.notifies:
-                    notify = pg_conn.notifies.pop(0)
-                    if notify.channel != _PG_LISTEN_CHANNEL:
-                        continue
+                with pg_conn.cursor(
+                    cursor_factory=psycopg2.extras.RealDictCursor
+                ) as cur:
+                    cur.execute(
+                        """
+                        SELECT event_id, payload, sequence_number
+                          FROM cascade.events
+                         WHERE sequence_number > %s
+                           AND event_type LIKE %s
+                         ORDER BY sequence_number
+                         LIMIT %s
+                        """,
+                        (last_sequence, EVENT_TYPE_PREFIX + "%", BATCH_SIZE),
+                    )
+                    rows = cur.fetchall()
+                if not rows:
+                    await asyncio.sleep(POLL_INTERVAL)
+                    continue
+                for row in rows:
+                    event_id = str(row["event_id"])
                     try:
-                        payload: dict[str, Any] = json.loads(notify.payload)
-                        thread_id = payload.get("thread_id")
-                        seq = payload.get("seq")
-                        if not thread_id or seq is None:
-                            continue
-                        _log("PG NOTIFY: session-event (thread=%s seq=%s)",
-                             str(thread_id)[:8], seq)
-                        await _handle_session_event(
-                            nc, pg_conn, str(thread_id), int(seq),
-                        )
-                        processed_count += 1
-                    except json.JSONDecodeError as e:
-                        _log("Invalid PG payload: %s", e)
+                        if event_id not in processed_set:
+                            payload = row["payload"]
+                            if isinstance(payload, str):
+                                payload = json.loads(payload)
+                            payload = payload or {}
+                            thread_id = payload.get("thread_id")
+                            seq = payload.get("seq")
+                            if thread_id and seq is not None:
+                                _log(
+                                    "cascade.events: session-event (thread=%s seq=%s)",
+                                    str(thread_id)[:8], seq,
+                                )
+                                await _handle_session_event(
+                                    nc, pg_conn, str(thread_id), int(seq),
+                                )
+                                processed_count += 1
+                            processed_set.add(event_id)
                     except Exception as e:
-                        _log("Error processing PG notification: %s", e)
+                        _log("Error processing cascade.events row %s: %s", event_id, e)
                         import traceback
                         _log(traceback.format_exc())
-                await asyncio.sleep(0.1)
+                    last_sequence = int(row["sequence_number"])
+                write_offset(last_sequence, list(processed_set))
             except Exception as e:
-                _log("PG poll error: %s", e)
+                _log("cascade.events poll error: %s", e)
                 await asyncio.sleep(1)
 
-    pg_task = asyncio.create_task(poll_pg_notifications())
+    pg_task = asyncio.create_task(poll_session_events())
 
     # ── Wait for shutdown ──
     try:
@@ -1701,7 +1765,6 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
         except asyncio.CancelledError:
             pass
         await nc.drain()
-        cur.close()
         pg_conn.close()
         _log("Connections closed")
 

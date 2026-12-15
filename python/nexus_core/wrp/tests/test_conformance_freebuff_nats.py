@@ -8,20 +8,19 @@ projection, not the transport):
 
     POST /api/duality/sessions/:id/messages
       → INSERT duality.session_events (comment.created)
-        → trg_session_events_notify → pg_notify('duality_session_events')
-          → interactive_turn_subscriber (PG LISTEN duality_session_events)
+        → trg_session_events_notify → cascade.events (duality.session.comment.created)
+          → interactive_turn_subscriber (polls cascade.events, fetches the row)
             → watch resolution (execution_backend=freebuff)
               → _emit_turn_requested → NATS publish
                 → nexus.duality.v1.conversation.turn.requested
 
 W1 (plan 8261677): the assembly.comment.created producer (trigger
-trg_comment_created, V095) no longer uses pg_notify — it enqueues onto
-cascade.events. The duality_session_events producer above is deliberately
-still on pg_notify: its cascade.events event_type mapping has no architect
-ruling yet, so producer and LISTEN consumer stay paired until one lands.
+trg_comment_created, V095) and the duality_session_events producer
+(trg_session_events_notify, V113/V227, architect ruling 41aa1cc8) both
+enqueue onto cascade.events. No pg_notify producer or PG LISTEN remains.
 
 The interactive_turn_subscriber systemd daemon must be running for
-this test to pass (it LISTENs on the PG channel and publishes to NATS),
+this test to pass (it polls cascade.events and publishes to NATS),
 and assembly-srv must serve the /messages endpoint.
 
 Tested invariants:
@@ -600,13 +599,12 @@ class TestAc0SchemaSmoke(unittest.TestCase):
         self.assertFalse(missing, f"session_events missing columns: {missing}")
 
     def test_trg_session_events_notify_exists(self):
-        """The trg_session_events_notify trigger (V113) must exist — it fires
-        the dispatch channel the subscriber LISTENs on (P2 item 9).
+        """The trg_session_events_notify trigger (V113) must exist — it
+        enqueues the dispatch wakeup onto cascade.events (P2 item 9).
 
-        W1 (plan 8261677): this channel is NOT converted yet. The producer
-        still calls pg_notify pending an architect ruling on its
-        cascade.events event_type mapping; this assertion pins that state so
-        a silent conversion cannot land without the ruling.
+        W1 (plan 8261677): converted by V227 per architect ruling
+        41aa1cc8-3b86-4abc-80f5-f958e6ba7ee4 — event_type is
+        'duality.session.' || NEW.event_type; pg_notify is gone.
         """
         count = _db_scalar(
             "SELECT count(*) FROM pg_trigger "
@@ -622,9 +620,13 @@ class TestAc0SchemaSmoke(unittest.TestCase):
             "  AND p.proname = 'session_events_notify'"
         )
         self.assertIsNotNone(src, "duality.session_events_notify must exist")
-        self.assertIn("pg_notify", (src or "").lower(),
-                      "session-events producer must stay on pg_notify until "
-                      "the duality_session_events mapping ruling exists")
+        live = (src or "").lower()
+        self.assertIn("cascade.events", live,
+                      "session-events producer must enqueue to cascade.events")
+        self.assertNotIn("pg_notify", live,
+                         "session-events producer must not call pg_notify")
+        self.assertIn("'duality.session.'", live,
+                      "session-events producer must use the ruled per-type mapping")
 
     def test_duality_sessions_forum_exists(self):
         """The duality-sessions forum must exist for watch registration."""

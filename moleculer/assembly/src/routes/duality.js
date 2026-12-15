@@ -427,9 +427,10 @@ dualityRouter.get('/turns/:turnId', async (req, res, next) => {
 //             turn.cancelled | watch.status
 //
 // Replay: events with seq > after (when after is given) are replayed
-// immediately; afterwards the stream follows live inserts via PG LISTEN on
-// the duality_session_events channel (fired by the V113 AFTER INSERT
-// trigger). The browser reconnects with after=<last seen seq> — no
+// immediately; afterwards the stream follows live inserts by polling
+// cascade.events (event_type duality.session.* enqueued by the V113/V227
+// AFTER INSERT trigger) and fetching rows from duality.session_events. The
+// browser reconnects with after=<last seen seq> — no
 // full-thread refetch. Assembly REST stays the command + finite-history
 // surface; this endpoint is observation only.
 
@@ -465,11 +466,11 @@ async function fetchEventsAfter(threadId, cursor, limit = 200) {
 }
 
 dualityRouter.get('/sessions/:threadId/events', async (req, res, next) => {
-  let client;
   let heartbeat;
+  let pollTimer = null;
   let closed = false;
-  // Serializes replay + notification handling so lastSeq is always updated
-  // atomically (no interleaved double-send on coalesced notifications).
+  // Serializes replay + cascade-poll handling so lastSeq is always updated
+  // atomically (no interleaved double-send on coalesced wakeups).
   let chain = Promise.resolve();
   let lastSeq = 0;
 
@@ -495,14 +496,19 @@ dualityRouter.get('/sessions/:threadId/events', async (req, res, next) => {
     req.socket.setTimeout(0);
     res.setTimeout(0);
 
-    // Dedicated connection for LISTEN; destroyed on close so no pooled
-    // connection leaks the subscription into unrelated queries.
-    //
-    // W1 (plan 8261677): retained until the duality_session_events ->
-    // cascade.events event_type mapping gets an architect ruling. The V113
-    // producer stays on pg_notify, so this consumer stays on LISTEN.
-    client = await pool.connect();
-    await client.query('LISTEN duality_session_events');
+    // W1 (plan 8261677, V227): the producer now enqueues cascade.events
+    // wakeups (duality.session.<event_type>) per architect ruling
+    // 41aa1cc8; this route polls that bus instead of LISTENing on PG.
+    // Seed the cascade cursor BEFORE replay so an insert between seed and
+    // replay is caught by the poll, not missed.
+    const pollIntervalMs = Number(process.env.CASCADE_POLL_INTERVAL_MS ?? 1000);
+    let lastCascadeSeq = 0;
+    {
+      const seedRes = await pool.query(
+        'SELECT COALESCE(MAX(sequence_number), 0)::bigint AS seq FROM cascade.events'
+      );
+      lastCascadeSeq = Number(seedRes.rows[0].seq);
+    }
 
     // Current max sequence — the resume baseline for this connection.
     const maxRes = await pool.query(
@@ -518,22 +524,44 @@ dualityRouter.get('/sessions/:threadId/events', async (req, res, next) => {
       });
     };
 
-    // ── Live push: PG NOTIFY → fetch rows > lastSeq → write frames ──
-    client.on('notification', (msg) => {
-      if (closed || msg.channel !== 'duality_session_events') return;
-      let payload;
-      try { payload = JSON.parse(msg.payload); } catch { return; }
-      if (payload.thread_id !== threadId) return;
-      enqueue(async () => {
-        if (closed) return;
-        const rows = await fetchEventsAfter(threadId, lastSeq);
-        for (const row of rows) {
-          const env = eventEnvelope(row);
-          sendSse(res, env.eventType, env);
-          lastSeq = Math.max(lastSeq, env.seq);
+    // ── Live push: poll cascade.events → fetch rows > lastSeq → write frames ──
+    const pollCascade = async () => {
+      if (closed) return;
+      try {
+        const pollRes = await pool.query(
+          `SELECT sequence_number, payload
+             FROM cascade.events
+            WHERE sequence_number > $1
+              AND event_type LIKE 'duality.session.%'
+            ORDER BY sequence_number
+            LIMIT 200`,
+          [lastCascadeSeq]
+        );
+        let hit = false;
+        for (const row of pollRes.rows) {
+          lastCascadeSeq = Math.max(lastCascadeSeq, Number(row.sequence_number));
+          let payload;
+          try {
+            payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+          } catch { continue; }
+          if (payload && payload.thread_id === threadId) hit = true;
         }
-      });
-    });
+        if (hit) {
+          enqueue(async () => {
+            if (closed) return;
+            const rows = await fetchEventsAfter(threadId, lastSeq);
+            for (const row of rows) {
+              const env = eventEnvelope(row);
+              sendSse(res, env.eventType, env);
+              lastSeq = Math.max(lastSeq, env.seq);
+            }
+          });
+        }
+      } catch (err) {
+        if (!closed) console.error('[duality-sse] cascade poll error:', err.message);
+      }
+    };
+    pollTimer = setInterval(() => { void pollCascade(); }, pollIntervalMs);
 
     // ── Replay backlog (seq > after), then announce connected ──
     enqueue(async () => {
@@ -565,18 +593,11 @@ dualityRouter.get('/sessions/:threadId/events', async (req, res, next) => {
       if (closed) return;
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
-      if (client) {
-        client.removeAllListeners('notification');
-        // Destroy the dedicated connection so the LISTEN subscription does
-        // not linger on a pooled connection.
-        client.release(true);
-        client = undefined;
-      }
+      if (pollTimer) clearInterval(pollTimer);
     };
     req.on('close', cleanup);
     res.on('error', cleanup);
   } catch (err) {
-    if (client) { try { client.release(true); } catch { /* noop */ } }
     next(err);
   }
 });
