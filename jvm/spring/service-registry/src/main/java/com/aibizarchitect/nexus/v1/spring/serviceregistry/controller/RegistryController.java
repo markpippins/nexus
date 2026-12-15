@@ -68,6 +68,12 @@ public class RegistryController {
         try {
             Service service = registrationService.registerExternalService(registration);
 
+            // A registration is the service announcing that it is alive, so
+            // record it in the status cache now. Without this the service has
+            // no cache entry, and GET /api/v1/status/<name> cannot see it,
+            // until its first heartbeat — a full interval after boot.
+            cacheService.recordHeartbeat(service.getName(), service.getId());
+
             return ResponseEntity.ok(Map.of(
                     "success", true,
                     "message", "Service registered successfully",

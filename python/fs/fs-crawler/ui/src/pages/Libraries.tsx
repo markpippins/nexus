@@ -33,7 +33,6 @@ import {
   Accordion,
   AccordionSummary,
   AccordionDetails,
-  Divider,
 } from '@mui/material'
 import {
   Add as AddIcon,
@@ -45,14 +44,13 @@ import {
   ExpandMore as ExpandMoreIcon,
   CheckCircle as CheckCircleIcon,
   Cancel as CancelIcon,
-  Visibility as VisibilityIcon,
   VisibilityOff as VisibilityOffIcon,
 } from '@mui/icons-material'
 import { useForm, Controller } from 'react-hook-form'
 import { standardSchemaResolver } from '@hookform/resolvers/standard-schema'
 import { z } from 'zod'
 import { useLibraries, useCreateLibrary, useUpdateLibrary, useDeleteLibrary } from '@/hooks/useApi'
-import type { LibraryPath, CreateLibraryPathForm } from '@/types/api'
+import type { LibraryPath } from '@/types/api'
 
 const librarySchema = z.object({
   path: z.string().min(1, 'Path is required'),
@@ -95,8 +93,6 @@ const Libraries: React.FC = () => {
     },
   })
 
-  const watchedPath = watch('path')
-  const watchedName = watch('name')
   const watchedScanEnabled = watch('scan_enabled')
   const watchedDeepScan = watch('deep_scan')
   const watchedAutoDelete = watch('auto_delete_duplicates')

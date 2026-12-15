@@ -45,7 +45,9 @@ function specPathToRoute(p: string): string {
 
 async function check(): Promise<ConformanceResult> {
   if (!fs.existsSync(specPath)) {
-    logger.warn(`[conformance] OpenAPI spec not found at ${specPath} — emit it from typespec/v1/control-edge/`)
+    logger.warn(
+      `[conformance] OpenAPI spec not found at ${specPath} — emit it from typespec/v1/control-edge/`
+    )
     return { ok: true, missing: [], undeclared: [], specPath, checked: true }
   }
 

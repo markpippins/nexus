@@ -44,6 +44,9 @@
 #                          Unit fails by design so pending state stays
 #                          visible until every pin matches; no posts.
 #
+# VERDICT-EXIT: 2 MISSING, 3 PARITY_DRIFT, 4 QUEUED_PENDING are verdicts of a
+# completed check. Do not add OnFailure=: it would fire on every drift episode.
+#
 # Journal signatures:
 #   journalctl --user -u landed-digest-guard.service -n 30
 #   drift+post:  "digest-drift-report: posted incident <id> + change-log entry"

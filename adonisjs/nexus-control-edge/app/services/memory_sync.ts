@@ -71,8 +71,12 @@ export function getMemoryRedis(): Redis {
       healBound = true
       redis.on('ready', () => {
         syncMemory()
-          .then((r) => logger.info(`[memory-sync] auto-sync on Redis ready: ${r.procedures} procedures`))
-          .catch((err: Error) => logger.warn(`[memory-sync] auto-sync on Redis ready failed: ${err.message}`))
+          .then((r) =>
+            logger.info(`[memory-sync] auto-sync on Redis ready: ${r.procedures} procedures`)
+          )
+          .catch((err: Error) =>
+            logger.warn(`[memory-sync] auto-sync on Redis ready failed: ${err.message}`)
+          )
       })
     }
   }

@@ -47,13 +47,13 @@ describe("GoogleSearchService", () => {
   describe("service initialization", () => {
     it("should have the correct service name", () => {
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       expect(googleSearchService.name).toBe("google-search");
     });
 
     it("should be unversioned (actions called as google-search.*)", () => {
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       // NOTE: the schema declares no `version`, so actions stay unversioned.
       // Adding one would namespace them (v1.google-search.*) and break the
       // api gateway whitelist — see api.service.ts. Assert the real contract.
@@ -66,7 +66,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -101,7 +101,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -163,7 +163,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -190,7 +190,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
 
       await expect(
         googleSearchService.performSearch("test query")
@@ -201,7 +201,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
 
       await expect(
         googleSearchService.performSearch("test query")
@@ -212,7 +212,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
 
       await expect(
         googleSearchService.performSearch("test query")
@@ -223,7 +223,7 @@ describe("GoogleSearchService", () => {
   describe("health action", () => {
     beforeEach(async () => {
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -241,7 +241,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -278,7 +278,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 
@@ -322,7 +322,7 @@ describe("GoogleSearchService", () => {
       process.env.GOOGLE_API_KEY = "test-api-key";
       process.env.GOOGLE_SEARCH_ENGINE_ID = "test-engine-id";
       broker = new ServiceBroker(testBrokerConfig);
-      googleSearchService = broker.createService(GoogleSearchService) as GoogleSearchService;
+      googleSearchService = broker.createService(GoogleSearchService) as unknown as GoogleSearchService;
       await broker.start();
     });
 

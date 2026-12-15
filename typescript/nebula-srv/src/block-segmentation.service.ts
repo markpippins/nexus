@@ -404,6 +404,13 @@ export async function updateSegment(
   if (sets.length === 0) return null;
 
   vals.push(segmentId);
+  // The view exposes only the LIVE side of the interval
+  // (`NOW() >= as_of_dt AND NOW() < expiration_dt`), so an expired segment is
+  // not reachable through this statement — the write can neither rewrite nor
+  // resurrect a closed row. A zero-row UPDATE used to come back as `null`,
+  // which callers read as "segment does not exist" (404); that is the silent
+  // ambiguity the 073 audit called out. Distinguish the two cases below and
+  // fail loudly for the closed one.
   const { rows: [segment] } = await pool.query(
     `UPDATE nebula.segments SET ${sets.join(', ')} WHERE id = $${i}
      RETURNING id, conversation_id, snapshot_id, start_block_id,
@@ -412,7 +419,26 @@ export async function updateSegment(
                to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at`,
     vals,
   );
-  return segment || null;
+  if (segment) return segment;
+
+  const { rows: [historical] } = await pool.query(
+    `SELECT expiration_dt
+       FROM nebula.segments_history
+      WHERE id = $1
+      ORDER BY as_of_dt DESC
+      LIMIT 1`,
+    [segmentId],
+  );
+  if (historical) {
+    const closedAt =
+      historical.expiration_dt instanceof Date
+        ? historical.expiration_dt.toISOString()
+        : String(historical.expiration_dt);
+    throw new Error(
+      `segment ${segmentId} is closed (expired ${closedAt}); closed intervals are immutable — close-and-insert a new segment instead`,
+    );
+  }
+  return null;
 }
 
 // ── 6. Supersede a segment (bitemporal expire) ───────────────────────
@@ -421,8 +447,17 @@ export async function supersedeSegment(
   pool: Pool,
   segmentId: string,
 ): Promise<{ ok: boolean }> {
+  // `nebula.segments` is an INSTEAD OF view over `segments_history` whose
+  // close column is `expiration_dt` (default sentinel '9999-12-31 23:59:59+00'),
+  // not `valid_until`. Naming a column the view does not have made this
+  // endpoint fail with 42703, so no segment could ever be closed through it —
+  // which also made the updateSegment guard untestable end to end. Close the
+  // LIVE interval only; a missing/closed segment still reports not-found.
   const { rowCount } = await pool.query(
-    'UPDATE nebula.segments SET valid_until = now() WHERE id = $1 AND valid_until > now()',
+    `UPDATE nebula.segments_history
+        SET expiration_dt = NOW()
+      WHERE id = $1
+        AND expiration_dt = '9999-12-31 23:59:59+00'::timestamptz`,
     [segmentId],
   );
   if (rowCount === 0) throw new Error('Segment not found');

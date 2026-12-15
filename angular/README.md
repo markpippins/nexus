@@ -4,7 +4,7 @@
 Operator consoles, deliberation surfaces, ontology & graph explorers, pipeline monitors, and execution workbenches for Nexus.
 
 > **Why is this folder named `angular/` when most apps use React?**
-> For historical lineage from Epoch I (`nexus-console`), all frontend web applications live under `angular/` regardless of framework. Out of **29 frontend packages** in this directory today, **8 use Angular (`19.2`–`21.2`)** and **21 use React `19` + Vite `6`/`8`** (several with lightweight Express `server.ts` API proxies).
+> For historical lineage from Epoch I (`nexus-console`), all frontend web applications live under `angular/` regardless of framework. It holds both Angular (`19.2`–`21.2`) and React `19` + Vite `6`/`8` applications (several with lightweight Express `server.ts` API proxies).
 
 ---
 

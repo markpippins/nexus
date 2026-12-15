@@ -15,8 +15,8 @@
  *
  * Callers pass their own `__dirname`, so nothing here assumes a directory depth.
  */
-import fs from "node:fs";
-import path from "node:path";
+import fs from 'node:fs'
+import path from 'node:path'
 
 /**
  * Nearest ancestor of `startDir` that is a checkout root — `.git` is a
@@ -25,12 +25,12 @@ import path from "node:path";
  * dist-only deployment).
  */
 export function findRepoRoot(startDir: string): string | undefined {
-  let dir = path.resolve(startDir);
+  let dir = path.resolve(startDir)
   for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
+    if (fs.existsSync(path.join(dir, '.git'))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
   }
 }
 
@@ -43,7 +43,7 @@ export function findRepoRoot(startDir: string): string | undefined {
  * to rather than silently resolving somewhere new.
  */
 export function resolvePipelineDir(startDir: string): string {
-  const root = findRepoRoot(startDir);
-  if (root) return path.join(root, "audit", "CONDUIT_DATA");
-  return path.resolve(startDir, "../../../../../nexus/audit/CONDUIT_DATA");
+  const root = findRepoRoot(startDir)
+  if (root) return path.join(root, 'audit', 'CONDUIT_DATA')
+  return path.resolve(startDir, '../../../../../nexus/audit/CONDUIT_DATA')
 }

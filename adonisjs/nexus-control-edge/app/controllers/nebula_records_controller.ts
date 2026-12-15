@@ -1,9 +1,24 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { q, toEpochMs, camelCaseRow, parsePagination, AUDIT_ROOT } from '../services/nebula_helpers.js'
-import { isValidCrossReferenceType, validateCrossRefConstraint, ALL_CROSSREF_TYPES } from '../services/crossref_taxonomy.js'
-import { isValidEvidenceLinkType, isValidProvenance, ALL_EVIDENCE_LINK_TYPES, EVIDENCE_PROVENANCE_VALUES } from '../services/evidence_link_types.js'
+import {
+  q,
+  toEpochMs,
+  camelCaseRow,
+  parsePagination,
+  AUDIT_ROOT,
+} from '../services/nebula_helpers.js'
+import {
+  isValidCrossReferenceType,
+  validateCrossRefConstraint,
+  ALL_CROSSREF_TYPES,
+} from '../services/crossref_taxonomy.js'
+import {
+  isValidEvidenceLinkType,
+  isValidProvenance,
+  ALL_EVIDENCE_LINK_TYPES,
+  EVIDENCE_PROVENANCE_VALUES,
+} from '../services/evidence_link_types.js'
 import * as bsRedis from '../services/block_segmentation_redis.js'
 
 /**
@@ -13,7 +28,17 @@ import * as bsRedis from '../services/block_segmentation_redis.js'
  * EVIDENCE LINKS.
  */
 
-const VALID_TYPES = ['report', 'analysis', 'assessment', 'inspection', 'prompt', 'response', 'engineering_log', 'architecture_note', 'decision']
+const VALID_TYPES = [
+  'report',
+  'analysis',
+  'assessment',
+  'inspection',
+  'prompt',
+  'response',
+  'engineering_log',
+  'architecture_note',
+  'decision',
+]
 
 const ASSEMBLY_URL = process.env.ASSEMBLY_URL || 'http://localhost:3107'
 const DECISIONS_FORUM_ID = '703bc0f9-faf4-4c94-a52d-8f0d4024a89b'
@@ -37,7 +62,9 @@ async function mirrorDecisionToForum(record: any): Promise<void> {
     const users = await getAssemblyUserMap()
     const userId = users[String(record.role || '').toLowerCase()]
     if (!userId) {
-      console.warn(`[decisions-mirror] no assembly user for role '${record.role}' — skipping ${record.id}`)
+      console.warn(
+        `[decisions-mirror] no assembly user for role '${record.role}' — skipping ${record.id}`
+      )
       return
     }
     const resp = await fetch(`${ASSEMBLY_URL}/api/forums/by-id/${DECISIONS_FORUM_ID}/threads`, {
@@ -71,29 +98,58 @@ export default class NebulaRecordsController {
   async listAgentRecords({ request, response }: HttpContext) {
     try {
       const qs = request.qs()
-      const { type, role, systemId, subsystemId, featureId, planRef, tag, search, createdAfter, createdBefore, level, visibilityScope } = qs
-      const page = Math.max(1, parseInt(String(qs.page || '1'), 10))
-      const limitParam = parseInt(String(qs.limit ?? ''), 10)
-      const offsetParam = parseInt(String(qs.offset ?? ''), 10)
+      const {
+        type,
+        role,
+        systemId,
+        subsystemId,
+        featureId,
+        planRef,
+        tag,
+        search,
+        createdAfter,
+        createdBefore,
+        level,
+        visibilityScope,
+      } = qs
+      const page = Math.max(1, Number.parseInt(String(qs.page || '1'), 10))
+      const limitParam = Number.parseInt(String(qs.limit ?? ''), 10)
+      const offsetParam = Number.parseInt(String(qs.offset ?? ''), 10)
       const pageSize = Number.isFinite(limitParam)
         ? Math.min(500, Math.max(1, limitParam))
-        : Math.min(100, Math.max(1, parseInt(String(qs.pageSize || '100'), 10)))
-      const offset = Number.isFinite(offsetParam)
-        ? Math.max(0, offsetParam)
-        : (page - 1) * pageSize
+        : Math.min(100, Math.max(1, Number.parseInt(String(qs.pageSize || '100'), 10)))
+      const offset = Number.isFinite(offsetParam) ? Math.max(0, offsetParam) : (page - 1) * pageSize
 
       const clauses: string[] = []
       const vals: any[] = []
       let i = 1
 
-      if (type) { clauses.push(`record_type = $${i++}`); vals.push(type) }
-      if (role) { clauses.push(`role = $${i++}`); vals.push(role) }
-      if (systemId) { clauses.push(`system_id = $${i++}`); vals.push(systemId) }
-      if (subsystemId) { clauses.push(`subsystem_id = $${i++}`); vals.push(subsystemId) }
-      if (featureId) { clauses.push(`feature_id = $${i++}`); vals.push(featureId) }
-      if (planRef) { clauses.push(`plan_ref = $${i++}`); vals.push(planRef) }
+      if (type) {
+        clauses.push(`record_type = $${i++}`)
+        vals.push(type)
+      }
+      if (role) {
+        clauses.push(`role = $${i++}`)
+        vals.push(role)
+      }
+      if (systemId) {
+        clauses.push(`system_id = $${i++}`)
+        vals.push(systemId)
+      }
+      if (subsystemId) {
+        clauses.push(`subsystem_id = $${i++}`)
+        vals.push(subsystemId)
+      }
+      if (featureId) {
+        clauses.push(`feature_id = $${i++}`)
+        vals.push(featureId)
+      }
+      if (planRef) {
+        clauses.push(`plan_ref = $${i++}`)
+        vals.push(planRef)
+      }
       if (tag) {
-        const raw = Array.isArray(tag) ? tag as string[] : [tag as string]
+        const raw = Array.isArray(tag) ? (tag as string[]) : [tag as string]
         const tagArr: string[] = []
         for (const item of raw) {
           for (const part of item.split(',')) {
@@ -124,8 +180,14 @@ export default class NebulaRecordsController {
         clauses.push(`created_at <= $${i++}`)
         vals.push(createdBefore)
       }
-      if (level) { clauses.push(`level = $${i++}`); vals.push(parseInt(level as string)) }
-      if (visibilityScope) { clauses.push(`visibility_scope = $${i++}`); vals.push(visibilityScope) }
+      if (level) {
+        clauses.push(`level = $${i++}`)
+        vals.push(Number.parseInt(level as string))
+      }
+      if (visibilityScope) {
+        clauses.push(`visibility_scope = $${i++}`)
+        vals.push(visibilityScope)
+      }
 
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
@@ -141,7 +203,7 @@ export default class NebulaRecordsController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -155,7 +217,9 @@ export default class NebulaRecordsController {
   async getAgentRecord({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM nebula.agent_records WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.agent_records WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Agent record not found' })
         return
@@ -171,26 +235,47 @@ export default class NebulaRecordsController {
   async searchAgentRecords({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { tags, recordType, role, level, visibilityScope, match = 'all', limit: qLimit, offset: qOffset } = body
-      const maxLimit = Math.min(parseInt(qLimit as string) || 100, 500)
-      const offset = parseInt(qOffset as string) || 0
+      const {
+        tags,
+        recordType,
+        role,
+        level,
+        visibilityScope,
+        match = 'all',
+        limit: qLimit,
+        offset: qOffset,
+      } = body
+      const maxLimit = Math.min(Number.parseInt(qLimit as string) || 100, 500)
+      const offset = Number.parseInt(qOffset as string) || 0
 
       const clauses: string[] = []
       const vals: any[] = []
       let i = 1
 
-      if (recordType) { clauses.push(`record_type = $${i++}`); vals.push(recordType) }
-      if (role) { clauses.push(`role = $${i++}`); vals.push(role) }
+      if (recordType) {
+        clauses.push(`record_type = $${i++}`)
+        vals.push(recordType)
+      }
+      if (role) {
+        clauses.push(`role = $${i++}`)
+        vals.push(role)
+      }
       if (level !== undefined && level !== null) {
-        const levelNum = parseInt(level)
+        const levelNum = Number.parseInt(level)
         if (levelNum >= 1 && levelNum <= 4) {
-          clauses.push(`level = $${i++}`); vals.push(levelNum)
+          clauses.push(`level = $${i++}`)
+          vals.push(levelNum)
         }
       }
-      if (visibilityScope) { clauses.push(`visibility_scope = $${i++}`); vals.push(visibilityScope) }
+      if (visibilityScope) {
+        clauses.push(`visibility_scope = $${i++}`)
+        vals.push(visibilityScope)
+      }
 
       if (tags && Array.isArray(tags) && tags.length > 0) {
-        const cleanTags = tags.filter((t: any) => typeof t === 'string' && t.trim()).map((t: string) => t.trim())
+        const cleanTags = tags
+          .filter((t: any) => typeof t === 'string' && t.trim())
+          .map((t: string) => t.trim())
         if (cleanTags.length > 0) {
           if (match === 'any') {
             clauses.push(`tags && $${i}::text[]`)
@@ -220,10 +305,9 @@ export default class NebulaRecordsController {
       )
 
       const countWhere = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
-      const { rows: [{ count }] } = await q(
-        `SELECT COUNT(*)::int AS count FROM nebula.agent_records ${countWhere}`,
-        vals
-      )
+      const {
+        rows: [{ count }],
+      } = await q(`SELECT COUNT(*)::int AS count FROM nebula.agent_records ${countWhere}`, vals)
 
       response.json({
         // Normalized to match nebula-srv GET/POST agent-records shape:
@@ -231,8 +315,8 @@ export default class NebulaRecordsController {
         // deprecated mirror for one transition window). The old raw
         // snake_case `records` key is removed.
         items: rows.map(camelCaseRow),
-        total: parseInt(count),
-        count: parseInt(count),
+        total: Number.parseInt(count),
+        count: Number.parseInt(count),
         limit: maxLimit,
         offset,
       })
@@ -246,7 +330,22 @@ export default class NebulaRecordsController {
   async createAgentRecord({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { recordType, role, title, content, sourcePath, metadata, tags, systemId, subsystemId, featureId, planRef, level, visibilityScope, model } = body
+      const {
+        recordType,
+        role,
+        title,
+        content,
+        sourcePath,
+        metadata,
+        tags,
+        systemId,
+        subsystemId,
+        featureId,
+        planRef,
+        level,
+        visibilityScope,
+        model,
+      } = body
 
       if (!recordType || !VALID_TYPES.includes(recordType)) {
         response.status(400).json({ error: `recordType must be one of: ${VALID_TYPES.join(', ')}` })
@@ -257,20 +356,34 @@ export default class NebulaRecordsController {
         return
       }
 
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO nebula.agent_records (record_type, role, title, content, source_path, metadata, tags, system_id, subsystem_id, feature_id, plan_ref, level, visibility_scope, model)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         [
-          recordType, role || '', title || '', content || '',
-          sourcePath || null, metadata || {}, tags || [],
-          systemId || null, subsystemId || null, featureId || null, planRef || null,
-          level ?? 1, visibilityScope || 'all', model || null,
+          recordType,
+          role || '',
+          title || '',
+          content || '',
+          sourcePath || null,
+          metadata || {},
+          tags || [],
+          systemId || null,
+          subsystemId || null,
+          featureId || null,
+          planRef || null,
+          level ?? 1,
+          visibilityScope || 'all',
+          model || null,
         ]
       )
       response.status(201).json(row)
 
       if (recordType === 'decision') {
-        mirrorDecisionToForum(row).catch((e: any) => console.warn('[decisions-mirror]', e?.message || e))
+        mirrorDecisionToForum(row).catch((e: any) =>
+          console.warn('[decisions-mirror]', e?.message || e)
+        )
       }
     } catch (e: any) {
       const { status, body } = err(e)
@@ -283,30 +396,77 @@ export default class NebulaRecordsController {
     try {
       const { id } = request.params()
       const body = request.body()
-      const { title, content, metadata, tags, systemId, subsystemId, featureId, planRef, level, visibilityScope, model } = body
+      const {
+        title,
+        content,
+        metadata,
+        tags,
+        systemId,
+        subsystemId,
+        featureId,
+        planRef,
+        level,
+        visibilityScope,
+        model,
+      } = body
       if (level !== undefined && (level < 1 || level > 4)) {
         response.status(400).json({ error: 'level must be between 1 and 4' })
         return
       }
       const sets: string[] = []
       const vals: any[] = []
-      if (title !== undefined) { sets.push('title = ?'); vals.push(title) }
-      if (content !== undefined) { sets.push('content = ?'); vals.push(content) }
-      if (metadata !== undefined) { sets.push('metadata = ?'); vals.push(metadata) }
-      if (tags !== undefined) { sets.push('tags = ?'); vals.push(tags) }
-      if (systemId !== undefined) { sets.push('system_id = ?'); vals.push(systemId) }
-      if (subsystemId !== undefined) { sets.push('subsystem_id = ?'); vals.push(subsystemId) }
-      if (featureId !== undefined) { sets.push('feature_id = ?'); vals.push(featureId) }
-      if (planRef !== undefined) { sets.push('plan_ref = ?'); vals.push(planRef) }
-      if (level !== undefined) { sets.push('level = ?'); vals.push(level) }
-      if (visibilityScope !== undefined) { sets.push('visibility_scope = ?'); vals.push(visibilityScope) }
-      if (model !== undefined) { sets.push('model = ?'); vals.push(model) }
+      if (title !== undefined) {
+        sets.push('title = ?')
+        vals.push(title)
+      }
+      if (content !== undefined) {
+        sets.push('content = ?')
+        vals.push(content)
+      }
+      if (metadata !== undefined) {
+        sets.push('metadata = ?')
+        vals.push(metadata)
+      }
+      if (tags !== undefined) {
+        sets.push('tags = ?')
+        vals.push(tags)
+      }
+      if (systemId !== undefined) {
+        sets.push('system_id = ?')
+        vals.push(systemId)
+      }
+      if (subsystemId !== undefined) {
+        sets.push('subsystem_id = ?')
+        vals.push(subsystemId)
+      }
+      if (featureId !== undefined) {
+        sets.push('feature_id = ?')
+        vals.push(featureId)
+      }
+      if (planRef !== undefined) {
+        sets.push('plan_ref = ?')
+        vals.push(planRef)
+      }
+      if (level !== undefined) {
+        sets.push('level = ?')
+        vals.push(level)
+      }
+      if (visibilityScope !== undefined) {
+        sets.push('visibility_scope = ?')
+        vals.push(visibilityScope)
+      }
+      if (model !== undefined) {
+        sets.push('model = ?')
+        vals.push(model)
+      }
       if (sets.length === 0) {
         response.json({ ok: true })
         return
       }
       vals.push(id)
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `UPDATE nebula.agent_records SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
         vals
       )
@@ -325,7 +485,10 @@ export default class NebulaRecordsController {
   async deleteAgentRecord({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rowCount } = await q('UPDATE nebula.agent_records SET valid_until = now() WHERE id = ? AND valid_until > now()', [id])
+      const { rowCount } = await q(
+        'UPDATE nebula.agent_records SET valid_until = now() WHERE id = ? AND valid_until > now()',
+        [id]
+      )
       if (rowCount === 0) {
         response.status(404).json({ error: 'Agent record not found' })
         return
@@ -397,7 +560,7 @@ export default class NebulaRecordsController {
       ])
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -411,7 +574,17 @@ export default class NebulaRecordsController {
   async createProjection({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { name, type, description, sourceQuery, template, targetPath, model, schedule, metadata } = body
+      const {
+        name,
+        type,
+        description,
+        sourceQuery,
+        template,
+        targetPath,
+        model,
+        schedule,
+        metadata,
+      } = body
       if (!name || !type) {
         response.status(400).json({ error: 'name and type are required' })
         return
@@ -420,10 +593,22 @@ export default class NebulaRecordsController {
         response.status(400).json({ error: 'type must be deterministic or inference' })
         return
       }
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO nebula.projections (name, type, description, source_query, template, target_path, model, schedule, metadata)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        [name, type, description || '', sourceQuery || '', template || '', targetPath || '', model || '', schedule || '', metadata || {}]
+        [
+          name,
+          type,
+          description || '',
+          sourceQuery || '',
+          template || '',
+          targetPath || '',
+          model || '',
+          schedule || '',
+          metadata || {},
+        ]
       )
       response.status(201).json(row)
     } catch (e: any) {
@@ -440,7 +625,9 @@ export default class NebulaRecordsController {
   async renderProjection({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [proj] } = await q('SELECT * FROM nebula.projections WHERE id = ?', [id])
+      const {
+        rows: [proj],
+      } = await q('SELECT * FROM nebula.projections WHERE id = ?', [id])
       if (!proj) {
         response.status(404).json({ error: 'Projection not found' })
         return
@@ -477,9 +664,18 @@ export default class NebulaRecordsController {
           rendered.push({ path: targetPath, content: content.slice(0, 200) + '...' })
         }
 
-        response.json({ ok: true, type: 'deterministic', rendered: rendered.length, files: rendered })
+        response.json({
+          ok: true,
+          type: 'deterministic',
+          rendered: rendered.length,
+          files: rendered,
+        })
       } else {
-        response.json({ ok: true, type: 'inference', note: 'Inference projection not yet implemented' })
+        response.json({
+          ok: true,
+          type: 'inference',
+          note: 'Inference projection not yet implemented',
+        })
       }
     } catch (e: any) {
       const { status, body } = err(e)
@@ -491,7 +687,10 @@ export default class NebulaRecordsController {
   async deleteProjection({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rowCount } = await q('UPDATE nebula.projections SET valid_until = now() WHERE id = ? AND valid_until > now()', [id])
+      const { rowCount } = await q(
+        'UPDATE nebula.projections SET valid_until = now() WHERE id = ? AND valid_until > now()',
+        [id]
+      )
       if (rowCount === 0) {
         response.status(404).json({ error: 'Projection not found' })
         return
@@ -511,11 +710,15 @@ export default class NebulaRecordsController {
       const body = request.body()
       const { sourceType, sourceId, targetType, targetId, relType, metadata } = body
       if (!sourceType || !sourceId || !targetType || !targetId || !relType) {
-        response.status(400).json({ error: 'sourceType, sourceId, targetType, targetId, and relType are required' })
+        response
+          .status(400)
+          .json({ error: 'sourceType, sourceId, targetType, targetId, and relType are required' })
         return
       }
       if (!isValidCrossReferenceType(relType)) {
-        response.status(400).json({ error: `Invalid rel_type "${relType}". Allowed values: ${ALL_CROSSREF_TYPES.join(', ')}` })
+        response.status(400).json({
+          error: `Invalid rel_type "${relType}". Allowed values: ${ALL_CROSSREF_TYPES.join(', ')}`,
+        })
         return
       }
       const constraint = validateCrossRefConstraint(relType, sourceType, targetType)
@@ -523,7 +726,9 @@ export default class NebulaRecordsController {
         response.status(400).json({ error: constraint.error })
         return
       }
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO nebula.cross_references_history (source_type, source_id, target_type, target_id, rel_type, metadata)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (source_type, source_id, target_type, target_id, rel_type)
@@ -552,11 +757,26 @@ export default class NebulaRecordsController {
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (sourceType) { clauses.push('source_type = ?'); vals.push(sourceType) }
-      if (sourceId) { clauses.push('source_id = ?'); vals.push(sourceId) }
-      if (targetType) { clauses.push('target_type = ?'); vals.push(targetType) }
-      if (targetId) { clauses.push('target_id = ?'); vals.push(targetId) }
-      if (relType) { clauses.push('rel_type = ?'); vals.push(relType) }
+      if (sourceType) {
+        clauses.push('source_type = ?')
+        vals.push(sourceType)
+      }
+      if (sourceId) {
+        clauses.push('source_id = ?')
+        vals.push(sourceId)
+      }
+      if (targetType) {
+        clauses.push('target_type = ?')
+        vals.push(targetType)
+      }
+      if (targetId) {
+        clauses.push('target_id = ?')
+        vals.push(targetId)
+      }
+      if (relType) {
+        clauses.push('rel_type = ?')
+        vals.push(relType)
+      }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
       const [dataResult, countResult] = await Promise.all([
@@ -569,7 +789,7 @@ export default class NebulaRecordsController {
 
       response.json({
         items: dataResult.rows.map((r: any) => toEpochMs(r, 'created_at')),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -583,7 +803,9 @@ export default class NebulaRecordsController {
   async getCrossReference({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM nebula.cross_references WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM nebula.cross_references WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Cross-reference not found' })
         return
@@ -620,28 +842,46 @@ export default class NebulaRecordsController {
   async createEvidenceLink({ request, response }: HttpContext) {
     try {
       const body = request.body()
-      const { knowledgeEntityId, nebulaHarvestId, nebulaCandidateId, linkType, confidence, provenance, rationale, sourceSpan, metadata } = body
+      const {
+        knowledgeEntityId,
+        nebulaHarvestId,
+        nebulaCandidateId,
+        linkType,
+        confidence,
+        provenance,
+        rationale,
+        sourceSpan,
+        metadata,
+      } = body
 
       if (!knowledgeEntityId || !linkType) {
         response.status(400).json({ error: 'knowledgeEntityId and linkType are required' })
         return
       }
       if (!nebulaHarvestId && !nebulaCandidateId) {
-        response.status(400).json({ error: 'At least one of nebulaHarvestId or nebulaCandidateId is required' })
+        response
+          .status(400)
+          .json({ error: 'At least one of nebulaHarvestId or nebulaCandidateId is required' })
         return
       }
       if (!isValidEvidenceLinkType(linkType)) {
-        response.status(400).json({ error: `Invalid linkType "${linkType}". Allowed values: ${ALL_EVIDENCE_LINK_TYPES.join(', ')}` })
+        response.status(400).json({
+          error: `Invalid linkType "${linkType}". Allowed values: ${ALL_EVIDENCE_LINK_TYPES.join(', ')}`,
+        })
         return
       }
       if (provenance) {
         if (!isValidProvenance(provenance)) {
-          response.status(400).json({ error: `Invalid provenance "${provenance}". Allowed values: ${EVIDENCE_PROVENANCE_VALUES.join(', ')}` })
+          response.status(400).json({
+            error: `Invalid provenance "${provenance}". Allowed values: ${EVIDENCE_PROVENANCE_VALUES.join(', ')}`,
+          })
           return
         }
       }
 
-      const { rows: [row] } = await q(
+      const {
+        rows: [row],
+      } = await q(
         `INSERT INTO steward.evidence_links
            (knowledge_entity_id, nebula_harvest_id, nebula_candidate_id,
             link_type, confidence, provenance, rationale, source_span, metadata)
@@ -652,7 +892,7 @@ export default class NebulaRecordsController {
           nebulaHarvestId || null,
           nebulaCandidateId || null,
           linkType,
-          confidence != null ? confidence : null,
+          confidence ?? null,
           provenance || 'auto_ingestor',
           rationale || null,
           sourceSpan ? JSON.stringify(sourceSpan) : null,
@@ -662,7 +902,9 @@ export default class NebulaRecordsController {
       response.status(201).json(toEpochMs(row, 'created_at'))
     } catch (e: any) {
       if (e.code === '23505') {
-        response.status(409).json({ error: 'Duplicate evidence link — this entity+source+type combination already exists' })
+        response.status(409).json({
+          error: 'Duplicate evidence link — this entity+source+type combination already exists',
+        })
         return
       }
       const { status, body } = err(e)
@@ -674,18 +916,47 @@ export default class NebulaRecordsController {
   async listEvidenceLinks({ request, response }: HttpContext) {
     try {
       const qs = request.qs()
-      const { knowledgeEntityId, nebulaHarvestId, nebulaCandidateId, linkType, provenance, minConfidence, maxConfidence } = qs
+      const {
+        knowledgeEntityId,
+        nebulaHarvestId,
+        nebulaCandidateId,
+        linkType,
+        provenance,
+        minConfidence,
+        maxConfidence,
+      } = qs
       const { offset, page, pageSize } = parsePagination(qs)
 
       const clauses: string[] = []
       const vals: any[] = []
-      if (knowledgeEntityId) { clauses.push('knowledge_entity_id = ?'); vals.push(knowledgeEntityId) }
-      if (nebulaHarvestId) { clauses.push('nebula_harvest_id = ?'); vals.push(nebulaHarvestId) }
-      if (nebulaCandidateId) { clauses.push('nebula_candidate_id = ?'); vals.push(nebulaCandidateId) }
-      if (linkType) { clauses.push('link_type = ?'); vals.push(linkType) }
-      if (provenance) { clauses.push('provenance = ?'); vals.push(provenance) }
-      if (minConfidence) { clauses.push('confidence >= ?'); vals.push(parseFloat(minConfidence as string)) }
-      if (maxConfidence) { clauses.push('confidence <= ?'); vals.push(parseFloat(maxConfidence as string)) }
+      if (knowledgeEntityId) {
+        clauses.push('knowledge_entity_id = ?')
+        vals.push(knowledgeEntityId)
+      }
+      if (nebulaHarvestId) {
+        clauses.push('nebula_harvest_id = ?')
+        vals.push(nebulaHarvestId)
+      }
+      if (nebulaCandidateId) {
+        clauses.push('nebula_candidate_id = ?')
+        vals.push(nebulaCandidateId)
+      }
+      if (linkType) {
+        clauses.push('link_type = ?')
+        vals.push(linkType)
+      }
+      if (provenance) {
+        clauses.push('provenance = ?')
+        vals.push(provenance)
+      }
+      if (minConfidence) {
+        clauses.push('confidence >= ?')
+        vals.push(Number.parseFloat(minConfidence as string))
+      }
+      if (maxConfidence) {
+        clauses.push('confidence <= ?')
+        vals.push(Number.parseFloat(maxConfidence as string))
+      }
 
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
@@ -699,7 +970,7 @@ export default class NebulaRecordsController {
 
       response.json({
         items: dataResult.rows.map((r: any) => toEpochMs(r, 'created_at')),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -713,7 +984,9 @@ export default class NebulaRecordsController {
   async getEvidenceLink({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [row] } = await q('SELECT * FROM steward.evidence_links WHERE id = ?', [id])
+      const {
+        rows: [row],
+      } = await q('SELECT * FROM steward.evidence_links WHERE id = ?', [id])
       if (!row) {
         response.status(404).json({ error: 'Evidence link not found' })
         return
@@ -746,10 +1019,15 @@ export default class NebulaRecordsController {
     try {
       const { knowledgeEntityId } = request.qs()
       if (!knowledgeEntityId) {
-        response.status(400).json({ error: 'knowledgeEntityId query parameter is required for bulk delete' })
+        response
+          .status(400)
+          .json({ error: 'knowledgeEntityId query parameter is required for bulk delete' })
         return
       }
-      const { rowCount } = await q('DELETE FROM steward.evidence_links WHERE knowledge_entity_id = ?', [knowledgeEntityId])
+      const { rowCount } = await q(
+        'DELETE FROM steward.evidence_links WHERE knowledge_entity_id = ?',
+        [knowledgeEntityId]
+      )
       response.json({ deleted: rowCount })
     } catch (e: any) {
       const { status, body } = err(e)

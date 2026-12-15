@@ -35,7 +35,7 @@ export default class WindExecutionController {
 
   // List instances (optionally filter by status or workflow_id)
   async listInstances({ request, response }: HttpContext) {
-    const { status, workflow_id } = request.qs()
+    const { status, workflow_id: workflowId } = request.qs()
     let sql = `
       SELECT wi.id, wi.workflow_version_id, wi.status, wi.created_at, wi.updated_at,
              w.name AS workflow_name, wv.version_number
@@ -46,8 +46,14 @@ export default class WindExecutionController {
     const conditions: string[] = []
     const vals: any[] = []
     let idx = 1
-    if (status) { conditions.push(`wi.status = $${idx++}`); vals.push(status) }
-    if (workflow_id) { conditions.push(`wv.workflow_id = $${idx++}`); vals.push(workflow_id) }
+    if (status) {
+      conditions.push(`wi.status = $${idx++}`)
+      vals.push(status)
+    }
+    if (workflowId) {
+      conditions.push(`wv.workflow_id = $${idx++}`)
+      vals.push(workflowId)
+    }
     if (conditions.length > 0) sql += ' WHERE ' + conditions.join(' AND ')
     sql += ' ORDER BY wi.created_at DESC'
     const result = await q(sql, vals)
@@ -65,7 +71,8 @@ export default class WindExecutionController {
        WHERE wi.id = $1`,
       [params.id]
     )
-    if (instResult.rows.length === 0) return response.status(404).json({ error: 'Instance not found' })
+    if (instResult.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found' })
 
     const ticketsResult = await q(
       `SELECT t.id, t.status, t.input_artifact_type, t.input_artifact_id, t.created_at, t.updated_at,
@@ -83,24 +90,28 @@ export default class WindExecutionController {
 
   // Start a workflow instance (creates instance + tickets for entrypoint nodes)
   async startInstance({ request, response }: HttpContext) {
-    const { workflow_version_id } = request.all()
-    if (!workflow_version_id) return response.status(400).json({ error: 'workflow_version_id is required' })
+    const { workflow_version_id: workflowVersionId } = request.all()
+    if (!workflowVersionId)
+      return response.status(400).json({ error: 'workflow_version_id is required' })
 
-    const verResult = await q('SELECT id, workflow_id FROM wind.workflow_versions WHERE id = $1', [workflow_version_id])
-    if (verResult.rows.length === 0) return response.status(404).json({ error: 'Workflow version not found' })
+    const verResult = await q('SELECT id, workflow_id FROM wind.workflow_versions WHERE id = $1', [
+      workflowVersionId,
+    ])
+    if (verResult.rows.length === 0)
+      return response.status(404).json({ error: 'Workflow version not found' })
 
     const instResult = await q(
       `INSERT INTO wind.workflow_instances (workflow_version_id, status)
        VALUES ($1, 'ACTIVE')
        RETURNING id, workflow_version_id, status, created_at, updated_at`,
-      [workflow_version_id]
+      [workflowVersionId]
     )
     const instance = instResult.rows[0]
 
     const entryResult = await q(
       `SELECT id, task_id FROM wind.workflow_nodes
        WHERE workflow_version_id = $1 AND is_entrypoint = true`,
-      [workflow_version_id]
+      [workflowVersionId]
     )
 
     if (entryResult.rows.length === 0) {
@@ -122,7 +133,7 @@ export default class WindExecutionController {
           input_artifact_type, input_artifact_id, status)
          VALUES ($1, $2, $3, $4, $5, 'workflow_start', $1, 'PENDING')
          RETURNING id, status, created_at`,
-        [instance.id, workflow_version_id, node.id, node.task_id, titleResult.rows[0].title_id]
+        [instance.id, workflowVersionId, node.id, node.task_id, titleResult.rows[0].title_id]
       )
       tickets.push(ticketResult.rows[0])
     }
@@ -139,7 +150,8 @@ export default class WindExecutionController {
        RETURNING id, status, updated_at`,
       [params.id]
     )
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not active' })
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not active' })
     return response.json(result.rows[0])
   }
 
@@ -152,7 +164,8 @@ export default class WindExecutionController {
        RETURNING id, status, updated_at`,
       [params.id]
     )
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not paused' })
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not paused' })
     return response.json(result.rows[0])
   }
 
@@ -165,20 +178,22 @@ export default class WindExecutionController {
        RETURNING id, status, updated_at`,
       [params.id]
     )
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not stoppable' })
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not stoppable' })
     return response.json(result.rows[0])
   }
 
   // Execute — run the harness for a ticket's task
   async executeInstance({ params, request, response }: HttpContext) {
-    const { ticket_id, context } = request.all()
-    if (!ticket_id) return response.status(400).json({ error: 'ticket_id is required' })
+    const { ticket_id: ticketId, context } = request.all()
+    if (!ticketId) return response.status(400).json({ error: 'ticket_id is required' })
 
     const instResult = await q(
       "SELECT id, workflow_version_id FROM wind.workflow_instances WHERE id = $1 AND status = 'ACTIVE'",
       [params.id]
     )
-    if (instResult.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not active' })
+    if (instResult.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not active' })
 
     const ticketResult = await q(
       `SELECT t.id, t.node_id, t.node_task_id, t.status, t.input_artifact_id,
@@ -186,9 +201,10 @@ export default class WindExecutionController {
        FROM wind.tickets t
        JOIN wind.workflow_nodes n ON t.node_id = n.id
        WHERE t.id = $1 AND t.workflow_instance_id = $2`,
-      [ticket_id, params.id]
+      [ticketId, params.id]
     )
-    if (ticketResult.rows.length === 0) return response.status(404).json({ error: 'Ticket not found' })
+    if (ticketResult.rows.length === 0)
+      return response.status(404).json({ error: 'Ticket not found' })
     const ticket = ticketResult.rows[0]
 
     if (ticket.status !== 'PENDING') {
@@ -197,7 +213,7 @@ export default class WindExecutionController {
 
     await q(
       "UPDATE wind.tickets SET status = 'IN_PROGRESS', updated_at = clock_timestamp() WHERE id = $1",
-      [ticket_id]
+      [ticketId]
     )
 
     const harnessResult = await callHarness(ticket.node_task_id, {
@@ -206,7 +222,7 @@ export default class WindExecutionController {
     })
 
     return response.json({
-      ticket_id,
+      ticket_id: ticketId,
       node_name: ticket.node_name,
       harness: {
         job_id: harnessResult.job_id,
@@ -223,53 +239,59 @@ export default class WindExecutionController {
 
   // Advance — complete a ticket with an outcome, create next tickets
   async advanceInstance({ params, request, response }: HttpContext) {
-    const { ticket_id, outcome_id } = request.all()
-    if (!ticket_id || !outcome_id) return response.status(400).json({ error: 'ticket_id and outcome_id are required' })
+    const { ticket_id: ticketId, outcome_id: outcomeId } = request.all()
+    if (!ticketId || !outcomeId)
+      return response.status(400).json({ error: 'ticket_id and outcome_id are required' })
 
     const instResult = await q(
       "SELECT id, workflow_version_id, status FROM wind.workflow_instances WHERE id = $1 AND status = 'ACTIVE'",
       [params.id]
     )
-    if (instResult.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not active' })
+    if (instResult.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not active' })
     const instance = instResult.rows[0]
 
     const ticketResult = await q(
       `SELECT id, node_id, node_task_id, status
        FROM wind.tickets
        WHERE id = $1 AND workflow_instance_id = $2 AND status IN ('PENDING', 'IN_PROGRESS')`,
-      [ticket_id, params.id]
+      [ticketId, params.id]
     )
-    if (ticketResult.rows.length === 0) return response.status(404).json({ error: 'Ticket not found or not completable' })
+    if (ticketResult.rows.length === 0)
+      return response.status(404).json({ error: 'Ticket not found or not completable' })
     const ticket = ticketResult.rows[0]
 
     const outcomeResult = await q(
       'SELECT id, code FROM wind.task_outcomes WHERE id = $1 AND task_id = $2',
-      [outcome_id, ticket.node_task_id]
+      [outcomeId, ticket.node_task_id]
     )
-    if (outcomeResult.rows.length === 0) return response.status(404).json({ error: "Outcome not valid for this ticket's task" })
+    if (outcomeResult.rows.length === 0)
+      return response.status(404).json({ error: "Outcome not valid for this ticket's task" })
     const outcome = outcomeResult.rows[0]
 
     await q(
       "UPDATE wind.tickets SET status = 'COMPLETED', updated_at = clock_timestamp() WHERE id = $1",
-      [ticket_id]
+      [ticketId]
     )
 
     await q(
       `INSERT INTO wind.receipts (ticket_id, ticket_task_id, outcome_id, work_request_id)
        VALUES ($1, $2, $3, $4)`,
-      [ticket.id, ticket.node_task_id, outcome_id, ticket_id]
+      [ticket.id, ticket.node_task_id, outcomeId, ticketId]
     )
 
     const edgeResult = await q(
       `SELECT to_node_id FROM wind.workflow_edges
        WHERE workflow_version_id = $1 AND from_node_id = $2 AND outcome_id = $3`,
-      [instance.workflow_version_id, ticket.node_id, outcome_id]
+      [instance.workflow_version_id, ticket.node_id, outcomeId]
     )
 
     const newTickets = []
 
     if (edgeResult.rows.length === 0) {
-      const nodeResult = await q('SELECT is_terminal FROM wind.workflow_nodes WHERE id = $1', [ticket.node_id])
+      const nodeResult = await q('SELECT is_terminal FROM wind.workflow_nodes WHERE id = $1', [
+        ticket.node_id,
+      ])
       if (nodeResult.rows.length > 0 && nodeResult.rows[0].is_terminal) {
         const pendingResult = await q(
           `SELECT COUNT(*) AS pending
@@ -277,7 +299,7 @@ export default class WindExecutionController {
            WHERE workflow_instance_id = $1 AND status IN ('PENDING', 'IN_PROGRESS')`,
           [params.id]
         )
-        if (parseInt(pendingResult.rows[0].pending, 10) === 0) {
+        if (Number.parseInt(pendingResult.rows[0].pending, 10) === 0) {
           await q(
             "UPDATE wind.workflow_instances SET status = 'COMPLETED', updated_at = clock_timestamp() WHERE id = $1",
             [params.id]
@@ -286,10 +308,14 @@ export default class WindExecutionController {
       }
     } else {
       for (const edge of edgeResult.rows) {
-        const nodeResult = await q('SELECT task_id FROM wind.workflow_nodes WHERE id = $1', [edge.to_node_id])
+        const nodeResult = await q('SELECT task_id FROM wind.workflow_nodes WHERE id = $1', [
+          edge.to_node_id,
+        ])
         if (nodeResult.rows.length === 0) continue
 
-        const titleResult = await q('SELECT title_id FROM wind.tasks WHERE id = $1', [nodeResult.rows[0].task_id])
+        const titleResult = await q('SELECT title_id FROM wind.tasks WHERE id = $1', [
+          nodeResult.rows[0].task_id,
+        ])
         if (titleResult.rows.length === 0) continue
 
         const newTicketResult = await q(
@@ -298,15 +324,21 @@ export default class WindExecutionController {
             input_artifact_type, input_artifact_id, status)
            VALUES ($1, $2, $3, $4, $5, 'from_outcome', $6, 'PENDING')
            RETURNING id, status, created_at`,
-          [instance.id, instance.workflow_version_id, edge.to_node_id, nodeResult.rows[0].task_id,
-           titleResult.rows[0].title_id, ticket_id]
+          [
+            instance.id,
+            instance.workflow_version_id,
+            edge.to_node_id,
+            nodeResult.rows[0].task_id,
+            titleResult.rows[0].title_id,
+            ticketId,
+          ]
         )
         newTickets.push(newTicketResult.rows[0])
       }
     }
 
     return response.json({
-      ticket_id,
+      ticket_id: ticketId,
       outcome: outcome.code,
       new_tickets: newTickets,
     })
@@ -315,18 +347,20 @@ export default class WindExecutionController {
   // Run — fully automatic: execute → advance → execute → … until terminal
   async runInstance({ params, request, response }: HttpContext) {
     const body = request.all()
-    const max_steps = body.max_steps !== undefined ? parseInt(String(body.max_steps), 10) : 10
-    const timeout_ms = body.timeout_ms !== undefined ? parseInt(String(body.timeout_ms), 10) : 120_000
+    const maxSteps = body.max_steps !== undefined ? Number.parseInt(String(body.max_steps), 10) : 10
+    const timeoutMs =
+      body.timeout_ms !== undefined ? Number.parseInt(String(body.timeout_ms), 10) : 120_000
     const stepLog: any[] = []
 
     let instResult = await q(
       "SELECT id, workflow_version_id, status FROM wind.workflow_instances WHERE id = $1 AND status = 'ACTIVE'",
       [params.id]
     )
-    if (instResult.rows.length === 0) return response.status(404).json({ error: 'Instance not found or not active' })
+    if (instResult.rows.length === 0)
+      return response.status(404).json({ error: 'Instance not found or not active' })
     const workflowVersionId = instResult.rows[0].workflow_version_id
 
-    for (let step = 0; step < max_steps; step++) {
+    for (let step = 0; step < maxSteps; step++) {
       instResult = await q('SELECT status FROM wind.workflow_instances WHERE id = $1', [params.id])
       if (instResult.rows[0].status !== 'ACTIVE') {
         stepLog.push({ step, action: 'instance_not_active', status: instResult.rows[0].status })
@@ -356,7 +390,7 @@ export default class WindExecutionController {
 
       const harnessResult = await callHarness(ticket.node_task_id, {
         work_dir: HARNESS_WORK_DIR,
-        timeout_ms,
+        timeout_ms: timeoutMs,
       })
 
       const outcome = harnessResult.outcome
@@ -398,14 +432,16 @@ export default class WindExecutionController {
 
       const newTickets: any[] = []
       if (edgeResult.rows.length === 0) {
-        const nodeResult = await q('SELECT is_terminal FROM wind.workflow_nodes WHERE id = $1', [ticket.node_id])
+        const nodeResult = await q('SELECT is_terminal FROM wind.workflow_nodes WHERE id = $1', [
+          ticket.node_id,
+        ])
         if (nodeResult.rows.length > 0 && nodeResult.rows[0].is_terminal) {
           const pendingResult = await q(
             `SELECT COUNT(*) AS pending FROM wind.tickets
              WHERE workflow_instance_id = $1 AND status IN ('PENDING', 'IN_PROGRESS')`,
             [params.id]
           )
-          if (parseInt(pendingResult.rows[0].pending, 10) === 0) {
+          if (Number.parseInt(pendingResult.rows[0].pending, 10) === 0) {
             await q(
               "UPDATE wind.workflow_instances SET status = 'COMPLETED', updated_at = clock_timestamp() WHERE id = $1",
               [params.id]
@@ -416,10 +452,14 @@ export default class WindExecutionController {
         break
       } else {
         for (const edge of edgeResult.rows) {
-          const nodeResult = await q('SELECT task_id FROM wind.workflow_nodes WHERE id = $1', [edge.to_node_id])
+          const nodeResult = await q('SELECT task_id FROM wind.workflow_nodes WHERE id = $1', [
+            edge.to_node_id,
+          ])
           if (nodeResult.rows.length === 0) continue
 
-          const titleResult = await q('SELECT title_id FROM wind.tasks WHERE id = $1', [nodeResult.rows[0].task_id])
+          const titleResult = await q('SELECT title_id FROM wind.tasks WHERE id = $1', [
+            nodeResult.rows[0].task_id,
+          ])
           if (titleResult.rows.length === 0) continue
 
           const newTicketResult = await q(
@@ -428,16 +468,29 @@ export default class WindExecutionController {
               input_artifact_type, input_artifact_id, status)
              VALUES ($1, $2, $3, $4, $5, 'from_outcome', $6, 'PENDING')
              RETURNING id, status`,
-            [params.id, workflowVersionId, edge.to_node_id,
-             nodeResult.rows[0].task_id, titleResult.rows[0].title_id, ticket.id]
+            [
+              params.id,
+              workflowVersionId,
+              edge.to_node_id,
+              nodeResult.rows[0].task_id,
+              titleResult.rows[0].title_id,
+              ticket.id,
+            ]
           )
           newTickets.push(newTicketResult.rows[0])
         }
-        stepLog.push({ step, action: 'advance', outcome: outcome.code, new_tickets: newTickets.length })
+        stepLog.push({
+          step,
+          action: 'advance',
+          outcome: outcome.code,
+          new_tickets: newTickets.length,
+        })
       }
     }
 
-    const finalResult = await q('SELECT status FROM wind.workflow_instances WHERE id = $1', [params.id])
+    const finalResult = await q('SELECT status FROM wind.workflow_instances WHERE id = $1', [
+      params.id,
+    ])
 
     return response.json({
       instance_id: params.id,
@@ -451,7 +504,7 @@ export default class WindExecutionController {
 
   // List tickets (optionally filter by instance, status, or title)
   async listTickets({ request, response }: HttpContext) {
-    const { instance_id, status, title_id } = request.qs()
+    const { instance_id: instanceId, status, title_id: titleId } = request.qs()
     let sql = `
       SELECT t.id, t.workflow_instance_id, t.workflow_version_id, t.node_id, t.node_task_id,
              t.assigned_title_id, t.status, t.input_artifact_type, t.input_artifact_id,
@@ -465,9 +518,18 @@ export default class WindExecutionController {
     const conditions: string[] = []
     const vals: any[] = []
     let idx = 1
-    if (instance_id) { conditions.push(`t.workflow_instance_id = $${idx++}`); vals.push(instance_id) }
-    if (status) { conditions.push(`t.status = $${idx++}`); vals.push(status) }
-    if (title_id) { conditions.push(`t.assigned_title_id = $${idx++}`); vals.push(title_id) }
+    if (instanceId) {
+      conditions.push(`t.workflow_instance_id = $${idx++}`)
+      vals.push(instanceId)
+    }
+    if (status) {
+      conditions.push(`t.status = $${idx++}`)
+      vals.push(status)
+    }
+    if (titleId) {
+      conditions.push(`t.assigned_title_id = $${idx++}`)
+      vals.push(titleId)
+    }
     if (conditions.length > 0) sql += ' WHERE ' + conditions.join(' AND ')
     sql += ' ORDER BY t.created_at DESC'
     const result = await q(sql, vals)
@@ -497,7 +559,8 @@ export default class WindExecutionController {
     const { status } = request.all()
     if (!status) return response.status(400).json({ error: 'status is required' })
     const allowed = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
-    if (!allowed.includes(status)) return response.status(400).json({ error: `status must be one of: ${allowed.join(', ')}` })
+    if (!allowed.includes(status))
+      return response.status(400).json({ error: `status must be one of: ${allowed.join(', ')}` })
 
     const result = await q(
       `UPDATE wind.tickets SET status = $1, updated_at = clock_timestamp()
@@ -517,7 +580,8 @@ export default class WindExecutionController {
        RETURNING id, status, updated_at`,
       [params.id]
     )
-    if (result.rows.length === 0) return response.status(404).json({ error: 'Ticket not found or not cancellable' })
+    if (result.rows.length === 0)
+      return response.status(404).json({ error: 'Ticket not found or not cancellable' })
     return response.json(result.rows[0])
   }
 
@@ -525,7 +589,7 @@ export default class WindExecutionController {
 
   // List receipts (optionally filter by ticket)
   async listReceipts({ request, response }: HttpContext) {
-    const { ticket_id } = request.qs()
+    const { ticket_id: ticketId } = request.qs()
     let sql = `
       SELECT r.id, r.ticket_id, r.ticket_task_id, r.outcome_id, r.work_request_id,
              r.output_artifact_type, r.output_artifact_id, r.completed_at, r.metadata,
@@ -535,9 +599,9 @@ export default class WindExecutionController {
       JOIN wind.tasks task ON r.ticket_task_id = task.id
     `
     const vals: any[] = []
-    if (ticket_id) {
+    if (ticketId) {
       sql += ' WHERE r.ticket_id = $1'
-      vals.push(ticket_id)
+      vals.push(ticketId)
     }
     sql += ' ORDER BY r.completed_at DESC'
     const result = await q(sql, vals)
@@ -592,18 +656,23 @@ export default class WindExecutionController {
       'SELECT COUNT(*) AS cnt FROM wind.workflow_nodes WHERE workflow_version_id = $1 AND is_entrypoint = true',
       [versionId]
     )
-    const entrypoints = parseInt(epResult.rows[0].cnt, 10)
+    const entrypoints = Number.parseInt(epResult.rows[0].cnt, 10)
     checks.push({
       check: 'has_entrypoint',
       pass: entrypoints === 1,
-      detail: entrypoints === 0 ? 'No entrypoint found' : entrypoints === 1 ? 'OK' : `${entrypoints} entrypoints found (expected 1)`,
+      detail:
+        entrypoints === 0
+          ? 'No entrypoint found'
+          : entrypoints === 1
+            ? 'OK'
+            : `${entrypoints} entrypoints found (expected 1)`,
     })
 
     const termResult = await q(
       'SELECT COUNT(*) AS cnt FROM wind.workflow_nodes WHERE workflow_version_id = $1 AND is_terminal = true',
       [versionId]
     )
-    const terminals = parseInt(termResult.rows[0].cnt, 10)
+    const terminals = Number.parseInt(termResult.rows[0].cnt, 10)
     checks.push({
       check: 'has_terminal',
       pass: terminals >= 1,
@@ -621,9 +690,10 @@ export default class WindExecutionController {
     checks.push({
       check: 'non_terminal_has_edges',
       pass: noEdgeResult.rows.length === 0,
-      detail: noEdgeResult.rows.length === 0
-        ? 'OK'
-        : `Non-terminal nodes without outgoing edges: ${noEdgeResult.rows.map((r: any) => r.name).join(', ')}`,
+      detail:
+        noEdgeResult.rows.length === 0
+          ? 'OK'
+          : `Non-terminal nodes without outgoing edges: ${noEdgeResult.rows.map((r: any) => r.name).join(', ')}`,
     })
 
     const valid = checks.every((c) => c.pass)

@@ -108,7 +108,7 @@ describe("resolvePipelineDir", () => {
       "nexus-control-edge",
       "app",
       "lib",
-      "repo-root.ts",
+      "repo_root.ts",
     );
     expect(existsSync(sibling)).toBe(true);
     expect(readFileSync(sibling, "utf8")).toBe(readFileSync(own, "utf8"));

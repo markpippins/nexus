@@ -14,7 +14,7 @@ describe("ApiService", () => {
     // Keep the gateway off the live :4050 while tests construct the service.
     process.env.SERVICE_PORT = "45981";
     broker = new ServiceBroker(testBrokerConfig);
-    apiService = broker.createService(ApiService) as ApiService;
+    apiService = broker.createService(ApiService) as unknown as ApiService;
   });
 
   afterEach(async () => {
@@ -36,39 +36,39 @@ describe("ApiService", () => {
 
   describe("settings", () => {
     it("should have routes configured", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       expect(routes).toBeDefined();
       expect(routes.length).toBeGreaterThan(0);
     });
 
     it("should have /api path configured", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       const apiRoute = routes.find((r: any) => r.path === "/api");
       expect(apiRoute).toBeDefined();
     });
 
     it("should have correct whitelist entries", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       const apiRoute = routes.find((r: any) => r.path === "/api");
       expect(apiRoute.whitelist).toContain("google-search.*");
       expect(apiRoute.whitelist).toContain("api.*");
     });
 
     it("should have search and health aliases configured", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       const apiRoute = routes.find((r: any) => r.path === "/api");
       expect(apiRoute.aliases["POST /search/simple"]).toBe("google-search.simpleSearch");
       expect(apiRoute.aliases["GET /health"]).toBe("api.health");
     });
 
     it("should have the force alias configured (F2)", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       const apiRoute = routes.find((r: any) => r.path === "/api");
       expect(apiRoute.aliases["POST /search/force"]).toBe("google-search.forceSearch");
     });
 
     it("should have CORS configured with wildcard origin", () => {
-      const routes = apiService.settings.routes;
+      const routes = (apiService.settings.routes ?? []) as any[];
       const apiRoute = routes.find((r: any) => r.path === "/api");
       expect(apiRoute.cors.origin).toBe("*");
     });

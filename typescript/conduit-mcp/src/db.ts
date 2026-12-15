@@ -3301,28 +3301,62 @@ export async function upsertPlan(plan: UpsertPlanInput): Promise<void> {
   // is the 431-receipt key: carried verbatim, never renumbered, never regenerated.
   const effectivePlanNumber = planNumber || plan.title?.slice(0, 8).toUpperCase() || uuid.slice(0, 8);
 
-  await qRun(
+  const params = {
+    uuid,
+    planNumber: effectivePlanNumber,
+    title: plan.title ?? "",
+    payload: JSON.stringify(payload),
+    blueprintStatus,
+    createdAt: plan.created_at || new Date().toISOString(),
+    updatedAt: plan.updated_at || new Date().toISOString(),
+  };
+
+  // SCD4 append-only (migration 074): the unique key is scoped to the ACTIVE
+  // interval, so a write after `hardDeletePlan()` must OPEN a new row, never
+  // collide with the closed one and overwrite its payload. `DO NOTHING` also
+  // keeps this executable on a database where 074 has not been applied yet
+  // (the whole-table unique still exists there): the insert then loses to a
+  // closed row, and the active-refresh below finds nothing — a loud failure
+  // instead of silently rewriting history.
+  const inserted = await qOne(
     `INSERT INTO nebula.blueprints_history
        (id, plan_number, title, payload, blueprint_status, created_at, updated_at)
      VALUES
        (@uuid::uuid, @planNumber, @title, @payload::jsonb, @blueprintStatus,
         @createdAt::timestamptz, @updatedAt::timestamptz)
-     ON CONFLICT (plan_number) DO UPDATE SET
-       title           = EXCLUDED.title,
-       payload         = blueprints_history.payload || EXCLUDED.payload,
-       blueprint_status = CASE WHEN EXCLUDED.blueprint_status = 'archived' THEN 'archived'
-                               ELSE blueprints_history.blueprint_status END,
-       updated_at      = EXCLUDED.updated_at`,
-    {
-      uuid,
-      planNumber: effectivePlanNumber,
-      title: plan.title ?? "",
-      payload: JSON.stringify(payload),
-      blueprintStatus,
-      createdAt: plan.created_at || new Date().toISOString(),
-      updatedAt: plan.updated_at || new Date().toISOString(),
-    },
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
+    params,
   );
+
+  if (!inserted) {
+    // The live interval for this plan_number already exists: refresh it in
+    // place. The `valid_until` predicate is what keeps a CLOSED row out of
+    // reach — without it this would be the revive bug again.
+    const refreshed = await qOne(
+      `UPDATE nebula.blueprints_history
+          SET title      = @title,
+              payload    = payload || @payload::jsonb,
+              updated_at = @updatedAt::timestamptz
+        WHERE plan_number = @planNumber
+          AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+        RETURNING id`,
+      params,
+    );
+    if (!refreshed) {
+      throw new Error(
+        `blueprint ${effectivePlanNumber} has no active interval and its closed row cannot be revived (migration 074 not applied?)`,
+      );
+    }
+    // A status change is a new bitemporal version, never an in-place UPDATE
+    // (V223). The refresh above deliberately leaves blueprint_status alone.
+    if (blueprintStatus === "archived") {
+      await qRun(
+        "SELECT nebula.fn_blueprint_set_status(@planNumber, 'archived', 'upsert requested archive')",
+        { planNumber: effectivePlanNumber },
+      );
+    }
+  }
 }
 
 export function checkpointWal(): void {
@@ -3360,23 +3394,42 @@ export async function getPlanById(id: string): Promise<PlanRow | undefined> {
 // Maps to status field on implementation_plans.
 
 export async function softDeletePlan(planId: string): Promise<boolean> {
-  const changes = await qRun(
-    `UPDATE nebula.blueprints_history
-        SET blueprint_status = 'archived', updated_at = @now::timestamptz
-      WHERE plan_number = @planId AND blueprint_status != 'archived'`,
-    { planId, now: new Date().toISOString() },
+  const active = await qOne(
+    `SELECT blueprint_status FROM nebula.blueprints_history
+      WHERE plan_number = @planId
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+      ORDER BY recorded_on_dt DESC
+      LIMIT 1`,
+    { planId },
   );
-  return changes > 0;
+  if (!active || active.blueprint_status === 'archived') return false;
+  await qRun(
+    "SELECT nebula.fn_blueprint_set_status(@planId, 'archived', 'soft delete')",
+    { planId },
+  );
+  return true;
 }
 
 export async function undeletePlan(planId: string): Promise<boolean> {
-  const changes = await qRun(
-    `UPDATE nebula.blueprints_history
-        SET blueprint_status = 'pending', updated_at = @now::timestamptz
-      WHERE plan_number = @planId AND blueprint_status = 'archived'`,
-    { planId, now: new Date().toISOString() },
+  // Active-row only (migration 074 / architect decision 9d13a8de): undeleting
+  // must never flip the status of a CLOSED interval back to open-ish. With the
+  // partial unique in place there is at most one active row per plan_number, so
+  // this targets a single row; on a pre-074 database the whole-table unique
+  // still guarantees the same.
+  const active = await qOne(
+    `SELECT blueprint_status FROM nebula.blueprints_history
+      WHERE plan_number = @planId
+        AND valid_until IN ('infinity'::timestamptz, '9999-12-31 00:00:00+00'::timestamptz)
+      ORDER BY recorded_on_dt DESC
+      LIMIT 1`,
+    { planId },
   );
-  return changes > 0;
+  if (!active || active.blueprint_status !== 'archived') return false;
+  await qRun(
+    "SELECT nebula.fn_blueprint_set_status(@planId, 'pending', 'undelete')",
+    { planId },
+  );
+  return true;
 }
 
 // ── Expire (soft-delete) ────────────────────────────────────────────
@@ -5030,7 +5083,7 @@ export async function cancelTicket(ticketId: string, reason: string): Promise<nu
  *
  * ADR-016: Accepts optional client to participate in caller's transaction.
  */
-async function _cancelWorkRequestsAndSessions(
+export async function _cancelWorkRequestsAndSessions(
   planId: string, now: string, client?: PoolClient,
 ): Promise<void> {
   const queryFn = client
@@ -5043,17 +5096,42 @@ async function _cancelWorkRequestsAndSessions(
     ? (sql: string, params: Record<string, any>) => queryFn(sql, params).then(r => r.rows)
     : qAll;
 
-  const affectedWRs = await allFn(
-    `SELECT work_request_uuid, status FROM ${VISION_SCHEMA}.work_requests
-     WHERE context->>'plan_id' = @planId AND status = 'pending'`,
-    { planId },
-  );
+  // `vision.work_requests` is a projection view over resolution.work_request on
+  // this schema, and a view cannot be updated: the UPDATE below used to fail
+  // with `cannot update view "work_requests"` after delete_plan had already
+  // archived the plan row. Every other write path in this file branches on the
+  // same guard (see `workRequestsIsProjectionView`), so this one does too. The
+  // canonical table has no `pending` status — the projection lowercases
+  // business_status — so "pending" is DRAFT or APPROVED there.
+  const projectionView = await workRequestsIsProjectionView(client);
 
-  const wrCancelled = await runFn(
-    `UPDATE ${VISION_SCHEMA}.work_requests SET status = 'cancelled', recorded_until_dt = NOW()
-     WHERE context->>'plan_id' = @planId AND status = 'pending'`,
-    { planId, now }
-  );
+  const affectedWRs = projectionView
+    ? await allFn(
+        `SELECT id::text AS work_request_uuid, lower(business_status) AS status
+           FROM resolution.work_request
+          WHERE COALESCE(context->>'plan_id', plan_id) = @planId
+            AND business_status IN ('DRAFT', 'APPROVED')`,
+        { planId },
+      )
+    : await allFn(
+        `SELECT work_request_uuid, status FROM ${VISION_SCHEMA}.work_requests
+         WHERE context->>'plan_id' = @planId AND status = 'pending'`,
+        { planId },
+      );
+
+  const wrCancelled = projectionView
+    ? await runFn(
+        `UPDATE resolution.work_request
+            SET business_status = 'CANCELLED', updated_at = now()
+          WHERE COALESCE(context->>'plan_id', plan_id) = @planId
+            AND business_status IN ('DRAFT', 'APPROVED')`,
+        { planId },
+      )
+    : await runFn(
+        `UPDATE ${VISION_SCHEMA}.work_requests SET status = 'cancelled', recorded_until_dt = NOW()
+         WHERE context->>'plan_id' = @planId AND status = 'pending'`,
+        { planId, now }
+      );
   if (wrCancelled > 0) {
     console.log(
       `[${now}] cancelled ${wrCancelled} pending work_request(s) for plan ${planId}`,
@@ -5151,7 +5229,21 @@ export interface WorkRequestRow {
  */
 let visionWorkRequestsIsView: boolean | undefined;
 
-async function workRequestsIsProjectionView(): Promise<boolean> {
+async function workRequestsIsProjectionView(client?: PoolClient): Promise<boolean> {
+  // Inside a caller's transaction the answer must come from that transaction's
+  // connection, and it must not be cached: a test schema can differ from the
+  // pooled one. Outside a transaction the cached single-row probe is used.
+  if (client) {
+    const result = await _rawQuery(
+      client,
+      `SELECT c.relkind::text AS relkind
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = @schema AND c.relname = 'work_requests'`,
+      { schema: VISION_SCHEMA },
+    );
+    return result.rows[0]?.relkind === "v";
+  }
   if (visionWorkRequestsIsView === undefined) {
     const row = await qOne(
       `SELECT c.relkind::text AS relkind

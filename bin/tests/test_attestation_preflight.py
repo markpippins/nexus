@@ -101,6 +101,31 @@ def test_missing_ci_citation_fails_before_posting():
     assert "ATT_NO_CI_EVIDENCE" in msg(r, "ci-citation")
 
 
+def test_a_job_id_citation_fails_as_wrong_kind_not_missing_evidence():
+    """An id the draft also shows in a `/job/<id>` URL is a workflow job id.
+
+    The preflight is offline, so it can only read the pasted URL — but that is
+    the common shape (the tester copies the number from a job link). The row
+    must fail as ATT_CI_WRONG_ID, distinctly from ATT_NO_CI_EVIDENCE, which
+    would say the row cited nothing at all.
+    """
+    body = (
+        "Verdict: approved.\n\n"
+        "https://github.com/markpippins/nexus/actions/runs/47580091406/job/145863161637\n"
+        "- `CI run 145863161637`: Analyze (javascript) success\n"
+        "- `Rollup at 8b6fc6566: 76 checks, all success`\n"
+    )
+    r = ap.build_report(make_row(body), pr_number=873, head=HEAD, checks=76)
+    assert r["result"] == "FAIL"
+    assert levels(r)["ci-id-kind"] == "FAIL"
+    message = msg(r, "ci-id-kind")
+    assert "ATT_CI_WRONG_ID" in message
+    assert "JOB id" in message
+    # The citation itself is present and valid in shape — this is a kind
+    # problem, not the "cites nothing" diagnosis.
+    assert levels(r)["ci-citation"] == "PASS"
+
+
 def test_missing_rollup_fails_for_v2():
     body = CLEAN.replace("- `Rollup at 8b6fc6566: 76 checks, all success`\n", "")
     r = ap.build_report(make_row(body), pr_number=873, head=HEAD, checks=76)

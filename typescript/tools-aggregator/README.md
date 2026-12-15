@@ -25,7 +25,7 @@ The **Tools Aggregator** provides centralized discovery and invocation of all to
                  │                    │
         ┌────────▼──────┐   ┌────────▼──────┐
         │ conduit-mcp   │   │ tackle-mcp    │  ... (7 other services)
-        │ Port: 3100    │   │ Port: 3101    │
+        │ Port: 3100    │   │ Port: 3400    │
         └───────────────┘   └───────────────┘
 ```
 
@@ -232,12 +232,12 @@ Set these environment variables to customize the aggregator:
 | `TOOLS_AGGREGATOR_PORT` | `3210` | Port to listen on |
 | `TOOLS_AGGREGATOR_HOST` | `0.0.0.0` | Host to bind to |
 | `CONDUIT_MCP_URL` | `http://localhost:3100` | Conduit MCP service URL |
-| `TACKLE_MCP_URL` | `http://localhost:3101` | Tackle MCP service URL |
+| `TACKLE_MCP_URL` | `http://localhost:3400` | Tackle MCP service URL |
 | `NEBULA_MCP_URL` | `http://localhost:3102` | Nebula MCP service URL |
-| `KNOWLEDGE_MCP_URL` | `http://localhost:3103` | Knowledge MCP service URL |
-| `TERRAIN_MCP_URL` | `http://localhost:3104` | Terrain MCP service URL |
-| `VISION_MCP_URL` | `http://localhost:3105` | Vision MCP service URL |
-| `PEB_MCP_URL` | `http://localhost:3106` | PEB MCP service URL |
+| `MCP_BRIDGE_KNOWLEDGE_URL` | `http://localhost:3131` | Knowledge MCP via the stdio→SSE bridge (`knowledge-mcp` is stdio-only) |
+| `MCP_BRIDGE_VISION_URL` | `http://localhost:3132` | Vision MCP via the stdio→SSE bridge (`vision-mcp` is stdio-only) |
+| `MCP_BRIDGE_TERRAIN_URL` | `http://localhost:3134` | Terrain MCP via the stdio→SSE bridge (`terrain-mcp` is stdio-only) |
+| `MCP_BRIDGE_PEB_URL` | `http://localhost:3133` | PEB MCP via the stdio→SSE bridge — `peb-mcp` itself is stdio-only and has no HTTP port |
 | `ROLE_MEMORY_URL` | `http://localhost:3500` | Role Memory service URL |
 
 ## Integration with Harness
@@ -304,12 +304,12 @@ The aggregator automatically discovers MCP services from environment variables o
 
 ```
 conduit-mcp    → http://localhost:3100  (required)
-tackle-mcp     → http://localhost:3101  (required)
+tackle-mcp     → http://localhost:3400  (required)
 nebula-mcp     → http://localhost:3102
-knowledge-mcp  → http://localhost:3103
-terrain-mcp    → http://localhost:3104
-vision-mcp     → http://localhost:3105
-peb-mcp        → http://localhost:3106
+knowledge-mcp  → http://localhost:3131  (stdio-only; reached via the mcp-bridge)
+vision-mcp     → http://localhost:3132  (stdio-only; reached via the mcp-bridge)
+terrain-mcp    → http://localhost:3134  (stdio-only; reached via the mcp-bridge)
+peb-mcp        → http://localhost:3133  (stdio-only; reached via the mcp-bridge)
 role-memory-srv → http://localhost:3500
 ```
 
@@ -406,6 +406,16 @@ CMD ["npm", "start"]
 ```bash
 docker run -p 3210:3210 \
   -e CONDUIT_MCP_URL=http://host.docker.internal:3100 \
-  -e TACKLE_MCP_URL=http://host.docker.internal:3101 \
+  -e TACKLE_MCP_URL=http://host.docker.internal:3400 \
   tools-aggregator
 ```
+
+> **Compose is an alternative to the native tier, not a side-by-side run.**
+> Every port `docker-compose.yml` publishes (3100, 3102, 3210, 3400, 3500) is
+> also bound by the native nexus services while that tier is up, so
+> `docker compose up` fails with "address already in use" unless the native
+> tier is stopped first. `tackle-mcp` keeps `3400:3400` because 3400 is the
+> port the server binds — moving the host side would put host access on a port
+> nothing listens on. `knowledge-mcp`, `vision-mcp`, `terrain-mcp` and
+> `peb-mcp` are stdio-only, have no Dockerfile, and are not compose services;
+> they arrive through the mcp-bridge (3131/3132/3134/3133).

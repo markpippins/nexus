@@ -14,12 +14,14 @@ export default class AssemblyBridgeController {
   /** POST /api/bridges/forum-agenda */
   async linkForumAgenda({ request, response }: HttpContext) {
     try {
-      const { forum_id, agenda_id, label } = request.body()
-      if (!forum_id || !agenda_id) return response.status(400).json({ error: 'forum_id and agenda_id are required' })
-      const { rows } = await q(
-        'SELECT * FROM assembly.link_forum_agenda($1, $2, $3)',
-        [forum_id, agenda_id, label || null]
-      )
+      const { forum_id: forumId, agenda_id: agendaId, label } = request.body()
+      if (!forumId || !agendaId)
+        return response.status(400).json({ error: 'forum_id and agenda_id are required' })
+      const { rows } = await q('SELECT * FROM assembly.link_forum_agenda($1, $2, $3)', [
+        forumId,
+        agendaId,
+        label || null,
+      ])
       return response.status(201).json(rows[0])
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -29,9 +31,10 @@ export default class AssemblyBridgeController {
   /** DELETE /api/bridges/forum-agenda */
   async unlinkForumAgenda({ request, response }: HttpContext) {
     try {
-      const { forum_id, agenda_id } = request.body()
-      if (!forum_id || !agenda_id) return response.status(400).json({ error: 'forum_id and agenda_id are required' })
-      await q('SELECT assembly.unlink_forum_agenda($1, $2)', [forum_id, agenda_id])
+      const { forum_id: forumId, agenda_id: agendaId } = request.body()
+      if (!forumId || !agendaId)
+        return response.status(400).json({ error: 'forum_id and agenda_id are required' })
+      await q('SELECT assembly.unlink_forum_agenda($1, $2)', [forumId, agendaId])
       return { unlinked: true }
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -73,14 +76,23 @@ export default class AssemblyBridgeController {
   /** POST /api/bridges/post-artifact */
   async linkPostArtifact({ request, response }: HttpContext) {
     try {
-      const { post_id, artifact_type, artifact_id, label } = request.body()
-      if (!post_id || !artifact_type || !artifact_id) {
-        return response.status(400).json({ error: 'post_id, artifact_type, and artifact_id are required' })
+      const {
+        post_id: postId,
+        artifact_type: artifactType,
+        artifact_id: artifactId,
+        label,
+      } = request.body()
+      if (!postId || !artifactType || !artifactId) {
+        return response
+          .status(400)
+          .json({ error: 'post_id, artifact_type, and artifact_id are required' })
       }
-      const { rows } = await q(
-        'SELECT * FROM assembly.link_post_artifact($1, $2, $3, $4)',
-        [post_id, artifact_type, artifact_id, label || null]
-      )
+      const { rows } = await q('SELECT * FROM assembly.link_post_artifact($1, $2, $3, $4)', [
+        postId,
+        artifactType,
+        artifactId,
+        label || null,
+      ])
       return response.status(201).json(rows[0])
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -90,11 +102,21 @@ export default class AssemblyBridgeController {
   /** DELETE /api/bridges/post-artifact */
   async unlinkPostArtifact({ request, response }: HttpContext) {
     try {
-      const { post_id, artifact_type, artifact_id } = request.body()
-      if (!post_id || !artifact_type || !artifact_id) {
-        return response.status(400).json({ error: 'post_id, artifact_type, and artifact_id are required' })
+      const {
+        post_id: postId,
+        artifact_type: artifactType,
+        artifact_id: artifactId,
+      } = request.body()
+      if (!postId || !artifactType || !artifactId) {
+        return response
+          .status(400)
+          .json({ error: 'post_id, artifact_type, and artifact_id are required' })
       }
-      await q('SELECT assembly.unlink_post_artifact($1, $2, $3)', [post_id, artifact_type, artifact_id])
+      await q('SELECT assembly.unlink_post_artifact($1, $2, $3)', [
+        postId,
+        artifactType,
+        artifactId,
+      ])
       return { unlinked: true }
     } catch (err: any) {
       return response.status(500).json({ error: err.message })
@@ -137,18 +159,26 @@ export default class AssemblyBridgeController {
   /** POST /api/bridges/supporting-refs */
   async addSupportingRef({ request, response }: HttpContext) {
     try {
-      const { post_id, comment_id, ref_type, ref_value, metadata } = request.body()
-      if (!post_id && !comment_id) return response.status(400).json({ error: 'Either post_id or comment_id is required' })
-      if (!ref_type || !ref_value) return response.status(400).json({ error: 'ref_type and ref_value are required' })
-      if (post_id) {
+      const {
+        post_id: postId,
+        comment_id: commentId,
+        ref_type: refType,
+        ref_value: refValue,
+        metadata,
+      } = request.body()
+      if (!postId && !commentId)
+        return response.status(400).json({ error: 'Either post_id or comment_id is required' })
+      if (!refType || !refValue)
+        return response.status(400).json({ error: 'ref_type and ref_value are required' })
+      if (postId) {
         await q(
           'INSERT INTO assembly.post_supporting_refs (post_id, ref_type, ref_value, metadata) VALUES ($1, $2, $3, $4)',
-          [post_id, ref_type, ref_value, JSON.stringify(metadata || {})]
+          [postId, refType, refValue, JSON.stringify(metadata || {})]
         )
       } else {
         await q(
           'INSERT INTO assembly.post_supporting_refs (comment_id, ref_type, ref_value, metadata) VALUES ($1, $2, $3, $4)',
-          [comment_id, ref_type, ref_value, JSON.stringify(metadata || {})]
+          [commentId, refType, refValue, JSON.stringify(metadata || {})]
         )
       }
       return response.status(201).json({ added: true })
@@ -188,12 +218,16 @@ export default class AssemblyBridgeController {
   /** POST /api/duality/watches */
   async createWatch({ request, response }: HttpContext) {
     try {
-      const { threadId, forumSlug, role, executionBackend, maxTurns, idleTimeoutMs, leaseId } = request.body()
+      const { threadId, forumSlug, role, executionBackend, maxTurns, idleTimeoutMs, leaseId } =
+        request.body()
       if (!threadId || !forumSlug || !role) {
         return response.status(400).json({ error: 'threadId, forumSlug, and role are required' })
       }
-      if (leaseId !== undefined && leaseId !== null
-          && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(leaseId))) {
+      if (
+        leaseId !== undefined &&
+        leaseId !== null &&
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(leaseId))
+      ) {
         return response.status(400).json({ error: 'leaseId must be a UUID' })
       }
       const { rows } = await q(
@@ -230,14 +264,14 @@ export default class AssemblyBridgeController {
   /** GET /api/duality/watches/active */
   async activeWatch({ request, response }: HttpContext) {
     try {
-      const { role, forumSlug, execution_backend } = request.qs()
+      const { role, forumSlug, execution_backend: executionBackend } = request.qs()
       if (!role || !forumSlug) {
         return response.status(400).json({ error: 'role and forumSlug query params are required' })
       }
       const params: any[] = [role, forumSlug]
       let backendClause = ''
-      if (execution_backend) {
-        params.push(String(execution_backend))
+      if (executionBackend) {
+        params.push(String(executionBackend))
         backendClause = ` AND execution_backend = $${params.length}`
       }
       const { rows } = await q(
@@ -249,7 +283,9 @@ export default class AssemblyBridgeController {
         params
       )
       if (rows.length === 0) return { threadId: null }
-      const threadCheck = await q('SELECT id FROM assembly.posts WHERE id = $1', [rows[0].thread_id])
+      const threadCheck = await q('SELECT id FROM assembly.posts WHERE id = $1', [
+        rows[0].thread_id,
+      ])
       if (threadCheck.rows.length === 0) return { threadId: null }
       const row = rows[0]
       return {

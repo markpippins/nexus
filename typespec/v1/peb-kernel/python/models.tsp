@@ -35,7 +35,7 @@ namespace org.nexus.pebkernel {
     /** Sorted-leaf Merkle root over state rows + latest decision after_hash. */
     peb_state_hash: string;
     /** state_key -> checksum for every state row (keys sorted). */
-    document_hashes: Record<string, string>;
+    document_hashes: Record<string>;
     /** Latest decision after_hash (before_hash fallback), "" when none. */
     last_decision_hash: string;
     /** Digest over peb_state_hash + last_decision_hash (no separate store). */

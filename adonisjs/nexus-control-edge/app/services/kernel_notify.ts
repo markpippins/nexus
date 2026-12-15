@@ -42,7 +42,7 @@ export function getSubscriberCount(): number {
 // Dedicated pool — polling is independent of the Lucid pools.
 const pool = new Pool({
   host: process.env.PG_HOST || 'localhost',
-  port: parseInt(process.env.PG_PORT || '5432', 10),
+  port: Number.parseInt(process.env.PG_PORT || '5432', 10),
   user: process.env.PG_USER || 'pguser',
   password: process.env.PG_PASSWORD || 'pgpass',
   database: process.env.PG_DB_NAME || 'nexus',

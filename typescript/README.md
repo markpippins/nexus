@@ -7,7 +7,7 @@ The primary standalone service, MCP server, and shared tooling tier running on h
 
 ## Overview
 
-`typescript/` contains **58 subdirectories** organized into three functional groups:
+`typescript/` is organized into three functional groups:
 1. **REST & Event Backends (`*-srv` and HTTP/FS servers):** Express/Node (and Bun FS) services backing the `nebula`, `conduit`, `assembly`, `semantics`, `resolution`, `tackle`, `harness`, `knowledge`, `aegis`, `peb`, `wind`, `cascade`, `execution`, `voyager`, and `kernel` schemas.
 2. **Model Context Protocol Servers & Bridges (`*-mcp`, `mcp-bridge`, `tools-aggregator`):** Streamable-HTTP (`2025-03-26`), SSE, and `stdio` MCP surfaces consumed by interactive and harnessed agents.
 3. **Shared Libraries, Compilers & CLIs:** Zero-dependency `@nexus/solscript`, `@nexus/projection-core`, `heartbeat-client`, `tackle-seeds`, `tackle-cli`, `tackle-prompt-bridge`, and `tsp-eav-emitter`.
@@ -59,7 +59,7 @@ Every active HTTP service commits an `openapi.yaml` contract verified against li
 | `assembly-mcp` | `3113` (HTTP/SSE) | `assembly-mcp.service` | Forum & thread tools over `assembly-srv` (`:3107`) |
 | `mcp-bridge` | `3131`–`3134` (SSE) | `mcp-bridge.service` | Generic `stdio`$\rightarrow$SSE bridge hosting `knowledge-mcp`, `vision-mcp`, `peb-mcp`, `terrain-mcp` |
 | `ui-tools-mcp` | `3136` (HTTP/SSE) | `ui-tools-mcp.service` | Agent-facing UI link management MCP |
-| `semantics-mcp` | `3161` (HTTP/SSE) | `semantics-mcp.service` | 57 ontology legend CRUD tools over `semantics-srv` (`:3160`) |
+| `semantics-mcp` | `3161` (HTTP/SSE) | `semantics-mcp.service` | Ontology legend CRUD tools over `semantics-srv` (`:3160`) |
 | `tools-aggregator` | `3210` (HTTP/SSE) | `tools-aggregator.service` | Unified MCP tool discovery + `command-router` namespace |
 | `tackle-mcp` | `3400` (Streamable HTTP) | `tackle-mcp.service` | AI config & role-memory procedure registry (`memory_get_procedures`, `/prompts/get`) |
 | `knowledge-mcp` · `peb-mcp` · `terrain-mcp` · `vision-mcp` · `sonar-mcp` | `stdio` | On-demand / `mcp-bridge` | Domain MCP servers invoked directly over `stdio` or bridged via `mcp-bridge` |

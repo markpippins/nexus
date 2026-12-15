@@ -1,0 +1,18 @@
+# Source of truth for ~/.config/systemd/user/reconcile-blueprint-status.timer
+#
+# Every 15 minutes: the receipt stream moves at ticket speed, and the
+# reconciler is a cheap indexed read when there is nothing to do. Persistent
+# catches up after the machine was off. The drift window is therefore at most
+# one timer period, which is the documented trade-off of the reconciliation
+# design (option A in docs/analysis-plan-status-surfaces.md §5.3).
+
+[Unit]
+Description=Reconcile blueprint_status from the receipt stream every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:02/15:00 UTC
+Persistent=true
+Unit=reconcile-blueprint-status.service
+
+[Install]
+WantedBy=timers.target

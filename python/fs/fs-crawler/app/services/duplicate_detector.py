@@ -15,6 +15,32 @@ from config import settings
 
 logger = structlog.get_logger()
 
+# ── MongoDB field and operator names ─────────────────────────────────
+# The aggregation pipelines, the stored documents and the readers all use
+# these strings; declaring them once keeps them in step (Sonar python:S1192).
+FIELD_ID = "_id"
+FIELD_FILES = "files"
+FIELD_COUNT = "count"
+FIELD_PATH_TYPE = "path_type"
+FIELD_QUALITY_SCORE = "quality_score"
+FIELD_FILE_ID = "file_id"
+FIELD_FILE_SIZE = "file_size"
+FIELD_DELETION_CANDIDATE = "deletion_candidate"
+FIELD_DELETION_CANDIDATES = "deletion_candidates"
+PATH_TYPE_MISC = "misc"
+
+OP_MATCH = "$match"
+OP_GROUP = "$group"
+OP_SUM = "$sum"
+OP_EXISTS = "$exists"
+OP_NE = "$ne"
+OP_GT = "$gt"
+
+# Keys of the processing statistics returned by process_all_duplicates
+STAT_GROUPS_PROCESSED = "groups_processed"
+STAT_FILES_MARKED = "files_marked_for_deletion"
+STAT_BEST_QUALITY_MARKED = "best_quality_marked"
+
 
 class DuplicateDetector:
     """
@@ -51,30 +77,30 @@ class DuplicateDetector:
         # Aggregate pipeline to find files with same fingerprint
         pipeline = [
             {
-                "$match": {
+                OP_MATCH: {
                     "file_category": "audio",
-                    "audio_fingerprint": {"$exists": True, "$ne": None}
+                    "audio_fingerprint": {OP_EXISTS: True, OP_NE: None}
                 }
             },
             {
-                "$group": {
-                    "_id": "$audio_fingerprint",
-                    "files": {
+                OP_GROUP: {
+                    FIELD_ID: "$audio_fingerprint",
+                    FIELD_FILES: {
                         "$push": {
-                            "file_id": "$_id",
+                            FIELD_FILE_ID: "$_id",
                             "path": "$absolute_path",
-                            "quality_score": "$quality_score",
-                            "path_type": "$path_type",
-                            "file_size": "$file_size",
+                            FIELD_QUALITY_SCORE: "$quality_score",
+                            FIELD_PATH_TYPE: "$path_type",
+                            FIELD_FILE_SIZE: "$file_size",
                             "bitrate": "$metadata.bitrate",
                             "codec": "$metadata.codec"
                         }
                     },
-                    "count": {"$sum": 1}
+                    FIELD_COUNT: {OP_SUM: 1}
                 }
             },
             {
-                "$match": {"count": {"$gt": 1}}  # Only groups with duplicates
+                OP_MATCH: {FIELD_COUNT: {OP_GT: 1}}  # Only groups with duplicates
             },
             {
                 "$limit": limit
@@ -84,9 +110,9 @@ class DuplicateDetector:
         duplicate_groups = []
         async for group in self.mongodb.file_metadata.aggregate(pipeline):
             duplicate_groups.append({
-                "fingerprint": group["_id"],
-                "file_count": group["count"],
-                "files": group["files"]
+                "fingerprint": group[FIELD_ID],
+                "file_count": group[FIELD_COUNT],
+                FIELD_FILES: group[FIELD_FILES]
             })
         
         logger.info("Found duplicate groups", count=len(duplicate_groups))
@@ -101,27 +127,27 @@ class DuplicateDetector:
         
         pipeline = [
             {
-                "$match": {
-                    "content_hash": {"$exists": True, "$ne": ""}
+                OP_MATCH: {
+                    "content_hash": {OP_EXISTS: True, OP_NE: ""}
                 }
             },
             {
-                "$group": {
-                    "_id": "$content_hash",
-                    "files": {
+                OP_GROUP: {
+                    FIELD_ID: "$content_hash",
+                    FIELD_FILES: {
                         "$push": {
-                            "file_id": "$_id",
+                            FIELD_FILE_ID: "$_id",
                             "path": "$absolute_path",
-                            "quality_score": "$quality_score",
-                            "path_type": "$path_type",
-                            "file_size": "$file_size"
+                            FIELD_QUALITY_SCORE: "$quality_score",
+                            FIELD_PATH_TYPE: "$path_type",
+                            FIELD_FILE_SIZE: "$file_size"
                         }
                     },
-                    "count": {"$sum": 1}
+                    FIELD_COUNT: {OP_SUM: 1}
                 }
             },
             {
-                "$match": {"count": {"$gt": 1}}
+                OP_MATCH: {FIELD_COUNT: {OP_GT: 1}}
             },
             {
                 "$limit": limit
@@ -131,9 +157,9 @@ class DuplicateDetector:
         duplicate_groups = []
         async for group in self.mongodb.file_metadata.aggregate(pipeline):
             duplicate_groups.append({
-                "content_hash": group["_id"],
-                "file_count": group["count"],
-                "files": group["files"]
+                "content_hash": group[FIELD_ID],
+                "file_count": group[FIELD_COUNT],
+                FIELD_FILES: group[FIELD_FILES]
             })
         
         return duplicate_groups
@@ -150,13 +176,13 @@ class DuplicateDetector:
         Returns:
             Resolution result with keep/delete decisions
         """
-        files = duplicate_group["files"]
+        files = duplicate_group[FIELD_FILES]
         
         # Sort files by quality score (descending) and path priority
         sorted_files = sorted(files, key=lambda f: (
-            f.get("quality_score", 0),
-            self.metadata_processor.get_path_type_priority(f.get("path_type", "misc")),
-            -f.get("file_size", 0)  # Larger file as tiebreaker
+            f.get(FIELD_QUALITY_SCORE, 0),
+            self.metadata_processor.get_path_type_priority(f.get(FIELD_PATH_TYPE, PATH_TYPE_MISC)),
+            -f.get(FIELD_FILE_SIZE, 0)  # Larger file as tiebreaker
         ), reverse=True)
         
         best_file = sorted_files[0]
@@ -165,7 +191,7 @@ class DuplicateDetector:
         resolution = {
             "best_file": best_file,
             "inferior_files": inferior_files,
-            "deletion_candidates": [],
+            FIELD_DELETION_CANDIDATES: [],
             "reasons": []
         }
         
@@ -174,15 +200,15 @@ class DuplicateDetector:
             should_delete, reason = await self._should_delete_file(best_file, file_info)
             
             if should_delete:
-                resolution["deletion_candidates"].append(file_info)
+                resolution[FIELD_DELETION_CANDIDATES].append(file_info)
                 resolution["reasons"].append(reason)
                 
                 if auto_mark_for_deletion:
-                    await self._mark_file_for_deletion(file_info["file_id"], reason)
+                    await self._mark_file_for_deletion(file_info[FIELD_FILE_ID], reason)
         
         # Update best file status
         if auto_mark_for_deletion:
-            await self._mark_as_best_quality(best_file["file_id"], duplicate_group.get("fingerprint"))
+            await self._mark_as_best_quality(best_file[FIELD_FILE_ID], duplicate_group.get("fingerprint"))
         
         return resolution
     
@@ -194,11 +220,11 @@ class DuplicateDetector:
         Returns:
             (should_delete, reason)
         """
-        best_quality = best_file.get("quality_score", 0)
-        candidate_quality = candidate_file.get("quality_score", 0)
+        best_quality = best_file.get(FIELD_QUALITY_SCORE, 0)
+        candidate_quality = candidate_file.get(FIELD_QUALITY_SCORE, 0)
         
-        best_path_type = best_file.get("path_type", "misc")
-        candidate_path_type = candidate_file.get("path_type", "misc")
+        best_path_type = best_file.get(FIELD_PATH_TYPE, PATH_TYPE_MISC)
+        candidate_path_type = candidate_file.get(FIELD_PATH_TYPE, PATH_TYPE_MISC)
         
         # Quality difference threshold
         quality_diff = best_quality - candidate_quality
@@ -210,7 +236,7 @@ class DuplicateDetector:
         # Moderate quality difference with path considerations
         if quality_diff >= 100:  # e.g., MP3 320 vs MP3 128
             # Delete if candidate is in misc/compilation and best is in album
-            if candidate_path_type in ["misc", "compilation"] and best_path_type == "album":
+            if candidate_path_type in [PATH_TYPE_MISC, "compilation"] and best_path_type == "album":
                 return True, f"Lower quality in less organized path (quality diff: {quality_diff})"
         
         # Path-based rules when quality is similar
@@ -233,10 +259,10 @@ class DuplicateDetector:
         from bson import ObjectId
         
         await self.mongodb.file_metadata.update_one(
-            {"_id": ObjectId(file_id)},
+            {FIELD_ID: ObjectId(file_id)},
             {
                 "$set": {
-                    "deletion_candidate": True,
+                    FIELD_DELETION_CANDIDATE: True,
                     "deletion_reason": reason,
                     "updated_at": datetime.utcnow()
                 }
@@ -248,7 +274,7 @@ class DuplicateDetector:
         from bson import ObjectId
         
         await self.mongodb.file_metadata.update_one(
-            {"_id": ObjectId(file_id)},
+            {FIELD_ID: ObjectId(file_id)},
             {
                 "$set": {
                     "is_best_quality": True,
@@ -269,9 +295,9 @@ class DuplicateDetector:
         await self._init_clients()
         
         stats = {
-            "groups_processed": 0,
-            "files_marked_for_deletion": 0,
-            "best_quality_marked": 0
+            STAT_GROUPS_PROCESSED: 0,
+            STAT_FILES_MARKED: 0,
+            STAT_BEST_QUALITY_MARKED: 0
         }
         
         # Process fingerprint-based duplicates
@@ -280,10 +306,10 @@ class DuplicateDetector:
         
         for group in fingerprint_groups:
             resolution = await self.resolve_duplicate_group(group, auto_mark)
-            stats["groups_processed"] += 1
-            stats["files_marked_for_deletion"] += len(resolution["deletion_candidates"])
+            stats[STAT_GROUPS_PROCESSED] += 1
+            stats[STAT_FILES_MARKED] += len(resolution[FIELD_DELETION_CANDIDATES])
             if auto_mark:
-                stats["best_quality_marked"] += 1
+                stats[STAT_BEST_QUALITY_MARKED] += 1
         
         # Process content hash duplicates (exact matches)
         logger.info("Processing content hash duplicates")
@@ -291,10 +317,10 @@ class DuplicateDetector:
         
         for group in hash_groups:
             resolution = await self.resolve_duplicate_group(group, auto_mark)
-            stats["groups_processed"] += 1
-            stats["files_marked_for_deletion"] += len(resolution["deletion_candidates"])
+            stats[STAT_GROUPS_PROCESSED] += 1
+            stats[STAT_FILES_MARKED] += len(resolution[FIELD_DELETION_CANDIDATES])
             if auto_mark:
-                stats["best_quality_marked"] += 1
+                stats[STAT_BEST_QUALITY_MARKED] += 1
         
         logger.info("Duplicate processing completed", **stats)
         return stats
@@ -304,14 +330,14 @@ class DuplicateDetector:
         await self._init_clients()
         
         cursor = self.mongodb.file_metadata.find(
-            {"deletion_candidate": True},
+            {FIELD_DELETION_CANDIDATE: True},
             {
                 "absolute_path": 1,
-                "file_size": 1,
+                FIELD_FILE_SIZE: 1,
                 "deletion_reason": 1,
                 "metadata.bitrate": 1,
                 "metadata.codec": 1,
-                "path_type": 1
+                FIELD_PATH_TYPE: 1
             }
         ).limit(limit)
         
@@ -327,16 +353,16 @@ class DuplicateDetector:
         
         # Count total duplicates by fingerprint
         fingerprint_pipeline = [
-            {"$match": {"audio_fingerprint": {"$exists": True, "$ne": None}}},
-            {"$group": {"_id": "$audio_fingerprint", "count": {"$sum": 1}}},
-            {"$match": {"count": {"$gt": 1}}},
-            {"$group": {"_id": None, "groups": {"$sum": 1}, "total_files": {"$sum": "$count"}}}
+            {OP_MATCH: {"audio_fingerprint": {OP_EXISTS: True, OP_NE: None}}},
+            {OP_GROUP: {FIELD_ID: "$audio_fingerprint", FIELD_COUNT: {OP_SUM: 1}}},
+            {OP_MATCH: {FIELD_COUNT: {OP_GT: 1}}},
+            {OP_GROUP: {FIELD_ID: None, "groups": {OP_SUM: 1}, "total_files": {OP_SUM: "$count"}}}
         ]
         
         fingerprint_stats = await self.mongodb.file_metadata.aggregate(fingerprint_pipeline).to_list(1)
         
         # Count deletion candidates
-        deletion_count = await self.mongodb.file_metadata.count_documents({"deletion_candidate": True})
+        deletion_count = await self.mongodb.file_metadata.count_documents({FIELD_DELETION_CANDIDATE: True})
         
         # Count best quality files
         best_quality_count = await self.mongodb.file_metadata.count_documents({"is_best_quality": True})
@@ -344,6 +370,6 @@ class DuplicateDetector:
         return {
             "duplicate_groups": fingerprint_stats[0]["groups"] if fingerprint_stats else 0,
             "duplicate_files": fingerprint_stats[0]["total_files"] if fingerprint_stats else 0,
-            "deletion_candidates": deletion_count,
+            FIELD_DELETION_CANDIDATES: deletion_count,
             "best_quality_files": best_quality_count
         }

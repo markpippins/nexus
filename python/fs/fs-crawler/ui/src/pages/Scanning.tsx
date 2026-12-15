@@ -27,12 +27,7 @@ import {
   Tooltip,
   CardHeader,
   Avatar,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
   Skeleton,
-  LinearProgressProps,
-  Fab,
   Zoom,
 } from '@mui/material'
 import {
@@ -41,9 +36,7 @@ import {
   Refresh as RefreshIcon,
   Scanner as ScannerIcon,
   Folder as FolderIcon,
-  Settings as SettingsIcon,
   Info as InfoIcon,
-  ExpandMore as ExpandMoreIcon,
   CheckCircle as CheckCircleIcon,
   Error as ErrorIcon,
   Schedule as ScheduleIcon,

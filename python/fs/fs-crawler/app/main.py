@@ -128,7 +128,9 @@ async def health_check():
         try:
             mongodb = get_mongodb()
             await mongodb.command("ping")
-        except:
+        except Exception:
+            # A health probe reports the failure; it must not swallow
+            # SystemExit/KeyboardInterrupt (Sonar python:S5754).
             mongodb_status = "disconnected"
 
         # MySQL
@@ -138,7 +140,7 @@ async def health_check():
             async with async_session_maker() as session:
                 from sqlalchemy import text
                 await session.execute(text("SELECT 1"))
-        except:
+        except Exception:
             mysql_status = "disconnected"
 
         overall_status = "healthy" if all(

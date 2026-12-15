@@ -16,7 +16,7 @@ Per [`../ccnf/alignment-contract.md`](../ccnf/alignment-contract.md) and [`../AR
 2. **Deterministic Replay & Snapshot Oracle (`replay/`, `replay/snapshot/`, `runtime/`):**
    - Write-once ADR-002 identity registry (`runtime/identity/`), state rehydration (`runtime/rehydrate/`), projection folding (`projection/`), and package-graph verification (`pgv/`, `tools/pgv/`).
 3. **Golden Vectors (`vectors/v1/`, `vectors/r2/`):**
-   - 32 canonical golden vectors against which `rust/wrp/ccnf-verifier` and higher-level runtimes prove bitwise SHA-256 parity.
+   - Canonical golden vectors against which `rust/wrp/ccnf-verifier` and higher-level runtimes prove bitwise SHA-256 parity.
 
 ---
 

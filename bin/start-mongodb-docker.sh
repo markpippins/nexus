@@ -14,11 +14,16 @@
 # The ladder is gone. There is exactly one image, and a recorded volume
 # version that refuses any image older than the data it would open:
 #
-#   MONGO_VERSION              image to run (default mongo:4.4.18)
+#   MONGO_VERSION              image to run (default mongo:8.0.38, the
+#                              version the live volume's data files are at)
 #   MONGO_VOLUME               data volume to open (default mongodb_data_v8,
 #                              the live volume since the 4.4 -> 8.0 cutover)
 #   MONGO_VOLUME_VERSION_FILE  where that volume's version is recorded
 #                              (default ~/.local/state/nexus/mongodb-volume-version-<volume>)
+#   MONGO_VOLUME_FLOOR_VERSION the OLDEST image this checkout may run (8.0.38,
+#                              a literal). It becomes the data version when the
+#                              stamp file is absent, so a wiped state directory
+#                              cannot re-open the pre-8.0 path.
 #   MONGO_VOLUME_PIN_FILE      marks a volume as a PINNED ROLLBACK: any start
 #                              against it is refused (default
 #                              ~/.local/state/nexus/mongodb-volume-<volume>.pin)
@@ -33,7 +38,7 @@ set -e
 
 CONTAINER_NAME="atomic-mongodb"
 MONGO_PORT="27017"
-MONGO_VERSION="${MONGO_VERSION:-mongo:4.4.18}"
+MONGO_VERSION="${MONGO_VERSION:-mongo:8.0.38}"
 # Which data volume this run would open. After the 8.0 cutover the live volume
 # is mongodb_data_v8; `mongodb_data` is the preserved 4.4 rollback.
 MONGO_VOLUME="${MONGO_VOLUME:-mongodb_data_v8}"
@@ -43,6 +48,10 @@ MONGO_VOLUME="${MONGO_VOLUME:-mongodb_data_v8}"
 # image through against *any* volume, including the 4.4 one. Keying the stamp
 # by volume makes the guard protect the rollback path too.
 VOLUME_VERSION_FILE="${MONGO_VOLUME_VERSION_FILE:-$HOME/.local/state/nexus/mongodb-volume-version-${MONGO_VOLUME}}"
+# A LITERAL, not ${MONGO_VOLUME_FLOOR_VERSION:-...}: an env var would be one
+# more way to switch the protection off. Used as the data version when no stamp
+# exists — the case that let a bare run fall back to 4.4.18 on 8.0 data files.
+MONGO_VOLUME_FLOOR_VERSION="8.0.38"
 MONGO_DRY_RUN="${MONGO_DRY_RUN:-0}"
 # A pinned volume is a preserved rollback copy. The version guard below only
 # refuses images OLDER than the recorded data version, so it cannot protect
@@ -120,8 +129,13 @@ version_ge() {  # $1 >= $2 ?
 
 REQUESTED_VERSION="$(image_version "$MONGO_VERSION")"
 DATA_VERSION=""
-if [ -f "$VOLUME_VERSION_FILE" ]; then
-    DATA_VERSION="$(tr -d '[:space:]' < "$VOLUME_VERSION_FILE" 2>/dev/null || true)"
+[ -f "$VOLUME_VERSION_FILE" ] && DATA_VERSION="$(tr -d '[:space:]' < "$VOLUME_VERSION_FILE" 2>/dev/null || true)"
+DATA_VERSION_SOURCE="$VOLUME_VERSION_FILE"
+# No stamp must mean "at least the floor", never "anything goes": warning and
+# continuing made every image legal again when the state directory was missing.
+if [ -z "$DATA_VERSION" ]; then
+    DATA_VERSION="$MONGO_VOLUME_FLOOR_VERSION"
+    DATA_VERSION_SOURCE="data floor, no stamp"
 fi
 
 if [ -n "$DATA_VERSION" ] && printf '%s' "$REQUESTED_VERSION" | grep -qE '^[0-9]'; then
@@ -132,7 +146,7 @@ if [ -n "$DATA_VERSION" ] && printf '%s' "$REQUESTED_VERSION" | grep -qE '^[0-9]
         else
             echo "[mongodb] REFUSING to start an image older than the data volume." >&2
             echo "[mongodb]   requested image : $MONGO_VERSION  (version $REQUESTED_VERSION)" >&2
-            echo "[mongodb]   data volume     : $MONGO_VOLUME remembers $DATA_VERSION ($VOLUME_VERSION_FILE)" >&2
+            echo "[mongodb]   data volume     : $MONGO_VOLUME is at $DATA_VERSION ($DATA_VERSION_SOURCE)" >&2
             echo "[mongodb] A newer mongod upgraded this volume; older binaries cannot open it." >&2
             echo "[mongodb] Fix: start a matching-or-newer image, e.g." >&2
             # The volume remembers the full version (e.g. 8.0.38) and that is

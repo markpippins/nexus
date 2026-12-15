@@ -26,7 +26,7 @@ Environment=MCP_BRIDGE_KNOWLEDGE_CMD=node
 Environment=MCP_BRIDGE_KNOWLEDGE_ARGS=dist/index.js
 Environment=MCP_BRIDGE_KNOWLEDGE_CWD=/home/codex/dev/nexus/typescript/knowledge-mcp
 
-# vision-mcp: vision descriptors proxied to vision-srv-py. Port 3132.
+# vision-mcp: vision descriptors proxied to losm-host :8006. Port 3132.
 Environment=MCP_BRIDGE_VISION_PORT=3132
 Environment=MCP_BRIDGE_VISION_CMD=node
 Environment=MCP_BRIDGE_VISION_ARGS=dist/index.js

@@ -2914,6 +2914,11 @@ export interface ResolvedFallbackModel {
   timeout_ms: number | null;
 }
 
+// NOTE: unlike every other provider-facing read this one deliberately returns
+// the REAL api_key — it is the machine credential channel python/tackle's
+// agent_chat uses to call the provider directly. Do not mask it here; lock the
+// endpoint down (auth, loopback bind) instead. tackle-seeds already warns
+// agents never to call /config/ai/resolve/:role for this reason.
 export async function getResolvedRoleConfig(role: string): Promise<ResolvedRoleConfig | null> {
   const row = await qOne(
     `SELECT cb.id            AS bundle_id,

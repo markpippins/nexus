@@ -23,7 +23,6 @@ import json
 import re
 import unittest
 from pathlib import Path
-from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
 REPO = BIN.parent
@@ -63,10 +62,12 @@ class ArtifactValidationTest(unittest.TestCase):
         doc["status"] = "proposed_for_ratification"
         self.assertTrue(any("status" in e for e in mod.validate_artifact(doc)))
 
-    def test_row_count_is_pinned_to_46(self):
+    def test_declared_total_must_match_rows(self):
         doc = _doc()
+        doc["total"] = mod.expected_counts(doc)["total"]
+        self.assertEqual([], mod.validate_artifact(doc))
         doc["rows"].pop()
-        self.assertTrue(any("row count" in e for e in mod.validate_artifact(doc)))
+        self.assertTrue(any(e.startswith("total is") for e in mod.validate_artifact(doc)))
 
     def test_duplicate_row_id_is_rejected(self):
         doc = _doc()
@@ -74,12 +75,23 @@ class ArtifactValidationTest(unittest.TestCase):
         errors = mod.validate_artifact(doc)
         self.assertTrue(any("duplicate row ids" in e for e in errors), errors)
 
-    def test_verdict_distribution_is_pinned(self):
+    def test_declared_verdict_counts_must_match_rows(self):
+        # The ratified v2 artifact already declares `counts`; it must equal the
+        # counts its rows give. Flipping one row without the summary fails.
+        self.assertEqual([], mod.validate_artifact(_doc()))
         doc = _doc()
-        # Flip one RETIRE to PROMOTE: 13/22 must fail.
         row = next(r for r in doc["rows"] if r["verdict"] == "RETIRE")
         row["verdict"] = "PROMOTE"
-        self.assertTrue(any("verdict counts" in e for e in mod.validate_artifact(doc)))
+        self.assertTrue(any(e.startswith("counts is") for e in mod.validate_artifact(doc)))
+
+    def test_declared_business_status_counts_must_match_rows(self):
+        doc = _doc()
+        doc["business_status_counts"] = mod.expected_counts(doc)["business_status_counts"]
+        self.assertEqual([], mod.validate_artifact(doc))
+        doc["rows"][0]["business_status"] = "CANCELLED"
+        self.assertTrue(
+            any(e.startswith("business_status_counts is") for e in mod.validate_artifact(doc))
+        )
 
     def test_merge_requires_target(self):
         doc = _doc()
@@ -113,42 +125,54 @@ class ArtifactValidationTest(unittest.TestCase):
         self.assertTrue(any("rationale is empty" in e for e in errors), errors)
         self.assertTrue(any("ledger_ref is empty" in e for e in errors), errors)
 
-    def test_plan_status_distribution_is_pinned(self):
+    def test_declared_plan_status_counts_must_match_rows(self):
         doc = _doc()
+        doc["plan_status_counts"] = mod.expected_counts(doc)["plan_status_counts"]
+        self.assertEqual([], mod.validate_artifact(doc))
         row = next(r for r in doc["rows"] if r["plan_status"] == "pending")
         row["plan_status"] = "completed"
-        self.assertTrue(any("plan status counts" in e for e in mod.validate_artifact(doc)))
+        self.assertTrue(
+            any(e.startswith("plan_status_counts is") for e in mod.validate_artifact(doc))
+        )
 
-    def test_live_queue_row_must_project_pending_8261650(self):
+    def test_live_queue_row_identity_is_the_only_constant(self):
+        # The row is identified in code; its plan status is the artifact's.
+        self.assertFalse(hasattr(mod, "LIVE_QUEUE_EXPECTED_STATUS"))
+        doc = _doc()
+        row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
+        row["plan_number"] = "8261651"
+        errors = mod.validate_artifact(doc)
+        self.assertTrue(any("must project plan 8261650" in e for e in errors), errors)
+
+    def test_live_queue_row_status_is_not_pinned_in_code(self):
+        # Moving the artifact's row moves the expectation with it.
         doc = _doc()
         row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
         row["plan_status"] = "completed"
-        errors = mod.validate_artifact(doc)
-        self.assertTrue(any("6217db7f" in e for e in errors), errors)
+        self.assertEqual([], mod.validate_artifact(doc))
 
-    def test_live_queue_expectation_is_one_constant(self):
+    def test_expected_counts_are_derived_from_the_artifact(self):
+        # No number is repeated in code: the artifact's rows are the source.
+        doc = _doc()
+        counts = mod.expected_counts(doc)
+        self.assertEqual(46, counts["total"])
+        self.assertEqual(
+            {"DRAFT": 30, "CANCELLED": 14, "COMPLETED": 2},
+            counts["business_status_counts"],
+        )
         self.assertEqual(
             {"completed": 30, "archived": 4, "pending": 1, "": 11},
-            mod.EXPECTED_PLAN_STATUS,
+            counts["plan_status_counts"],
         )
+        # Moving a row moves the expectation with it.
+        row = next(r for r in doc["rows"] if r["business_status"] == "DRAFT")
+        row["business_status"] = "CANCELLED"
         self.assertEqual(
-            mod.EXPECTED_PLAN_STATUS,
-            mod.derive_plan_status_counts(mod.LIVE_QUEUE_EXPECTED_STATUS),
-        )
-        # Flipping the constant moves the distribution with it: reconciling
-        # plan 8261650 is one edit, not three.
-        self.assertEqual(
-            {"completed": 31, "archived": 4, "": 11},
-            mod.derive_plan_status_counts("completed"),
+            {"DRAFT": 29, "CANCELLED": 15, "COMPLETED": 2},
+            mod.expected_counts(doc)["business_status_counts"],
         )
 
-    def test_row_assertion_follows_the_constant(self):
-        doc = _doc()
-        with mock.patch.object(mod, "LIVE_QUEUE_EXPECTED_STATUS", "completed"):
-            errors = mod.validate_artifact(doc)
-        self.assertTrue(
-            any("must project plan 8261650 as completed" in e for e in errors), errors
-        )
+
 
     def test_architecture_rules_are_pinned(self):
         doc = _doc()
@@ -192,6 +216,20 @@ class LiveValidationTest(unittest.TestCase):
         errors, _ = mod.validate_live(doc, rows, ["8261668"])
         self.assertTrue(any("plan_status" in e for e in errors), errors)
 
+    def test_live_queue_status_expectation_follows_the_artifact(self):
+        doc = _doc()
+        rows = _rows(doc)
+        row = next(r for r in doc["rows"] if r["row_id"].startswith("6217db7f"))
+        row["plan_status"] = "completed"
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any(
+                "6217db7f" in e and "the artifact records ('completed')" in e
+                for e in errors
+            ),
+            errors,
+        )
+
     def test_missing_8261668_gap_is_an_error(self):
         doc = _doc()
         errors, warnings = mod.validate_live(doc, _rows(doc), [])
@@ -222,9 +260,10 @@ class PinnedRowClassificationTest(unittest.TestCase):
         row.update(overrides)
         return row
 
-    def test_8261674_pins_match_the_ac13_guard(self):
-        # The two rows ac13_verify_8261650.py pins as OUT_OF_WINDOW_WORK_REQUESTS
-        # are pinned identically here; no other row may claim that scope.
+    def test_8261674_rows_are_dispositioned_not_pinned(self):
+        # These rows kept ac13_verify_8261650.py's legacy ids, but on 2026-12-11
+        # they were linked/superseded against plans with implementation_plan
+        # parents, so they left the pin set and carry an asserted state.
         self.assertEqual(
             {
                 "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f": "wr-8261674-1794954783-7b623473",
@@ -233,10 +272,17 @@ class PinnedRowClassificationTest(unittest.TestCase):
                 ),
             },
             {
-                rid: legacy
-                for rid, legacy in mod.PINNED_OUT_OF_WINDOW_ROWS.items()
-                if "#8261674" in mod.PINNED_ROW_REASONS[rid]
+                rid: want["legacy_id"]
+                for rid, want in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS.items()
+                if want["plan_id"] == "8261674"
             },
+        )
+        for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS:
+            self.assertNotIn(rid, mod.PINNED_OUT_OF_WINDOW_ROWS)
+
+    def test_pins_and_dispositions_do_not_overlap(self):
+        self.assertFalse(
+            set(mod.PINNED_OUT_OF_WINDOW_ROWS) & set(mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS)
         )
 
     def test_pins_and_reasons_are_paired(self):
@@ -265,6 +311,49 @@ class PinnedRowClassificationTest(unittest.TestCase):
         self.assertEqual([], errors)
         self.assertTrue(
             any("66b9d2e0" in w and "none dispositioned" in w for w in warnings), warnings
+        )
+
+    def _dispositioned_row(self, rid: str, **overrides) -> dict:
+        want = mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS[rid]
+        row = self._pinned_row(rid, want["legacy_id"])
+        row.update(
+            business_status=want["business_status"], plan_id=want["plan_id"]
+        )
+        row.update(overrides)
+        return row
+
+    def test_dispositioned_rows_pass_and_are_named(self):
+        doc = _doc()
+        rows = _rows(doc) + [
+            self._dispositioned_row(rid) for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS
+        ]
+        errors, warnings = mod.validate_live(doc, rows, ["8261668"])
+        self.assertEqual([], errors)
+        named = [w for w in warnings if "dispositioned out-of-window" in w]
+        self.assertEqual(1, len(named), warnings)
+        for rid in mod.DISPOSITIONED_OUT_OF_WINDOW_ROWS:
+            self.assertIn(rid[:8], named[0])
+
+    def test_dispositioned_plan_id_mutation_fails(self):
+        doc = _doc()
+        rid = "51d3e506-1bd8-40b5-b77f-4dca2df4dc7f"
+        rows = _rows(doc) + [self._dispositioned_row(rid, plan_id="8261675")]
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any("dispositioned out-of-window row 51d3e506" in e and "plan_id" in e
+                for e in errors),
+            errors,
+        )
+
+    def test_dispositioned_status_mutation_fails(self):
+        doc = _doc()
+        rid = "5a022778-0ef6-4ada-9f7a-bfd7797b6659"
+        rows = _rows(doc) + [self._dispositioned_row(rid, business_status="DRAFT")]
+        errors, _ = mod.validate_live(doc, rows, ["8261668"])
+        self.assertTrue(
+            any("dispositioned out-of-window row 5a022778" in e and "business_status" in e
+                for e in errors),
+            errors,
         )
 
     def test_pinned_rows_pass_and_are_named(self):
@@ -327,8 +416,9 @@ class ReadOnlyContractTest(unittest.TestCase):
         summary = mod.summarize(doc, _rows(doc))
         self.assertEqual("ratified", summary["artifact_status"])
         self.assertEqual(46, summary["total"])
-        self.assertEqual(mod.EXPECTED_COUNTS, summary["verdicts"])
-        self.assertEqual(mod.EXPECTED_STATUS, summary["business_status"])
+        counts = mod.expected_counts(doc)
+        self.assertEqual(counts["counts"], summary["verdicts"])
+        self.assertEqual(counts["business_status_counts"], summary["business_status"])
 
 
 if __name__ == "__main__":

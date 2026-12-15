@@ -9,7 +9,13 @@ import structlog
 
 # Handle imports differently when run as a script vs module
 try:
-    from ..database import get_redis, get_mongodb, get_mysql_session, safe_redis_op
+    from ..database import (
+        ensure_redis_healthy,
+        get_redis,
+        get_mongodb,
+        get_mysql_session,
+        safe_redis_op,
+    )
     from .scanner import ScannerService  # Same directory
     from ..config import settings
 except ImportError:
@@ -18,7 +24,13 @@ except ImportError:
     from pathlib import Path
     sys.path.append(str(Path(__file__).parents[2]))  # Go up two levels to app/
 
-    from database import get_redis, get_mongodb, get_mysql_session, safe_redis_op
+    from database import (
+        ensure_redis_healthy,
+        get_redis,
+        get_mongodb,
+        get_mysql_session,
+        safe_redis_op,
+    )
     from services.scanner import ScannerService
     from config import settings
 
@@ -26,6 +38,14 @@ except ImportError:
 from sqlalchemy import text
 
 logger = structlog.get_logger()
+
+# ── Redis keys and hash field names ──────────────────────────────────
+# Declared once so the startup writer and its readers cannot drift
+# (Sonar python:S1192).
+SYSTEM_STATUS_KEY = "system:status"
+FIELD_STATUS = "status"
+FIELD_VERSION = "version"
+FIELD_STARTUP_TIME = "startup_time"
 
 
 class StartupService:
@@ -70,13 +90,11 @@ class StartupService:
     
     async def _validate_connections(self):
         """Validate that all database connections are working"""
-        # Test Redis
-        try:
-            redis_client = get_redis()
-            await redis_client.ping()
+        # Test Redis — heal the client first if the connection was lost
+        if await ensure_redis_healthy():
             logger.info("Redis connection validated")
-        except Exception as e:
-            logger.warning("Redis connection failed", error=str(e))
+        else:
+            logger.warning("Redis connection failed")
         
         # Test MongoDB
         try:
@@ -190,15 +208,15 @@ class StartupService:
         
         # Initialize system status
         system_status = {
-            "status": "running",
-            "version": "2.0.0",
-            "startup_time": startup_time,
+            FIELD_STATUS: "running",
+            FIELD_VERSION: "2.0.0",
+            FIELD_STARTUP_TIME: startup_time,
             "active_scans": 0,
             "total_files_indexed": 0  # TODO: Get from MongoDB
         }
         
         await safe_redis_op(
-            lambda: redis_client.hset("system:status", mapping=system_status),
+            lambda: redis_client.hset(SYSTEM_STATUS_KEY, mapping=system_status),
             default=None,
             operation="startup.init.status",
         )
@@ -225,7 +243,7 @@ class StartupService:
         
         # Get basic system status
         status_data = await safe_redis_op(
-            lambda: redis_client.hgetall("system:status"),
+            lambda: redis_client.hgetall(SYSTEM_STATUS_KEY),
             default={},
             operation="startup.status.system",
         )
@@ -244,7 +262,7 @@ class StartupService:
                 default={},
                 operation="startup.status.scan_state",
             )
-            if scan_data.get("status") == "running":
+            if scan_data.get(FIELD_STATUS) == "running":
                 active_scans += 1
         
         # Get database statistics
@@ -253,13 +271,13 @@ class StartupService:
         total_directories = await mongodb.directory_metadata.count_documents({})
         
         return {
-            "system_status": status_data.get("status", "unknown"),
-            "version": status_data.get("version", "unknown"),
-            "startup_time": status_data.get("startup_time"),
+            "system_status": status_data.get(FIELD_STATUS, "unknown"),
+            FIELD_VERSION: status_data.get(FIELD_VERSION, "unknown"),
+            FIELD_STARTUP_TIME: status_data.get(FIELD_STARTUP_TIME),
             "active_scans": active_scans,
             "total_files_indexed": total_files,
             "total_directories": total_directories,
-            "uptime_seconds": self._calculate_uptime(status_data.get("startup_time"))
+            "uptime_seconds": self._calculate_uptime(status_data.get(FIELD_STARTUP_TIME))
         }
     
     def _calculate_uptime(self, startup_time_str: str) -> int:
@@ -283,7 +301,7 @@ class StartupService:
             
             # Mark system as shutting down
             await safe_redis_op(
-                lambda: redis_client.hset("system:status", "status", "shutting_down"),
+                lambda: redis_client.hset(SYSTEM_STATUS_KEY, FIELD_STATUS, "shutting_down"),
                 default=None,
                 operation="startup.shutdown.status",
             )

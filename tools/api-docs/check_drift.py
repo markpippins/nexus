@@ -342,9 +342,9 @@ def main():
 
     if args.update and problems:
         print("Regenerating specs for drifted services...")
-        # regenerate ONLY the problematic services (vision's live spec is never
-        # touched unless it drifted, so a down vision-srv can't cause spurious
-        # rewrites of its committed FastAPI-native spec)
+        # regenerate ONLY the problematic services (a live-spec service's
+        # committed FastAPI-native spec is never touched unless it drifted, so a
+        # down backend can't cause spurious rewrites)
         inventory = {}
         for key, svc_dir in services.items():
             inventory[key] = extract_surface(key, svc_dir)

@@ -28,6 +28,15 @@ except ImportError:
 
 logger = structlog.get_logger()
 
+# Reconnection guard — prevents concurrent reconnection attempts
+_redis_reconnecting: bool = False
+
+
+def _new_redis_client() -> redis.Redis:
+    """Build a Redis client with the same options init_databases uses."""
+    return redis.from_url(settings.redis_url, decode_responses=True)
+
+
 # Database instances
 redis_client: Optional[redis.Redis] = None
 mongodb_client: Optional[AsyncIOMotorClient] = None
@@ -81,10 +90,17 @@ async def init_databases():
     global redis_client, mongodb_client, mongodb_db, mysql_engine, async_session_maker
     
     try:
-        # Initialize Redis
-        redis_client = redis.from_url(settings.redis_url, decode_responses=True)
-        await redis_client.ping()
-        logger.info("Redis connection established")
+        # Initialize Redis — a failed ping is non-fatal: the client is kept so
+        # ensure_redis_healthy() and safe_redis_op() can recover on first use.
+        redis_client = _new_redis_client()
+        try:
+            await redis_client.ping()
+            logger.info("Redis connection established")
+        except (RedisConnectionError, RedisTimeoutError, OSError) as e:
+            logger.warning(
+                "Redis unavailable at startup, will reconnect on first operation",
+                error=str(e),
+            )
         
         # Initialize MongoDB
         mongodb_client = AsyncIOMotorClient(settings.mongodb_url)
@@ -132,11 +148,79 @@ async def close_databases():
         logger.info("MySQL connection closed")
 
 
+async def ensure_redis_healthy() -> bool:
+    """Check Redis health and attempt reconnection if unhealthy.
+
+    If the ping succeeds the existing client is reused.  On failure a *new*
+    client is built with the same options, so the service recovers from a
+    Redis restart without a full restart.  The ``_redis_reconnecting`` guard
+    stops concurrent callers from rebuilding the client at the same time;
+    they poll briefly for the other attempt to finish instead.
+
+    Returns:
+        True if Redis is healthy (or reconnected successfully).
+    """
+    global redis_client, _redis_reconnecting
+
+    if redis_client is None:
+        logger.error("redis_client_uninitialized", operation="health_check")
+        return False
+
+    try:
+        await redis_client.ping()
+        return True
+    except (RedisConnectionError, RedisTimeoutError, OSError) as e:
+        logger.warning("redis_ping_failed", error=str(e))
+
+    if _redis_reconnecting:
+        logger.debug("redis_reconnect_already_in_progress")
+        for _ in range(5):
+            await asyncio.sleep(1)
+            try:
+                await redis_client.ping()
+                return True
+            except (RedisConnectionError, RedisTimeoutError, OSError):
+                continue
+        return False
+
+    _redis_reconnecting = True
+    try:
+        new_client = _new_redis_client()
+        await new_client.ping()
+        old_client = redis_client
+        redis_client = new_client
+        await old_client.close()
+        logger.info("Redis reconnection successful — client replaced")
+        return True
+    except Exception as e:
+        logger.error("Redis reconnection failed", error=str(e))
+        return False
+    finally:
+        _redis_reconnecting = False
+
+
 def get_redis() -> redis.Redis:
     """Get Redis client instance"""
     if redis_client is None:
         raise RuntimeError("Redis client not initialized")
     return redis_client
+
+
+async def get_redis_healthy() -> Optional[redis.Redis]:
+    """Get Redis client, attempting reconnection if unhealthy.
+
+    Unlike get_redis() this tries to heal a broken connection before
+    returning.  Callers that can tolerate Redis being down should still
+    wrap operations with safe_redis_op().
+
+    Returns:
+        The Redis client if healthy, or None if unavailable.
+    """
+    if redis_client is None:
+        raise RuntimeError("Redis client not initialized")
+    if await ensure_redis_healthy():
+        return redis_client
+    return None
 
 
 def get_mongodb():

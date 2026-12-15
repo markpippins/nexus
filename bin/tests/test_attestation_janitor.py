@@ -733,6 +733,12 @@ STALE_FAIL = gate_report(
             "ci green: all checks completed successfully"],
     fails=["tester attestation (ATT_STALE_HEAD): newest attestation predates head commit"],
 )
+EMPTY_PR_FAIL = gate_report(
+    passes=["pr open & ready: state=OPEN draft=False mergeable=MERGEABLE head=abc",
+            "ci green: all checks completed successfully",
+            "tester attestation: record postdates head"],
+    fails=["head adds changes (PR_NO_CHANGES): head abc adds nothing to main"],
+)
 TRANSIENT_FAIL = gate_report(
     passes=["ci green: all checks completed successfully",
             "tester attestation: record postdates head"],
@@ -800,6 +806,14 @@ def test_merge_conflict_is_not_an_anomaly():
     assert len(logs) == 1
     assert "BLOCKED (not an anomaly)" in logs[0] and "MERGE_CONFLICT" in logs[0]
     assert "ANOMALY" not in logs[0]
+
+
+def test_empty_pr_is_not_an_anomaly():
+    _rc, _out, _state, logs = _refusal_cycle(EMPTY_PR_FAIL, Path(tempfile.mkdtemp()) / "s.json")
+    assert len(logs) == 1
+    assert "BLOCKED (not an anomaly)" in logs[0] and "PR_NO_CHANGES" in logs[0]
+    assert "ANOMALY" not in logs[0]
+    assert "adds nothing" in logs[0]
 
 
 def test_transient_refusal_posts_nothing():

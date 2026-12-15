@@ -1,0 +1,14 @@
+[Unit]
+Description=Half-hourly check that the mongo-backup drift timer is still firing
+
+[Timer]
+# :47 — 30 minutes after the drift check at :17, so a normal run is already on
+# disk and a stall is at least one whole cycle old when this looks. A separate
+# timer on purpose: a watchdog sharing the drift timer's schedule would go
+# quiet with it.
+OnCalendar=*-*-* *:47:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

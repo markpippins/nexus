@@ -25,9 +25,57 @@ ConditionPathExists=%h/.cache/nightshift-flip.active
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/codex/dev/nexus/python
-Environment=PYTHONPATH=/home/codex/dev/nexus/python
+
+# ── Deployed checkout (never a developer's working copy) ───────────────
+# This unit used to run /home/codex/dev/nexus/python. That is the interactive
+# checkout: on 2026-12-11 it sat 42 commits behind main on another branch, so
+# the merged scheduler fixes were not the code the night shift ran. The unit
+# now runs a machine-owned checkout that ExecStartPre moves to origin/main on
+# every tick; a failed sync skips the tick with a logged reason (running stale
+# code silently is the defect). First run clones it; the marker above still
+# gates everything.
+Environment=NIGHT_SHIFT_CHECKOUT=/home/codex/dev/nexus-nightshift
+Environment=PYTHONPATH=/home/codex/dev/nexus-nightshift/python
+# WorkingDirectory with `-`: the directory need not exist yet — ExecStartPre
+# below creates it on a fresh host.
+WorkingDirectory=-/home/codex/dev/nexus-nightshift/python
 Environment=CONDUIT_PG_DSN=postgresql://pguser:pgpass@localhost:5432/nexus_nightshift
+# Sonar credentials live next to the interactive checkout, not in the deploy
+# clone (.env files are not tracked). The token comes from the sonar-mcp .env,
+# and the host is declared here because that file does not carry one — without
+# it the Planner's work-source probe refuses every tick (measured 2026-12-13:
+# "no Sonar host configured", eligible=0, nothing launched).
+Environment=SONAR_HOST_URL=http://vanadium:9000
+Environment=NEXUS_SONAR_ENV_FILE=/home/codex/dev/nexus/typescript/sonar-mcp/.env
+
+# ── Planner permission in non-interactive runs ────────────────────────
+# config/harnesses/opencode/agents/planner.md sets bash '*': ask. A scheduled
+# run has no one to answer that prompt, so every tool call blocked and the
+# agent produced nothing (one cycle: full task prompt, empty transcript, dead
+# child). This agent-level override wins over the role file and grants the
+# Planner bash only — no other permission is widened.
+Environment="OPENCODE_CONFIG_CONTENT={\"agent\":{\"planner\":{\"permission\":{\"bash\":\"allow\"}}}}"
+
+# ── Detached-agent lifecycle ───────────────────────────────────────────
+# A launch is detached from this oneshot tick (PTY wrapper, own session), so
+# the runner owns the child's lifetime, not systemd:
+#   KillMode=process     stop ends the tick and leaves the child running; the
+#                        explicit stop path is
+#                          python3 -m tackle.agent_scheduler_runner \
+#                            --reap-only --max-runtime 0
+#   MAX_RUNTIME          hard wall-clock cap per launch (timeout, then SIGKILL
+#                        after NEXUS_AGENT_KILL_GRACE=60s). Every tick reaps
+#                        tracked runs past the cap and refuses a second launch
+#                        for a role that still has a live run.
+#   RETENTION            transcripts and run records older than this are pruned
+#                        by the same sweep.
+# Policy text: docs/night-shift-doctrine.md, "Detached agent lifecycle".
+KillMode=process
+Environment=NEXUS_AGENT_MAX_RUNTIME=5400
+Environment=NEXUS_AGENT_LOG_RETENTION_DAYS=14
+
+ExecStartPre=-/usr/bin/git clone --quiet --branch main https://github.com/markpippins/nexus.git /home/codex/dev/nexus-nightshift
+ExecStartPre=/home/codex/dev/nexus-nightshift/bin/nightshift-sync-checkout.sh
 ExecStart=/home/codex/opt/anaconda3/bin/python3 -m tackle.agent_scheduler_runner
 StandardOutput=append:/tmp/nightshift-scheduler-evaluator.log
 StandardError=append:/tmp/nightshift-scheduler-evaluator.log

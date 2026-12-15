@@ -18,24 +18,36 @@
 # jlink/profile block anywhere), so target/user-access-service-jri was never
 # produced and the image could not build. Reintroduce it together with the
 # pom profile if a custom Java Runtime Image is actually wanted.
+#
+# NO `--mount=type=cache,target=/root/.m2` HERE — the seeded reactor
+# artifacts would live only inside the mount. jvm-images-build.yml builds
+# with `cache-from: type=gha, mode=max`, which does not export cache mounts:
+# a fresh runner restores the cached seed layers with an EMPTY /root/.m2 and
+# the package step then fails to resolve the three private siblings
+# (nexus-user-api, broker-service-api, broker-service-spi). The installs and
+# the build must therefore write into the image layer. Same failure class as
+# the one PR #1129 fixed in spring/service-registry; it reproduces here by
+# pruning `type=exec.cachemount` and touching a src/ file.
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /seed
-# Spring parent POM (com.aibizarchitect.nexus:nexus) — broker-service-spi's parent.
+# Spring parent POM (com.aibizarchitect.nexus:nexus) — broker-service-spi's
+# parent, resolved from the local repo because the sibling spring/pom.xml is
+# not at its relativePath inside this COPY layout.
 COPY spring/pom.xml spring-parent.pom.xml
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f spring-parent.pom.xml -N install
+RUN mvn -B -q -f spring-parent.pom.xml -N install
 # shared/ reactor — carries nexus-user-api and broker-service-api.
 COPY shared/ shared/
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f shared/pom.xml install -DskipTests
+RUN mvn -B -q -f shared/pom.xml install -DskipTests
 # broker-service-spi — standalone module under the spring parent.
 COPY spring/service-broker/broker-service-spi/ spring/service-broker/broker-service-spi/
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f spring/service-broker/broker-service-spi/pom.xml install -DskipTests
+RUN mvn -B -q -f spring/service-broker/broker-service-spi/pom.xml install -DskipTests
 # The service build. go-offline tolerates its known false-failures (|| true);
 # the authoritative resolution happens in `package`.
 WORKDIR /helidon
 COPY helidon/user-access-service/pom.xml .
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline || true
+RUN mvn -B -q dependency:go-offline || true
 COPY helidon/user-access-service/src src
-RUN --mount=type=cache,target=/root/.m2 mvn -B package -DskipTests
+RUN mvn -B package -DskipTests
 
 FROM eclipse-temurin:21-jre
 WORKDIR /helidon

@@ -1,5 +1,6 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway for the peb-srv twin.
@@ -17,14 +18,14 @@ import ApiGateway from "moleculer-web";
  * peb.decisions / peb.governance_events; canary POST/PATCH probes are
  * malformed-body negatives that 400 before any DB work.
  */
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
     this.parseServiceSchema({
       name: "api",
       mixins: [ApiGateway],
       settings: {
-        port: process.env.SERVICE_PORT || 4111,
+        port: Number(process.env.SERVICE_PORT) || 4111,
         ip: "0.0.0.0",
         routes: [
           {

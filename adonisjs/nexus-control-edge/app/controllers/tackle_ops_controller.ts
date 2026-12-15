@@ -27,9 +27,9 @@ function toScheduleSeconds(v: unknown, dflt: number): number {
   const s = String(v).trim()
   const m = /^(\d+)(ms|s|m|h|d)?$/.exec(s)
   if (m) {
-    const n = parseInt(m[1], 10)
+    const n = Number.parseInt(m[1], 10)
     const mult: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, ms: 0.001 }
-    const secs = n * (mult[m[2] || 's'])
+    const secs = n * mult[m[2] || 's']
     if (secs >= 1 && Number.isFinite(secs)) return Math.round(secs)
   }
   const n2 = Number(v)
@@ -54,7 +54,9 @@ export default class TackleOpsController {
       return response.status(404).json({ error: `Session ${sessionId} not found` })
     }
     if (!session.is_running) {
-      return response.status(400).json({ killed: false, error: 'Session is not running', sessionId })
+      return response
+        .status(400)
+        .json({ killed: false, error: 'Session is not running', sessionId })
     }
     const now = new Date().toISOString()
     const killedPids: number[] = []
@@ -211,57 +213,105 @@ export default class TackleOpsController {
             ? `${base}\n\n---\n\n## Attached Task: ${row.task_slug}\n\n${taskBody}`
             : `## Attached Task: ${row.task_slug}\n\n${taskBody}`
         }
-        return { ...row, base_prompt_body: base, task_prompt_body: taskBody, assembled_prompt: assembled }
+        return {
+          ...row,
+          base_prompt_body: base,
+          task_prompt_body: taskBody,
+          assembled_prompt: assembled,
+        }
       })
     )
     return { count: enriched.length, entries: enriched }
   }
 
   async getSchedulerEntry({ params, response }: HttpContext) {
-    const id = parseInt(params.id, 10)
-    if (isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
+    const id = Number.parseInt(params.id, 10)
+    if (Number.isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
     const r = await q('SELECT * FROM agent_scheduler WHERE id = $1', [id], CONN)
     if (r.rows.length === 0) return response.status(404).json({ error: 'Not found' })
     return response.json(r.rows[0])
   }
 
   async createSchedulerEntry({ request, response }: HttpContext) {
-    const { role, model_id, harness, agent_config, schedule_type, schedule_value, cron_expr, event_criteria, project_dir, task_slug, enabled } = request.all()
+    const {
+      role,
+      model_id: modelId,
+      harness,
+      agent_config: agentConfig,
+      schedule_type: scheduleType,
+      schedule_value: scheduleValue,
+      cron_expr: cronExpr,
+      event_criteria: eventCriteria,
+      project_dir: projectDir,
+      task_slug: taskSlug,
+      enabled,
+    } = request.all()
     if (!role) return response.status(400).json({ error: 'role is required' })
     const now = new Date().toISOString()
     const r = await q(
       `INSERT INTO agent_scheduler (role, model_id, harness, agent_config, schedule_type, schedule_value, cron_expr, event_criteria, project_dir, task_slug, enabled, metadata, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '{}', $12, $12)
        RETURNING *`,
-      [role, model_id ?? null, harness ?? 'opencode', agent_config ?? '{}',
-       schedule_type ?? 'interval', toScheduleSeconds(schedule_value, 3600),
-       cron_expr ?? null,
-       event_criteria == null ? null : typeof event_criteria === 'string' ? event_criteria : JSON.stringify(event_criteria),
-       project_dir ?? '/home/codex/dev', task_slug ?? null, toEnabledInt(enabled, 1), now],
+      [
+        role,
+        modelId ?? null,
+        harness ?? 'opencode',
+        agentConfig ?? '{}',
+        scheduleType ?? 'interval',
+        toScheduleSeconds(scheduleValue, 3600),
+        cronExpr ?? null,
+        eventCriteria === null || eventCriteria === undefined
+          ? null
+          : typeof eventCriteria === 'string'
+            ? eventCriteria
+            : JSON.stringify(eventCriteria),
+        projectDir ?? '/home/codex/dev',
+        taskSlug ?? null,
+        toEnabledInt(enabled, 1),
+        now,
+      ],
       CONN
     )
     return response.json({ created: true, entry: r.rows[0] })
   }
 
   async updateSchedulerEntry({ params, request, response }: HttpContext) {
-    const id = parseInt(params.id, 10)
-    if (isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
+    const id = Number.parseInt(params.id, 10)
+    if (Number.isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
     const data = request.all()
     const now = new Date().toISOString()
     const sets: string[] = ['updated_at = $2']
     const vals: any[] = [id, now]
     let idx = 3
-    const fields = ['role', 'model_id', 'harness', 'agent_config', 'schedule_type',
-      'schedule_value', 'cron_expr', 'event_criteria', 'project_dir', 'task_slug', 'enabled', 'last_run_at', 'last_run_status', 'metadata']
+    const fields = [
+      'role',
+      'model_id',
+      'harness',
+      'agent_config',
+      'schedule_type',
+      'schedule_value',
+      'cron_expr',
+      'event_criteria',
+      'project_dir',
+      'task_slug',
+      'enabled',
+      'last_run_at',
+      'last_run_status',
+      'metadata',
+    ]
     for (const f of fields) {
       if (data[f] !== undefined) {
         sets.push(`${f} = $${idx++}`)
         vals.push(
-          f === 'enabled' ? toEnabledInt(data[f], 1)
-          : f === 'schedule_value' ? toScheduleSeconds(data[f], 3600)
-          : f === 'event_criteria' && data[f] != null
-            ? typeof data[f] === 'string' ? data[f] : JSON.stringify(data[f])
-            : data[f]
+          f === 'enabled'
+            ? toEnabledInt(data[f], 1)
+            : f === 'schedule_value'
+              ? toScheduleSeconds(data[f], 3600)
+              : f === 'event_criteria' && data[f] !== null && data[f] !== undefined
+                ? typeof data[f] === 'string'
+                  ? data[f]
+                  : JSON.stringify(data[f])
+                : data[f]
         )
       }
     }
@@ -275,8 +325,8 @@ export default class TackleOpsController {
   }
 
   async deleteSchedulerEntry({ params, response }: HttpContext) {
-    const id = parseInt(params.id, 10)
-    if (isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
+    const id = Number.parseInt(params.id, 10)
+    if (Number.isNaN(id)) return response.status(400).json({ error: 'Invalid id' })
     const r = await q('DELETE FROM agent_scheduler WHERE id = $1', [id], CONN)
     return response.json({ deleted: r.rowCount > 0, id })
   }
@@ -302,7 +352,9 @@ export default class TackleOpsController {
     }
     if (search) {
       vals.push(`%${String(search).toLowerCase()}%`)
-      conditions.push(`(LOWER(message) LIKE $${idx++} OR LOWER(category) LIKE $${idx - 1} OR LOWER(COALESCE(source,'')) LIKE $${idx - 1})`)
+      conditions.push(
+        `(LOWER(message) LIKE $${idx++} OR LOWER(category) LIKE $${idx - 1} OR LOWER(COALESCE(source,'')) LIKE $${idx - 1})`
+      )
     }
     if (since) {
       vals.push(String(since))
@@ -310,11 +362,15 @@ export default class TackleOpsController {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    const limitNum = Math.min(Math.max(1, parseInt(String(limit), 10) || 100), 500)
+    const limitNum = Math.min(Math.max(1, Number.parseInt(String(limit), 10) || 100), 500)
 
     const total = await q('SELECT COUNT(*)::int AS count FROM system_logs', [], CONN)
     const filtered = await q(`SELECT COUNT(*)::int AS count FROM system_logs ${where}`, vals, CONN)
-    const logs = await q(`SELECT * FROM system_logs ${where} ORDER BY timestamp DESC LIMIT $${idx}`, [...vals, limitNum], CONN)
+    const logs = await q(
+      `SELECT * FROM system_logs ${where} ORDER BY timestamp DESC LIMIT $${idx}`,
+      [...vals, limitNum],
+      CONN
+    )
 
     const categories = Array.from(new Set(logs.rows.map((l: any) => l.category)))
     return response.json({
@@ -340,7 +396,11 @@ export default class TackleOpsController {
     return response.json({
       id: `log-${Date.now()}`,
       timestamp: new Date().toISOString(),
-      level, category, message, source, details,
+      level,
+      category,
+      message,
+      source,
+      details,
     })
   }
 
@@ -391,14 +451,18 @@ export default class TackleOpsController {
     const cpuCount = os.cpus().length
     return {
       status: loadAvg[0] > cpuCount * 0.9 ? 'degraded' : 'ok',
-      port: parseInt(process.env.TACKLE_SRV_PORT || '3410', 10),
+      port: Number.parseInt(process.env.TACKLE_SRV_PORT || '3410', 10),
       pid: process.pid,
       timestamp: new Date().toISOString(),
       uptime_seconds: Math.round(os.uptime()),
       cpu: {
         usage_percent: latest.cpu_percent,
         cores: cpuCount,
-        load_average: [Math.round(loadAvg[0] * 100) / 100, Math.round(loadAvg[1] * 100) / 100, Math.round(loadAvg[2] * 100) / 100],
+        load_average: [
+          Math.round(loadAvg[0] * 100) / 100,
+          Math.round(loadAvg[1] * 100) / 100,
+          Math.round(loadAvg[2] * 100) / 100,
+        ],
       },
       memory: {
         used_mb: latest.memory_used_mb,

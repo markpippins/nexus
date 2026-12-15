@@ -35,11 +35,11 @@
 # Restore:
 #   docker exec -i atomic-mongodb mongorestore --gzip --archive <archive.gz>
 #
-# Known limitation: auth users/roles are NOT in the archive. `mongodump
-# --dumpDbUsersAndRoles` is rejected by 4.4 when the archive has no --db
-# ("must specify a database when running with dumpDbUsersAndRoles"), and a
-# whole-estate dump is the point here. Restoring credentials comes from
-# .env / the handoff docs, not from this archive.
+# Auth: the user documents in `admin.system.users` ARE in the archive (a dry
+# restore of mongo-20261201T184508Z.gz lists that collection). The role
+# definitions in `admin.system.roles` are NOT: `--dumpDbUsersAndRoles` needs
+# a --db, and a whole-estate dump is the point here. So credentials come
+# back; a rebuild of the role grants comes from .env / the handoff docs.
 #
 # Usage:
 #   mongo-backup.sh                  # normal run
@@ -211,25 +211,31 @@ EXPECTED_DBS="$(_mongo_eval \
 DUMPED_DBS="$(sed 's/`//g' "$NSLOG" 2>/dev/null \
   | grep -oE 'writing [A-Za-z0-9_.-]+ to archive' \
   | awk '{print $2}' | cut -d. -f1 | sort -u | tr '\n' ' ' | sed -E 's/ +$//' || true)"
-if [ -n "$EXPECTED_DBS" ]; then
-  MISSING=""
-  for db in $EXPECTED_DBS; do
-    case " $DUMPED_DBS " in
-      *" $db "*) ;;
-      *) MISSING="$MISSING $db" ;;
-    esac
-  done
-  if [ -n "$MISSING" ]; then
-    log "FAIL: archive is missing databases:$MISSING (dump covered: ${DUMPED_DBS:-nothing})"
-    rm -f "$TMP" "$NSLOG"
-    incident "mongo-backup: archive does not cover every database" \
-      "mongodump produced ${SIZE_BYTES} bytes but skipped:$MISSING. Covered: ${DUMPED_DBS:-none}. Archive discarded."
-    exit 1
-  fi
-  log "coverage: all ${EXPECTED_DBS} databases present in archive"
-else
-  log "WARNING: could not list databases (server shell unavailable?); coverage gate skipped"
+if [ -z "$EXPECTED_DBS" ]; then
+  # A gate that cannot run is not a gate: with no database list there is
+  # nothing to compare, and the old WARNING here let a partial archive be
+  # promoted as a backup. Unknown coverage fails the run.
+  log "FAIL: cannot list databases (no mongosh or mongo in $CONTAINER); coverage gate could not run"
+  rm -f "$TMP" "$NSLOG"
+  incident "mongo-backup: coverage gate could not run" \
+    "mongodump produced ${SIZE_BYTES} bytes but the live database list is unavailable, so coverage is unknown. Archive discarded."
+  exit 1
 fi
+MISSING=""
+for db in $EXPECTED_DBS; do
+  case " $DUMPED_DBS " in
+    *" $db "*) ;;
+    *) MISSING="$MISSING $db" ;;
+  esac
+done
+if [ -n "$MISSING" ]; then
+  log "FAIL: archive is missing databases:$MISSING (dump covered: ${DUMPED_DBS:-nothing})"
+  rm -f "$TMP" "$NSLOG"
+  incident "mongo-backup: archive does not cover every database" \
+    "mongodump produced ${SIZE_BYTES} bytes but skipped:$MISSING. Covered: ${DUMPED_DBS:-none}. Archive discarded."
+  exit 1
+fi
+log "coverage: all ${EXPECTED_DBS} databases present in archive"
 rm -f "$NSLOG"
 
 # --------------------------------------------------------------- integrity --

@@ -32,6 +32,9 @@
 # everyone to ignore systemd. Exit 2 (lookup failed) is deliberately NOT in
 # that list: a watchdog that cannot see must not look quiet.
 #
+# VERDICT-EXIT: 1 = mail waiting behind a stale watermark. Do not add OnFailure=:
+# exit 1 is masked by SuccessExitStatus=, and a route would fire on every backlog.
+#
 # Signals: oneshot, no daemon. The finding text goes to journald under
 # SyslogIdentifier=inbox-pointer-watchdog. It never writes a pointer — the
 # watermark means "reviewed up to T", and advancing it to clear an alarm would

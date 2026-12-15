@@ -3,9 +3,12 @@ package com.aibizarchitect.nexus.v1.spring.serviceregistry.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -100,9 +104,10 @@ class ExternalServiceRegistrationServiceTest {
         testServiceType.setId(1L);
         testServiceType.setName("REST API");
 
-        when(serviceRepository.findByName(anyString())).thenReturn(Optional.of(testService));
+        // The new-name test below re-stubs this lookup with an empty result.
+        lenient().when(serviceRepository.findByName(anyString())).thenReturn(Optional.of(testService));
         when(serviceRepository.save(any(Service.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(serviceTypeRepository.findByName("REST API")).thenReturn(Optional.of(testServiceType));
+        lenient().when(serviceTypeRepository.findByName("REST API")).thenReturn(Optional.of(testServiceType));
         // The deployment bridge only fires when a server identity is supplied,
         // so this stub is unused in the Service-only tests — mark it lenient.
         lenient().when(deploymentRepository.save(any(Deployment.class))).thenAnswer(inv -> {
@@ -112,6 +117,18 @@ class ExternalServiceRegistrationServiceTest {
             }
             return d;
         });
+    }
+
+    @Test
+    void deregister_archivesServiceAndMarksItInactive() {
+        testService.setActiveFlag(true);
+
+        boolean result = registrationService.deregisterService("svc-bridge-test");
+
+        assertTrue(result);
+        assertEquals("ARCHIVED", testService.getStatus());
+        assertFalse(testService.getActiveFlag());
+        verify(serviceRepository).save(testService);
     }
 
     @Test
@@ -210,6 +227,37 @@ class ExternalServiceRegistrationServiceTest {
         verify(deploymentRepository).save(any(Deployment.class));
         assertEquals("2.0.0", existing.getVersion()); // updated in place
         assertEquals(500L, existing.getId());          // same row, no duplicate
+    }
+
+    @Test
+    void register_locksTheNameBeforeTheLookup_forAnExistingService() {
+        ExternalServiceRegistration reg = new ExternalServiceRegistration();
+        reg.setServiceName("svc-bridge-test");
+
+        registrationService.registerExternalService(reg);
+
+        // Without the lock first, two first registrations of a new name both
+        // read nothing and the slower insert fails UNIQUE(name) with a 500.
+        InOrder order = inOrder(serviceRepository);
+        order.verify(serviceRepository).lockRegistrationName("svc-bridge-test");
+        order.verify(serviceRepository).findByName("svc-bridge-test");
+    }
+
+    @Test
+    void register_locksTheNameBeforeTheInsert_ofANewService() {
+        when(serviceRepository.findByName("svc-new-name")).thenReturn(Optional.empty());
+
+        ExternalServiceRegistration reg = new ExternalServiceRegistration();
+        reg.setServiceName("svc-new-name");
+
+        Service result = registrationService.registerExternalService(reg);
+
+        assertNotNull(result);
+        assertEquals("svc-new-name", result.getName());
+        InOrder order = inOrder(serviceRepository);
+        order.verify(serviceRepository).lockRegistrationName("svc-new-name");
+        order.verify(serviceRepository).findByName("svc-new-name");
+        order.verify(serviceRepository).save(any(Service.class));
     }
 
     @Test

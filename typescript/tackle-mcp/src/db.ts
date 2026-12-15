@@ -681,12 +681,13 @@ export interface ConfigValidationWarning {
 
 // ── Providers ─────────────────────────────────────────────────────
 //
-// providers.api_key is a cleartext TEXT column. Every browsable surface —
-// the full config snapshot, the provider list, a single provider — returns
-// the mask instead: this service listens on all interfaces and has no auth,
-// so a plaintext key served here is readable by anything that can reach the
-// port. The resolved-config channel (served through tackle-srv) is the one
-// place that carries the real credential, and it is token-gated.
+// providers.api_key is a cleartext TEXT column. The only consumer that needs
+// the real value is the resolved-config channel agent_chat reads
+// (getResolvedRoleConfig below). Every browsable surface — the full config
+// snapshot, the provider list, a single provider — returns the mask instead:
+// this service listens on all interfaces, sends permissive CORS headers and
+// has no auth, so a plaintext key served here is readable by anything that
+// can reach the port and ends up in browsers, logs and screen shares.
 export const MASKED_API_KEY = "***REDACTED***";
 
 function maskApiKey<T extends { api_key?: string | null }>(row: T): T {

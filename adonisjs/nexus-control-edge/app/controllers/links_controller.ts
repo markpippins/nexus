@@ -37,7 +37,16 @@ export default class LinksController {
   async index({ response }: HttpContext) {
     const rows = await db
       .from('throttler.links')
-      .select('id', 'address', 'imagename', 'text', 'type', 'sort_order', 'created_at', 'updated_at')
+      .select(
+        'id',
+        'address',
+        'imagename',
+        'text',
+        'type',
+        'sort_order',
+        'created_at',
+        'updated_at'
+      )
       .orderBy('sort_order', 'asc')
     response.ok(rows.map(toCamel))
   }
@@ -51,17 +60,20 @@ export default class LinksController {
     if (type !== 'link' && type !== 'separator') {
       return response.badRequest({ error: 'type must be "link" or "separator"' })
     }
-    const nextOrder =
-      sortOrder ??
-      (
-        await db
-          .from('throttler.links')
-          .select(db.raw('COALESCE(MAX(sort_order), 0) + 1 as n'))
-          .first()
-      )?.n
+    const maxSortRow = await db
+      .from('throttler.links')
+      .select(db.raw('COALESCE(MAX(sort_order), 0) + 1 as n'))
+      .first()
+    const nextOrder = sortOrder ?? maxSortRow?.n
     const [link] = await db
       .table('throttler.links')
-      .insert({ address: address || '', imagename: imagename || '', text, type, sort_order: nextOrder })
+      .insert({
+        address: address || '',
+        imagename: imagename || '',
+        text,
+        type,
+        sort_order: nextOrder,
+      })
       .returning(RETURNING)
     response.created(toCamel(link))
   }

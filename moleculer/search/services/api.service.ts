@@ -1,7 +1,8 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
 
@@ -10,7 +11,7 @@ export default class ApiService extends Service {
       mixins: [ApiGateway],
 
       settings: {
-        port: process.env.SERVICE_PORT || 4050,
+        port: Number(process.env.SERVICE_PORT) || 4050,
         ip: "0.0.0.0",
 
         routes: [

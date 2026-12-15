@@ -1,5 +1,6 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway for the aegis-srv twin.
@@ -17,14 +18,14 @@ import ApiGateway from "moleculer-web";
  * canary's POST/PATCH/DELETE probes are malformed/UUID-absent negatives
  * that reject before any DB or spawn work.
  */
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
     this.parseServiceSchema({
       name: "api",
       mixins: [ApiGateway],
       settings: {
-        port: process.env.SERVICE_PORT || 4116,
+        port: Number(process.env.SERVICE_PORT) || 4116,
         ip: "0.0.0.0",
         routes: [
           {

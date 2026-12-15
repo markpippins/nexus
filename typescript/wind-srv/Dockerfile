@@ -22,7 +22,6 @@ RUN npm ci --omit=dev --no-audit --no-fund
 # Build file: sibling so its dist/ exists at runtime (main -> ./dist/index.js)
 # --include=dev is load-bearing for wind-srv: ENV NODE_ENV=production precedes
 # this RUN, and without it npm drops the devDeps that `tsc` needs.
-#
 # Still `npm install --no-package-lock` -- deliberately UNCHANGED. heartbeat-client is a
 # file: build dep of 22 services, so tracking ITS lockfile in a PR scoped to two
 # services would make 9 unrelated Dockerfiles and 4 workflows violate wf-lint's

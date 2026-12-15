@@ -1,194 +1,165 @@
-# Proposed v3 amendment to the WorkRequest disposition ledger — one row (`66b9d2e0`)
+# Proposed v3 amendment to the WorkRequest disposition ledger — 3 rows added, 30 statuses re-read, 1 verdict corrected
 
 **Status: PROPOSED — NOT RATIFIED, NOT APPLIED.** This is a proposal for the
-Planner. It is not the ledger, it carries no `ratified_by` record, and it changes
-no `resolution.work_request` row. `bin/verify-workrequest-disposition.py` still
-reads `docs/workrequest-disposition-amendment.json` (v2, ratified 2026-11-12) and
-ignores this file. Until the Planner ratifies, the only standing statement about
-`66b9d2e0` is the disposition guard's identity pin — residual 5 of
-[`ac13-bookkeeping-window-8261650.md`](lilac/ac13-bookkeeping-window-8261650.md).
+Planner. `docs/workrequest-disposition-amendment-v3.json` carries no
+`ratified_by` record, and this file changes no `resolution.work_request` row.
+`bin/verify-workrequest-disposition.py` still reads
+`docs/workrequest-disposition-amendment.json` (v2, ratified 2026-11-12), so it
+stays red on the drift described below until the Planner ratifies.
 
-## Why a v3 amendment is needed
+Revised 2026-12-11. The 2026-11-18 version of this file proposed one row
+(`66b9d2e0`, PROMOTE) and was drafted before the 2026-12-10 cancellation batch.
+That batch cancelled `66b9d2e0` itself, so the one-row proposal is out of date;
+this revision replaces it.
 
-Ledger v2 was ratified 2026-11-12 (Planner record
-`97b650f0-5398-428d-91ea-67c122f3164b`; Architect
-`64e1aa2b-1af1-49d0-a1ab-8b997ba8be87`) over a 46-row snapshot of
-`resolution.work_request`. Row `66b9d2e0-dfd2-4589-9d7f-55192825a9d8` was created
-**2026-11-14T05:07:10.503916Z**, two days after that ratification, so the 46-row
-snapshot could not have covered it. It is out of window by construction, not
-overlooked — which is why the guard pins it instead of failing closed as
-"unclassified".
+## Why the verifier is red
 
-A pin records *where* a row sits; it does not give the row a disposition. Only a
-ratified amendment can, so the row needs a v3.
+Every remaining failure has one cause: v2 is a snapshot taken 2026-11-12, and
+two recorded acts moved the live table afterwards.
 
-## Live row, re-read 2026-11-18 (read-only)
+| Red | Count | Cause |
+|---|---:|---|
+| `business_status` is `CANCELLED`, artifact recorded `DRAFT` | 30 | Planner cancellation batch 2026-12-10T05:41:48Z, record `92c746e6`; each row carries `context.cancellation` (`by: planner/freebuff`, class `obsolete` / `test_debris` / `superseded`, with its reason) |
+| row `6217db7f` (plan 8261650) projects `completed`, artifact recorded `pending` | 1 | plan 8261650 closed through the receipt stream (review_pass); `v_plan_status_drift` is 0 |
+| live count is 44 `CANCELLED` / 30 `DRAFT`, artifact-derived | — | the same 30 rows |
+| plan-status distribution records 1 `pending`, live has 0 | — | 8261650 completed; plan 8261668 also completed, so the recorded gap is closed |
+| rows `83fa8294`, `d0b90731` not classified | 2 | both created after the v2 snapshot (2026-11-21, 2026-12-05) and cancelled in the same 2026-12-10 batch as stale drafts of plan 8261676 (`superseded by merged PR #1148`) |
 
-| Field | Value |
-|---|---|
-| `id` | `66b9d2e0-dfd2-4589-9d7f-55192825a9d8` |
-| `legacy_id` | `wr-8261673-1794650830-98004713` |
-| `title` | Remove orphaned escalates_to expression blocking V217 preflight |
-| `business_status` | `DRAFT` |
-| `request_kind` | `build` |
-| `plan_id` | NULL — no backfill has happened, as v2 defers it |
-| `created_at` | 2026-11-14T05:07:10.503916Z |
-| `updated_at` | 2026-11-14T05:07:10.503916Z (unchanged since creation) |
-| Plan `8261673` | `nebula.implementation_plans.status = 'pending'`; receipt-derived `derived_status = REVIEW_PASS` |
-| Rows for plan `8261673` | 1 — this is the only `wr-8261673-*` row |
+The 30 status changes and the 2 new rows are the same act. No other live row
+moved: 46 ledger rows still exist, 52 live rows in total, and the three
+`#8261674`/`#8261675` rows remain dispositioned out of window exactly as PR
+#1199 asserts.
 
-Execution evidence under plan 8261673, from `resolution.receipt`:
-`implementation` `171be0d9-2551-4292-a2f8-c670bf1b2bf4` ("Record existing merged
-implementation: PR #983 cleanup at merge commit 44723cfb") and `review_pass`
-`93002581-122e-470e-bccb-8fd561f75a2c` ("R1-R7 verified for plan 8261673; closure
-only"). The row's own `execution_state` is `pending`, progress `0.0`: it was
-emitted as the plan's build intent and then blocked (`block` receipt
-`045d7baf-c702-4972-946d-c96e092bc103`, "no model chain resolved for
-role=builder"). The work landed under the plan, not through this row.
+## Proposed amendment
 
-## Proposed amendment — one row, one verdict
-
-| Field | Proposed value |
-|---|---|
-| Verdict | **PROMOTE** |
-| Target | `null` (non-MERGE) |
-| `intent` | `outside-ledger` (recommended; see below) |
-| `plan_number` | `8261673` |
-| `plan_status` | `pending` |
-
-Rationale:
-
-- **PROMOTE** is v2's verdict for a plan's canonical intent row — precedent
-  `6217db7f` (plan 8261650 pending), and `b4b2c226` / `45de0cbc` under completed
-  plans. `66b9d2e0` is the single intent row for plan 8261673.
-- **Not KEEP-COMPLETED**: reserved for rows whose `business_status` is
-  `COMPLETED`. This row is `DRAFT`, and v2 never mutates status to fit a verdict.
-- **Not MERGE**: there is exactly one row for plan 8261673, so there is no
-  canonical row to fold it into.
-- **Not RETIRE**: it is not an ad-hoc probe. It names a real plan whose
-  implementation merged (PR #983) and whose review passed.
-- **Not COMPILE**: plan 8261673 was not compiled into drafts; it executed and
-  merged.
-
-The `intent` label is the one open vocabulary choice. v2 uses `I1`–`I8` plus
-`outside-ledger`, and none of `I1`–`I8` describes the V217 / `escalates_to`
-cleanup. `outside-ledger` is recommended because v2 already uses it for rows that
-postdate the 37-row ledger it superseded, so no new vocabulary entry is needed. If
-the Planner prefers a new label, that is a Planner naming act — this proposal does
-not mint one.
-
-## Proposed artifact delta, if ratified
+`docs/workrequest-disposition-amendment-v3.json` is the machine-readable draft:
+v2's 46 rows with their live `business_status`/`plan_status`, plus the three
+out-of-window rows.
 
 | Counter | v2 (ratified) | v3 (proposed) |
 |---|---:|---:|
-| total rows | 46 | **47** |
-| PROMOTE | 12 | **13** |
-| COMPILE / KEEP-COMPLETED / MERGE / RETIRE | 1 / 2 / 8 / 23 | unchanged |
-| `business_status` DRAFT | 30 | **31** |
-| `business_status` CANCELLED / COMPLETED | 14 / 2 | unchanged |
-| plan_status `pending` | 1 | **2** |
-| plan_status completed / archived / `""` | 30 / 4 / 11 | unchanged |
-| artifact `version` | 2 | **3** |
+| total rows | 46 | **49** |
+| RETIRE | 23 | **27** |
+| PROMOTE | 12 | **11** |
+| COMPILE / KEEP-COMPLETED / MERGE | 1 / 2 / 8 | unchanged |
+| `business_status` DRAFT | 30 | **0** |
+| `business_status` CANCELLED | 14 | **47** |
+| `business_status` COMPLETED | 2 | unchanged |
+| plan_status completed / archived / `""` | 30 / 4 / 11 | **34 / 4 / 11** |
 
-v2 has no artifact UUID of its own, so the v3 `supersedes` points at the v2 file
-rather than at another ledger id. The v2 `supersedes: 39443dee-…` (the original
-37-row planner ledger) stays as history. Drafted against
-`docs/workrequest-disposition-amendment.json` sha256
-`be060670745ab48b3e2914394178ca50764272754b367dc6a603a0e359f5fd24`.
+The three added rows are all `RETIRE`. That is the verdict v2 gives every one of
+its 14 `CANCELLED` rows, and all three were cancelled by the Planner as stale
+drafts with no undelivered scope. `d0b90731` is not a `MERGE` of `83fa8294`:
+a MERGE target must be a `PROMOTE` row, and `83fa8294` is itself a cancelled
+draft.
+
+## Is a CANCELLED row with an old MERGE/PROMOTE/COMPILE verdict coherent?
+
+Mostly yes, and exactly one case is not.
+
+The verdict and `business_status` answer different questions. v2 ratified the
+verdicts as "the historical disposition of the table": where the row's intent
+went. `business_status` is the row's lifecycle. The 2026-12-10 batch closed 30
+rows; it did not change where their intent went, so a cancelled row may keep a
+`MERGE`, `PROMOTE` or `COMPILE` verdict. Checked against the payloads and the
+batch's own reason text:
+
+- The 8 `MERGE` rows are their target's payload apart from per-row identity,
+  `metadata`, `execution_state` and (for three of them) `path`/`artifacts`.
+  The batch reason names the same duplicates.
+- The 12 `PROMOTE` rows and the `COMPILE` row name plan numbers the batch
+  reason itself calls `completed` (or `archived` for 8261639), so the intent
+  really was carried by a delivered plan.
+- The 8 further rows that moved in the same batch were already `RETIRE`
+  (probe debris), and stay `RETIRE`.
+
+The exception is `e16cec45`. It held the only `PROMOTE` for `I8` while the
+batch closed it as `test_debris`, "no plan, no delivered scope" — the class
+that `RETIRE`s its eight sibling `I8` probes. A `PROMOTE` there claims a closed
+probe is the live carrier of an item, which the later Planner act contradicts.
+**Proposed: `e16cec45` becomes `RETIRE`**, with `intent: I8` kept and the
+rationale recording that the reusable harness need was delivered as I8. That
+keeps the provenance and drops the claim that the row still carries it. The
+other 20 rows keep their verdicts; they are historical statements the
+cancellation did not retract.
+
+This is a judgement about which act governs a row's disposition: the ratified
+history or the later live cancellation. v3 takes the later act for
+`e16cec45` only, because it is the one row where the two cannot both be true.
+The Planner confirms or rejects that reading when it ratifies.
+
+`66b9d2e0` is the one case the earlier proposal got wrong: it is now
+`CANCELLED` (`obsolete`, plan 8261673 completed), so `RETIRE` replaces the
+proposed `PROMOTE`.
 
 ## What the ratification act must contain
 
-One Planner record: `recordType: decision`, tagged to the engineer
-(`to:engineer`, `type:decision`), stating that v3 is ratified with 47 rows and
-this single new row and verdict as written. That record's id becomes
-`ratified_by.planner.record_id`; `ratified_at` is its date. No agent may
-pre-fill either.
+One Planner record (`recordType: decision`, tagged `to:engineer`,
+`type:decision`) stating that v3 is ratified with 49 rows and the three `RETIRE`
+verdicts as written. That record's id becomes `ratified_by.planner.record_id`
+and its date `ratified_at`; the Architect approval `64e1aa2b` covers the
+disposition surface and the verifier contract, neither of which changes, so the
+draft keeps it as `ratified_by.architect`. No agent may pre-fill either field.
 
-Then a separate applying change, which nobody may skip:
+The guard no longer holds any expected count. This branch makes
+`bin/verify-workrequest-disposition.py` derive the verdict, `business_status`
+and plan-status distributions from the artifact's rows (`expected_counts`), and
+check any summary block the artifact declares against those rows. `EXPECTED_*`
+and `derive_plan_status_counts` are gone, so v3 needs no count edit in code and
+a later amendment needs none either. The artifact now declares `total`,
+`counts`, `business_status_counts` and `plan_status_counts` so the summary is
+checked, not trusted. The single-status constant `LIVE_QUEUE_EXPECTED_STATUS`
+is gone too: row `6217db7f`'s plan status is read from its artifact row, and
+only the row's identity stays in code.
 
-1. In `bin/verify-workrequest-disposition.py`: `VERSION` → 3, `EXPECTED_TOTAL`
-   → 47, `EXPECTED_COUNTS["PROMOTE"]` → 13, `EXPECTED_STATUS["DRAFT"]` → 31.
-   `LIVE_QUEUE_EXPECTED_STATUS` is untouched — plan 8261650 is still pending.
-2. Add the row to `docs/workrequest-disposition-amendment.json` with `ledger_ref`
-   set to the ratification record id.
-3. Remove `66b9d2e0` from `PINNED_OUT_OF_WINDOW_ROWS` / `PINNED_ROW_REASONS` and
-   update `test_66b9d2e0_is_pinned_as_out_of_window_not_dispositioned` — a pin
-   must not outlive the verdict it stood in for.
-4. Amend residual 5 of the window doc to closed, citing the ratification record;
-   that doc is a historical record, so it is amended, never deleted.
-5. Re-run the verifier suite (must be green at 47 rows) and
-   `ac13_verify_8261650.py` (must stay `133/133`; the AC13 baseline is unaffected
-   by a ledger verdict).
+Then one applying change when the Planner ratifies:
 
-Question left to the Planner: v2's Architect approval covers the disposition
-surface and this verifier's contract, and a one-row addition changes neither, so
-this proposal assumes Planner ratification alone is sufficient. If the Planner
-wants a joint decision, it must be recorded before ratification.
+1. `VERSION` → 3; `SUPERSEDES` → the `supersedes` object in the v3 file.
+2. No status edit: v3 records `6217db7f` at `completed` (plan 8261650 is
+   closed), and the guard now takes that value from the artifact.
+3. Replace the "no pending plan without a WorkRequest" **error** with a warning:
+   the recorded 8261668 gap is closed and no plan is pending, so an empty gap
+   list is now the expected state. (The per-row plan-status check already fails
+   if a plan regresses.)
+4. Remove `66b9d2e0` from `PINNED_OUT_OF_WINDOW_ROWS` / `PINNED_ROW_REASONS` and
+   its pin tests: a pin must not outlive the verdict it stood in for.
+
+Checked against live data with those constants and ratification fields filled
+locally: `validate_artifact` returns no errors and `validate_live` returns no
+errors after step 3 (only the dispositioned-row warning and the `plan_id`
+warning). The `plan_id` warning now reads `0/49` from the artifact. That is a
+harness run, not the guard: the guard stays red until step 1 follows a real
+Planner record.
 
 ## What ratification does not authorize
 
 - No `business_status` mutation and no `plan_id` backfill — v2 keeps
-  `live_schema_data_application: admin_gated_separate_step`.
-- No change to plan 8261673's blueprint status; that stays residual 2 under its
-  own operator approval.
+  `live_schema_data_application: admin_gated_separate_step`, and the 2026-12-10
+  cancellations are already applied.
+- No change to any plan status; `v_plan_status_drift` stays 0 and the receipt
+  stream stays the source.
 - No re-opening of the AC13 window: no new disposition comments, no third
   close-out receipt, no plan-text edit.
-- No change to the two `#8261674` pins.
+- No removal of the three dispositioned out-of-window rows added in PR #1199;
+  they are asserted state, not ledger rows.
 
-## Confirm the row has not moved before ratifying
+## Confirm the rows have not moved before ratifying
 
 ```bash
-PGPASSWORD=pgpass psql -h localhost -U pguser -d nexus -Atc \
-  "select business_status || '|' || coalesce(plan_id,'') || '|' || created_at \
-     from resolution.work_request where id='66b9d2e0-dfd2-4589-9d7f-55192825a9d8';"
-# DRAFT||2026-11-14 05:07:10.503916+00
-
-python3 bin/verify-workrequest-disposition.py
-# OK: ratified artifact matches live state   (exit 0; 66b9d2e0 named as a pinned warning)
+python3 - <<'PY'
+import json
+import psycopg2
+doc = json.load(open("docs/workrequest-disposition-amendment-v3.json"))
+conn = psycopg2.connect("postgres://pguser:pgpass@172.17.0.1:5432/nexus")
+conn.set_session(readonly=True)
+cur = conn.cursor()
+cur.execute("""select w.id::text, w.business_status, coalesce(p.status,'')
+                 from resolution.work_request w
+                 left join nebula.implementation_plans p
+                   on p.plan_number = substring(w.legacy_id from 'wr-([0-9]+)')""")
+live = {r[0]: r for r in cur.fetchall()}
+bad = [r["row_id"][:8] for r in doc["rows"]
+       if live.get(r["row_id"], (None, None, None))[1:] != (r["business_status"], r["plan_status"] or "")]
+print("moved rows:", bad or "none")
+PY
 ```
-
-If that row's status, `plan_id`, or creation time has changed, this proposal's
-premise changed with it — re-derive the verdict before ratifying.
-
-## Machine-readable draft (proposed, not ratified)
-
-```json
-{
-  "artifact": "work_request_disposition_ledger",
-  "version": 3,
-  "status": "proposed_for_ratification",
-  "supersedes": {
-    "artifact": "docs/workrequest-disposition-amendment.json",
-    "version": 2,
-    "sha256": "be060670745ab48b3e2914394178ca50764272754b367dc6a603a0e359f5fd24"
-  },
-  "generated_at": "2026-11-18",
-  "counts": {
-    "KEEP-COMPLETED": 2,
-    "RETIRE": 23,
-    "PROMOTE": 13,
-    "MERGE": 8,
-    "COMPILE": 1
-  },
-  "rows": [
-    {
-      "row_id": "66b9d2e0-dfd2-4589-9d7f-55192825a9d8",
-      "title": "Remove orphaned escalates_to expression blocking V217 preflight",
-      "business_status": "DRAFT",
-      "legacy_id": "wr-8261673-1794650830-98004713",
-      "plan_number": "8261673",
-      "plan_status": "pending",
-      "verdict": "PROMOTE",
-      "intent": "outside-ledger",
-      "target": null,
-      "ledger_ref": null,
-      "rationale": "Only WorkRequest for plan 8261673 (implementation merged as PR #983, review_pass receipt 93002581); canonical build intent row for that plan, whose blueprint status is still pending."
-    }
-  ],
-  "ratified_at": null,
-  "ratified_by": null
-}
-```
-
-`ledger_ref`, `ratified_at` and `ratified_by` are deliberately `null`: they are
-filled only by the ratification act, never by the author of this proposal.

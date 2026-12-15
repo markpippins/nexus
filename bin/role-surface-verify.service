@@ -30,6 +30,9 @@
 # this: "run it after any manual vocabulary change, any V-series apply, or on a
 # timer if desired."
 #
+# VERDICT-EXIT: 1 = drift between roles.json and the live system. Do not add
+# OnFailure=: drift is the finding this unit exists to raise.
+#
 # Exit 0 = canonical file and live system agree; 1 = drift, visible in the
 # journal and as a failed unit.
 #

@@ -23,6 +23,8 @@ run as integration probes, not here — this suite is hermetic.
 
 import json
 import os
+import subprocess
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -135,6 +137,147 @@ class TestLaunchCommand:
             "project_dir": "/home/codex/dev",
         })
         assert cmd[-1] == "--dry-run"
+
+
+# ── model resolution (tackle id -> harness id) ────────────────────────
+
+
+class _StubCursor:
+    def __init__(self, row):
+        self._row = row
+
+    def execute(self, *_args, **_kwargs):
+        pass
+
+    def fetchone(self):
+        return self._row
+
+    def close(self):
+        pass
+
+
+class _StubConn:
+    def __init__(self, row):
+        self._row = row
+
+    def cursor(self):
+        return _StubCursor(self._row)
+
+
+def _entry(model_id):
+    return {
+        "id": 21, "role": "planner", "model_id": model_id, "harness": "opencode",
+        "agent_config": "{}", "project_dir": "/home/codex/dev",
+    }
+
+
+class TestModelResolution:
+    """The scheduler stores a tackle.models id; the harness needs its identifier.
+
+    Regression: every scheduled launch passed `mod-nightshift-deepseek-v4-flash`
+    straight to opencode, which knows models as `provider/model`, so the child
+    died before its first turn.
+    """
+
+    def test_tackle_id_maps_to_the_harness_model(self):
+        runner = Runner()
+        runner._conn = _StubConn(("opencode/deepseek-v4.1-flash",))
+        cmd, _ = runner._launch_command(_entry("mod-nightshift-deepseek-v4-flash"))
+        assert "opencode/deepseek-v4.1-flash" in cmd
+        assert "mod-nightshift-deepseek-v4-flash" not in cmd
+
+    def test_missing_row_keeps_the_id(self):
+        runner = Runner()
+        runner._conn = _StubConn(None)
+        cmd, _ = runner._launch_command(_entry("mod-unknown"))
+        assert "mod-unknown" in cmd
+
+    def test_blank_identifier_keeps_the_id(self):
+        runner = Runner()
+        runner._conn = _StubConn(("   ",))
+        cmd, _ = runner._launch_command(_entry("mod-blank"))
+        assert "mod-blank" in cmd
+
+    def test_no_connection_keeps_the_id(self):
+        cmd, _ = Runner()._launch_command(_entry("mod-offline"))
+        assert "mod-offline" in cmd
+
+
+# ── PTY launch (transcript survives the oneshot runner) ───────────────
+
+
+class TestPtyLaunch:
+    def test_wrapper_bounds_the_runtime_and_keeps_the_prompt(self):
+        # A detached agent outlives its tick, so the wall-clock cap travels
+        # with the launch: without `timeout` a wedged agent runs for ever.
+        log_path = os.path.join(asr.AGENT_LOG_DIR, "a.log")
+        wrapped = asr.pty_wrapper(
+            ["/bin/opencode", "run", "--model", "m", "line1\nline2"],
+            log_path,
+            max_runtime=120,
+        )
+        assert wrapped[0] == "timeout"
+        assert "script" in wrapped
+        assert "120" in wrapped
+        assert f"--kill-after={asr.AGENT_KILL_GRACE}" in wrapped
+        assert wrapped[-1] == log_path
+        payload = wrapped[wrapped.index("-c") + 1]
+        assert "--model" in payload and "line1" in payload
+
+    def test_zero_cap_disables_the_timeout(self, tmp_path):
+        wrapped = asr.pty_wrapper(["/bin/true"], str(tmp_path / "a.log"), max_runtime=0)
+        assert wrapped[0] == "script"
+
+    def test_agent_log_path_names_the_role_and_time(self):
+        path = asr.agent_log_path("planner", now=NOW)
+        assert path == os.path.join(
+            asr.AGENT_LOG_DIR, "nightshift-agent-planner-20260809T123000Z.log"
+        )
+
+    def test_launch_spawns_script_without_pipes(self, monkeypatch, tmp_path):
+        captured = {}
+        # Never touch the real transcript/run directories from a test: a fake
+        # pid must not leave a run record behind for the next sweep to find.
+        monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(tmp_path / "logs" / "runs"))
+
+        class FakeProc:
+            pid = 4242
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return FakeProc()
+
+        monkeypatch.setattr(asr.subprocess, "Popen", fake_popen)
+        result = Runner().launch_agent(_entry("m"))
+        assert result["status"] == "launched"
+        assert result["pid"] == 4242
+        assert result["log"].startswith(asr.AGENT_LOG_DIR)
+        assert captured["cmd"][0] == "timeout"
+        assert "script" in captured["cmd"]
+        assert captured["kwargs"]["stdout"] == asr.subprocess.DEVNULL
+        assert captured["kwargs"]["start_new_session"] is True
+
+    def test_launch_records_the_detached_run(self, monkeypatch, tmp_path):
+        # The run record is what the next tick's sweep reads. A launch that
+        # is not tracked cannot be bounded or stopped.
+        monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(tmp_path / "logs" / "runs"))
+
+        class FakeProc:
+            pid = 4242
+
+        monkeypatch.setattr(asr.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+        result = Runner().launch_agent(_entry("m"))
+        assert result["status"] == "launched"
+        path = asr.agent_run_path(4242)
+        assert os.path.exists(path)
+        with open(path) as f:
+            record = json.load(f)
+        assert record["pid"] == 4242
+        assert record["role"] == "planner"
+        assert record["log"] == result["log"]
 
 
 # ── event matching (T15) ──────────────────────────────────────────────
@@ -423,11 +566,17 @@ def _tick_entry(task_slug="nightshift", role="planner"):
 class _TickRunner(Runner):
     """One-entry tick with live launch/record replaced by recording."""
 
-    def __init__(self, entries, conn):
+    def __init__(self, entries, conn, live=None):
         super().__init__()
         self._entries = entries
         self._conn = conn
+        self._live = live
         self.launched: list[tuple[int, dict | None]] = []
+        self.recorded: list[tuple[int, dict]] = []
+
+    def live_agent_for(self, role):
+        # Hermetic: never read the real run directory from a tick test.
+        return self._live
 
     def get_enabled_entries(self):
         return self._entries
@@ -440,7 +589,7 @@ class _TickRunner(Runner):
         return {"status": "launched", "pid": 4242}
 
     def record_run(self, entry_id, result):
-        pass
+        self.recorded.append((entry_id, result))
 
 
 class TestTickBoundPromptGate:
@@ -536,10 +685,15 @@ class TestPlannerEligibility:
         )
         runner = _sonar_runner()
         assert runner._has_eligible_work("planner", SONAR_ENTRY) is True
-        # Only the binding lookup runs; no execution.requests/vision.tickets.
+        # The binding lookup and the pending-plan coverage read run; the role
+        # queues (execution.requests / vision.tickets) are never touched. The
+        # stub returns the task row for every query, so the coverage read
+        # fails closed to "unknown" here — that is the tolerated path.
         sqls = [" ".join(c.sql.split()) for c in runner._conn.cursors]
-        assert len(sqls) == 1
-        assert "execution.requests" not in sqls[0] and "vision.tickets" not in sqls[0]
+        assert len(sqls) == 2
+        assert "tackle.tasks" in sqls[0]
+        assert "nebula.implementation_plans" in sqls[1]
+        assert all("execution.requests" not in s and "vision.tickets" not in s for s in sqls)
 
     def test_gate_is_scoped_to_sonar_triage_tasks(self, monkeypatch):
         def _boom(*a, **k):
@@ -615,3 +769,446 @@ class TestPlannerEligibility:
         probe = asr.probe_sonar_findings(base_url="", token="t")
         assert probe.ready is False
         assert "host" in probe.reason
+
+
+# ── detached-agent lifecycle (bounded, tracked, reaped, retained) ─────
+#
+# The unit sets KillMode=process: the tick ends, the agent keeps running. That
+# makes the runner the owner of the child's lifetime, so these are the
+# promises the deployment depends on: every launch is tracked, a run past the
+# cap is killed, a dead record is dropped, old transcripts are pruned, and a
+# role with a live run does not get a second one.
+
+
+def _lifecycle_dirs(monkeypatch, tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    monkeypatch.setattr(asr, "AGENT_LOG_DIR", str(logs))
+    monkeypatch.setattr(asr, "AGENT_RUN_DIR", str(logs / "runs"))
+    return logs
+
+
+def _transcript(tmp_path):
+    """Per-test transcript path — never a shared, world-writable location."""
+    return str(tmp_path / "agent.log")
+
+
+def _sleep(seconds=30):
+    return subprocess.Popen(["sleep", str(seconds)], start_new_session=True)
+
+
+def _reap_and_release(proc, monkeypatch, tmp_path):
+    _lifecycle_dirs(monkeypatch, tmp_path)
+    if proc.poll() is None:
+        asr.stop_agent_run(proc.pid, grace=5)
+    proc.wait(timeout=10)
+
+
+class TestDetachedAgentLifecycle:
+    def test_a_run_past_the_cap_is_killed_and_forgotten(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(
+                proc.pid, "planner", 7, _transcript(tmp_path),
+                now=NOW - timedelta(hours=2),
+            )
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
+            assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
+            assert sweep["reaped"][0]["role"] == "planner"
+            assert sweep["reaped"][0]["stopped"] is True
+            assert not os.path.exists(asr.agent_run_path(proc.pid))
+            proc.wait(timeout=10)  # raises TimeoutExpired if the kill missed
+            assert proc.poll() is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_a_young_run_is_kept(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=5400, grace=5, now=NOW)
+            assert sweep["reaped"] == []
+            assert sweep["kept"] == 1
+            assert proc.poll() is None
+            assert os.path.exists(asr.agent_run_path(proc.pid))
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_max_runtime_zero_reaps_every_tracked_run(self, monkeypatch, tmp_path):
+        # The explicit stop path: `--reap-only --max-runtime 0`. systemd stop
+        # does not reach a detached agent, so this must.
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "critic", 9, _transcript(tmp_path), now=NOW)
+            sweep = asr.reap_stale_agents(max_runtime=0, grace=5, now=NOW)
+            assert [r["pid"] for r in sweep["reaped"]] == [proc.pid]
+            assert proc.poll() is not None or proc.wait(timeout=10) is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_a_record_whose_pid_is_gone_is_dropped(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep(0)
+        proc.wait(timeout=10)
+        asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path), now=NOW)
+        sweep = asr.reap_stale_agents(max_runtime=5400, grace=1, now=NOW)
+        assert sweep["reaped"] == [] and sweep["kept"] == 0
+        assert not os.path.exists(asr.agent_run_path(proc.pid))
+
+    def test_prune_deletes_only_old_transcripts(self, monkeypatch, tmp_path):
+        logs = _lifecycle_dirs(monkeypatch, tmp_path)
+        old = logs / "nightshift-agent-planner-old.log"
+        new = logs / "nightshift-agent-planner-new.log"
+        other = logs / "unrelated.log"
+        for path in (old, new, other):
+            path.write_text("x")
+        ancient = (NOW - timedelta(days=30)).timestamp()
+        os.utime(old, (ancient, ancient))
+        os.utime(other, (ancient, ancient))
+        assert asr.prune_agent_logs(retention_days=14, now=NOW) == 1
+        assert not old.exists()
+        assert new.exists() and other.exists()
+
+    def test_live_run_is_reported_per_role(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
+            assert asr.live_agent_run("planner")["pid"] == proc.pid
+            assert asr.live_agent_run("builder") is None
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_tick_refuses_a_second_agent_for_a_busy_role(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        proc = _sleep()
+        try:
+            asr.register_agent_run(proc.pid, "planner", 7, _transcript(tmp_path))
+            runner = _TickRunner(
+                [_tick_entry()], _TaskConn(SONAR_ROW),
+                live=asr.live_agent_run("planner"),
+            )
+            summary = runner.evaluate_tick(shadow=False)
+            assert summary["skipped_busy"] == 1
+            assert runner.launched == []
+            # The skip must advance last_run_at, or the entry stays due and
+            # launches again on the next tick (observed 2026-12-13 03:01).
+            assert runner.recorded == [(7, {"status": "skipped_busy"})]
+        finally:
+            _reap_and_release(proc, monkeypatch, tmp_path)
+
+    def test_shadow_busy_skip_writes_nothing(self, monkeypatch, tmp_path):
+        _lifecycle_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 5, "5 open finding(s)"),
+        )
+        runner = _TickRunner(
+            [_tick_entry()], _TaskConn(SONAR_ROW),
+            live={"pid": 1, "role": "planner", "started_at": "2026-12-13T00:00:00+00:00"},
+        )
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["skipped_busy"] == 1
+        assert runner.recorded == []
+
+
+# ── pending-plan coverage (no re-planning of claimed findings) ─────────
+#
+# 2026-12-13 02:51: the Planner wrote plans 0007-0014 while 0001-0005 were
+# pending for the same findings. Sonar excludes fixed findings, not planned
+# ones, so the cycle must read the plan store itself: the launch prompt names
+# the claimed keys, and the gate refuses a cycle whose open findings are all
+# claimed.
+
+DUP_PLAN_ROWS = [
+    (
+        "0001",
+        "Sonar batch: nexus/python/cascade",
+        "nexus/python/cascade is free of the claimed findings.",
+        [
+            'Sonar inputs: `inputs.sonar = {"issueKeys":["AaI5wm05sUWUo7MEDFMZ",'
+            '"AaHYrIbuNNhleu_79RcE"],"hotspotKeys":["AXhot1AAAAbbbbccccDD"],'
+            '"ruleKeys":["python:S1172"]}`',
+        ],
+    ),
+    (
+        "0007",
+        "Sonar gate debt — nexus/python/conduit (67 findings)",
+        "conduit is free of its gate debt.",
+        [
+            "All 67 keys in inputs.sonar.issueKeys are RESOLVED/FIXED on the PR "
+            "branch. Spot-check keys: AaHYrHz2NNhleu_79Rar, AaHYrHz2NNhleu_79Ras.",
+        ],
+    ),
+    (
+        "0015",
+        "Render the status column",
+        "The plan list shows a status column.",
+        ["The sonar block is not involved. implementation_plans renders status."],
+    ),
+]
+
+COVERED_ISSUES = {
+    "AaI5wm05sUWUo7MEDFMZ",
+    "AaHYrIbuNNhleu_79RcE",
+    "AaHYrHz2NNhleu_79Rar",
+    "AaHYrHz2NNhleu_79Ras",
+}
+
+
+class _CoverageCursor:
+    """Returns the task row for a binding lookup, plan rows for coverage."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.sql = ""
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        self.sql = " ".join(sql.split())
+        if "nebula.implementation_plans" in self.sql:
+            self._rows = list(self._conn.plan_rows)
+        else:
+            self._rows = [self._conn.task_row] if self._conn.task_row else []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class _CoverageConn:
+    def __init__(self, task_row, plan_rows=None):
+        self.task_row = task_row
+        self.plan_rows = DUP_PLAN_ROWS if plan_rows is None else plan_rows
+        self.cursors: list[_CoverageCursor] = []
+
+    def cursor(self):
+        cur = _CoverageCursor(self)
+        self.cursors.append(cur)
+        return cur
+
+
+class TestPendingPlanCoverage:
+    def test_arrays_in_markdown_criteria_are_extracted(self):
+        issues, hotspots = asr.extract_sonar_keys([DUP_PLAN_ROWS[0][3]])
+        assert issues == {"AaI5wm05sUWUo7MEDFMZ", "AaHYrIbuNNhleu_79RcE"}
+        assert hotspots == {"AXhot1AAAAbbbbccccDD"}
+        # A rule key is not an issue key.
+        assert "python:S1172" not in issues
+
+    def test_prose_spot_check_keys_are_extracted(self):
+        # Plans written in the "gate debt" shape carry no array, only a
+        # spot-check list. Missing them is how the duplicate plans happened.
+        issues, _ = asr.extract_sonar_keys([DUP_PLAN_ROWS[1][3]])
+        assert issues == {"AaHYrHz2NNhleu_79Rar", "AaHYrHz2NNhleu_79Ras"}
+
+    def test_plain_words_and_paths_are_not_keys(self):
+        issues, hotspots = asr.extract_sonar_keys(
+            ["The sonar block is not involved. implementation_plans renders status.",
+             "python/conduit/main.py"]
+        )
+        assert issues == frozenset() and hotspots == frozenset()
+
+    def test_coverage_unions_pending_plans_and_skips_planless_ones(self):
+        coverage = asr.pending_plan_coverage(_CoverageConn(SONAR_ROW))
+        assert set(coverage.issue_keys) == COVERED_ISSUES
+        assert coverage.hotspot_keys == {"AXhot1AAAAbbbbccccDD"}
+        numbers = [p["plan_number"] for p in coverage.plans]
+        assert numbers == ["0001", "0007"]  # 0015 claims no key
+        assert coverage.plans[0]["key_count"] == 3
+
+    def test_empty_coverage_adds_no_prompt_section(self):
+        empty = asr.PlanCoverage(plans=[], issue_keys=frozenset(), hotspot_keys=frozenset())
+        assert asr.format_plan_coverage(empty) == ""
+        assert asr.format_plan_coverage(None) == ""
+
+    def test_coverage_block_names_every_plan_and_key(self):
+        block = asr.format_plan_coverage(asr.pending_plan_coverage(_CoverageConn(SONAR_ROW)))
+        assert "Pending-plan coverage" in block
+        assert "| 0001 |" in block and "| 0007 |" in block
+        for key in COVERED_ISSUES:
+            assert key in block
+
+    def test_task_prompt_carries_the_coverage_block(self):
+        coverage = asr.pending_plan_coverage(_CoverageConn(SONAR_ROW))
+        task = {
+            "prompt_title": "Night-shift Sonar triage",
+            "prompt_slug": "nightshift-planner-triage",
+            "prompt_body_md": "Group open findings by scope.",
+            "acceptance_criteria": ["At most 5 work requests"],
+        }
+        prompt = asr.format_task_prompt("planner", "nightshift", task, coverage=coverage)
+        assert prompt.index("Pending-plan coverage") < prompt.index("## Acceptance criteria")
+        assert "AaHYrHz2NNhleu_79Rar" in prompt
+        assert "- At most 5 work requests" in prompt
+
+    def test_launch_prompt_excludes_covered_findings(self):
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW)
+        cmd, _ = runner._launch_command({
+            "id": 12, "role": "planner", "model_id": "m", "harness": "opencode",
+            "agent_config": json.dumps({"title": "nightshift-planner-triage"}),
+            "project_dir": "/home/codex/dev", "task_slug": "nightshift",
+        })
+        prompt = cmd[-1]
+        assert "Pending-plan coverage" in prompt
+        assert "AaHYrHz2NNhleu_79Rar" in prompt
+
+    def test_launch_prompt_for_other_tasks_has_no_coverage_block(self):
+        row = ("backlog", "backlog-triage", [], "Backlog triage",
+               "backlog-triage", "Triage the backlog.")
+        runner = Runner()
+        runner._conn = _CoverageConn(row)
+        cmd, _ = runner._launch_command({
+            "id": 13, "role": "planner", "model_id": "m", "harness": "opencode",
+            "agent_config": "{}", "project_dir": "/home/codex/dev",
+            "task_slug": "backlog",
+        })
+        assert "Pending-plan coverage" not in cmd[-1]
+
+    def _gate(self, monkeypatch, open_keys, total=4):
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, total, f"{total} open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", lambda *a, **k: open_keys)
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW)
+        return runner._has_eligible_work("planner", SONAR_ENTRY)
+
+    def test_gate_refuses_when_every_open_finding_is_covered(self, monkeypatch):
+        assert self._gate(monkeypatch, sorted(COVERED_ISSUES)) is False
+
+    def test_gate_allows_when_some_findings_are_uncovered(self, monkeypatch):
+        keys = sorted(COVERED_ISSUES)[:2] + ["AaUNCOVEREDkey00000000A", "AaUNCOVEREDkey00000000B"]
+        assert self._gate(monkeypatch, keys, total=4) is True
+
+    def test_gate_fails_open_when_the_key_page_cannot_be_read(self, monkeypatch):
+        # None means "could not read", never "nothing open": refusing here
+        # would stop triage on a transient Sonar error.
+        assert self._gate(monkeypatch, None) is True
+
+    def test_gate_does_not_subtract_a_partial_page(self, monkeypatch):
+        # A page smaller than the reported total cannot prove coverage.
+        assert self._gate(monkeypatch, sorted(COVERED_ISSUES), total=900) is True
+
+    def test_gate_unchanged_without_pending_coverage(self, monkeypatch):
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 7, "7 open finding(s)"),
+        )
+
+        def _boom(*a, **k):
+            raise AssertionError("open-key read ran with no covered keys to subtract")
+
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", _boom)
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW, plan_rows=[])
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is True
+
+    def test_tick_skips_a_planner_whose_work_is_all_covered(self, monkeypatch):
+        monkeypatch.setattr(asr.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, 4, "4 open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys",
+                            lambda *a, **k: sorted(COVERED_ISSUES))
+        runner = _TickRunner([_tick_entry()], _CoverageConn(SONAR_ROW))
+        summary = runner.evaluate_tick(shadow=True)
+        assert summary["skipped_empty"] == 1
+        assert summary["due"] == [] and runner.launched == []
+
+    def test_open_key_read_pages_until_the_total_is_held(self, monkeypatch):
+        # One page never holds the live set (1163 findings on 2026-12-13), so
+        # a single-page read would make every coverage subtraction impossible.
+        pages = {
+            1: {"total": 5, "issues": [{"key": "AaPAGE1111111111111A"},
+                                        {"key": "AaPAGE1111111111111B"}]},
+            2: {"total": 5, "issues": [{"key": "AaPAGE2222222222222A"},
+                                        {"key": "AaPAGE2222222222222B"}]},
+            3: {"total": 5, "issues": [{"key": "AaPAGE3333333333333A"}]},
+        }
+        seen = []
+
+        class _Resp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def read(self):
+                return json.dumps(self._payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            page = int(urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)["p"][0])
+            seen.append(page)
+            return _Resp(pages[page])
+
+        monkeypatch.setattr(asr.urllib.request, "urlopen", fake_urlopen)
+        keys = asr.probe_sonar_open_keys(base_url="https://sonar.test", token="t",
+                                         page_size=2)
+        assert seen == [1, 2, 3]
+        assert len(keys) == 5 and len(set(keys)) == 5
+
+    def test_open_key_read_stops_at_the_page_cap(self, monkeypatch):
+        class _Resp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def read(self):
+                return json.dumps(self._payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(
+            asr.urllib.request, "urlopen",
+            lambda req, timeout=None: _Resp(
+                {"total": 9999, "issues": [{"key": "AaCAPkey00000000000A"}]}),
+        )
+        keys = asr.probe_sonar_open_keys(base_url="https://sonar.test", token="t",
+                                         page_size=1, max_pages=3)
+        assert keys == ["AaCAPkey00000000000A"] * 3
+
+    def test_gate_subtracts_at_full_scale(self, monkeypatch):
+        # 1163 open findings, all paged, all covered: the cycle must not launch.
+        keys = [f"AaBULK{i:016d}A" for i in range(600)] + sorted(COVERED_ISSUES)
+        monkeypatch.setattr(
+            asr, "probe_sonar_findings",
+            lambda *a, **k: asr.SonarProbe(True, len(keys), f"{len(keys)} open finding(s)"),
+        )
+        monkeypatch.setattr(asr, "probe_sonar_open_keys", lambda *a, **k: list(keys))
+        runner = Runner()
+        runner._conn = _CoverageConn(SONAR_ROW, plan_rows=[] + DUP_PLAN_ROWS)
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is True  # 600 uncovered
+        runner._conn = _CoverageConn(
+            SONAR_ROW,
+            plan_rows=[("0100", "All findings", "goal",
+                        ['inputs.sonar = {"issueKeys":[' +
+                         ",".join(f'"{k}"' for k in keys) + "]}"])],
+        )
+        assert runner._has_eligible_work("planner", SONAR_ENTRY) is False

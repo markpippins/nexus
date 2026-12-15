@@ -41,13 +41,13 @@ graph TB
         TM["terrain-mcp<br/><small>stdio • Topology read/write</small>"]
         TKM["tackle-mcp<br/><small>:3400 • AI config registry</small>"]
         PM["peb-mcp<br/><small>stdio • PEB Spring Boot facade</small>"]
-        VM["vision-mcp<br/><small>stdio • Vision LOSM → :3104</small>"]
+        VM["vision-mcp<br/><small>stdio • Vision LOSM → losm-host :8006</small>"]
     end
 
     %% ===== REST API LAYER =====
     subgraph REST["REST API Layer"]
         NS["nebula-srv<br/><small>Express :3101</small>"]
-        VS["vision-srv<br/><small>Express :3104</small>"]
+        CS["conduit-srv<br/><small>Express :3104 • REST over conduit/vision/peb/tackle</small>"]
         FSS["file-system-server<br/><small>Node.js :4040 • port externally configured</small>"]
         IS["image-server<br/><small>:9081</small>"]
         FS["fs / media-metadata<br/><small>FastAPI :8004 • Media indexing</small>"]
@@ -106,7 +106,7 @@ graph TB
         IR["ir<br/><small>StateDAG + CausalGraph</small>"]
         CAS["cascade<br/><small>Event pipeline</small>"]
         CDT["conduit<br/><small>WRP orchestrator</small>"]
-        VSPY["vision-srv-py<br/><small>FastAPI :8003</small>"]
+        LOSM["losm-host<br/><small>FastAPI :8006 • LOSM receipts (absorbed vision-srv-py)</small>"]
         ACT["agent-chat (tackle)<br/><small>:3017 • Message box SSE</small>"]
         RVR["rover<br/><small>Harvest pipeline</small>"]
         SWD["steward<br/><small>Knowledge Graph Migration<br/>JSON → knowledge.graph_*</small>"]
@@ -132,7 +132,7 @@ graph TB
     AGENTS === VM
 
     %% ===== MCP → REST / SPRING PROXIES =====
-    VM -- "MCP proxy (critical)" --> VS
+    VM -- "REST client (critical)" --> LOSM
     NM -- "MCP→REST proxy" --> NS
     TM -- "topology queries (medium)" --> TERR
 
@@ -142,7 +142,6 @@ graph TB
     TM -- "depends (medium)" --> NS
     TKM -- "depends (medium)" --> NS
     BG -- "depends (medium)" --> NS
-    VS -- "depends (medium)" --> NS
 
     %% ===== JVM INTERNAL DEPENDENCIES =====
     PK -- "governed by peb-mcp" --> PM
@@ -184,8 +183,8 @@ graph TB
     KM -. "pg pool" .-> PG
     TM -. "pg pool" .-> PG
     TKM -. "pg pool" .-> PG
-    VSPY -. "pg pool" .-> PG
-    VS -. "pg pool" .-> PG
+    LOSM -. "pg pool" .-> PG
+    CS -. "pg pool" .-> PG
     SR -. "caching" .-> REDIS
 
     %% ===== LAYER STYLES =====
@@ -199,7 +198,7 @@ graph TB
     class INFRA infraLayer
     class WK_INT,S5,PG,WBD high
     class VM critical
-    class CM,NM,TM,TKM,NS,TERR,VS,BG medium
+    class CM,NM,TM,TKM,NS,TERR,CS,BG medium
 ```
 
 ## Dependency Map (Criticality Matrix)
@@ -219,7 +218,7 @@ graph LR
 
     %% CRITICAL dependencies
     subgraph Critical["Critical Dependencies"]
-        VM1("vision-mcp") --> VS1("vision-srv :3104")
+        VM1("vision-mcp") --> LH1("losm-host :8006")
     end
 
     %% HIGH dependencies
@@ -236,7 +235,7 @@ graph LR
         TM1("terrain-mcp") --> NS1
         TKM1("tackle-mcp :3400") --> NS1
         BG1("broker-gateway :8081") --> NS1
-        VS2("vision-srv :3104") --> NS1
+        CS2("conduit-srv :3104") --> PG1
         TM1 --> TERR1("terrain :8084")
         SWD1("steward") --> PG1
         FS1("fs / media-metadata :8004") --> MONGO1("MongoDB :27017")
@@ -249,10 +248,10 @@ graph LR
     end
 
     class VM1 critical
-    class CM1,NM1,TM1,TKM1,BG1,VS2,TERR1,NS1,SWD1,ABS1,FS1,VYG1,PK1,SR1,PM1,QG1,HUS1 medium
+    class CM1,NM1,TM1,TKM1,BG1,CS2,TERR1,NS1,SWD1,ABS1,FS1,VYG1,PK1,SR1,PM1,QG1,HUS1 medium
     class WBD1 high
     class WK1,WK_STEPS,PG1 high
-    class VS1 critical
+    class LH1 critical
     class MONGO1,NATS1 medium
 ```
 
@@ -277,14 +276,14 @@ graph TB
         P3002["3002 duality-ui"]:::port3000
         P3100["3100 conduit-mcp"]:::port3100
         P3101["3101 nebula-srv"]:::port3100
-        P3104["3104 vision-srv"]:::port3100
+        P3104["3104 conduit-srv"]:::port3100
         P3400["3400 tackle-mcp"]:::port3100
         P4040["4040 file-system-server"]:::port3100
         P4200["4200 nexus-console"]:::port3000
         P4201["4201 conduit-ui"]:::port3000
         P8001["8001 fs-crawler-adapter"]:::port8000
-        P8003["8003 vision-srv-py"]:::port8000
         P8004["8004 fs / media-metadata"]:::port8000
+        P8006["8006 losm-host (LOSM)"]:::port8000
         P8080["8080 peb-kernel"]:::portSpring
         P8081["8081 broker-gateway"]:::portSpring
         P8084["8084 terrain"]:::portSpring
@@ -315,7 +314,7 @@ graph TB
 |-------|-------|-------|-------------|
 | **AI Agent** | Dark navy | ~3 agents | External AI clients connecting via MCP stdio |
 | **MCP Server** | Navy blue | 7 servers | AI-facing tool interfaces, stdio transport |
-| **REST API** | Green | 5 servers | HTTP API backends (nebula-srv, vision-srv, fs, etc.) |
+| **REST API** | Green | 5 servers | HTTP API backends (nebula-srv, conduit-srv, fs, etc.) |
 | **Frontend UI** | Purple | 5 UIs | Angular & React user interfaces |
 | **JVM Backend** | Rust/red | 8 services | Spring Boot, Quarkus, Helidon + service-broker modules + shared libs |
 | **WRP Pipeline** | Purple/magenta | 2 processes | Bridge daemon + Kernel (standalone 24/7 process group) |
@@ -333,7 +332,7 @@ graph TB
 | **`terrain`** | terrain (:8084) | `service_types`, `mcp_servers`, `runnable_services`, `servers`, `service_dependencies`, `broker_profiles`, `registry_server_profiles` | Service topology registry — canonical source for all Nexus infrastructure |
 | **`nebula`** | nebula-srv (:3101), nebula-mcp | `systems`, `subsystems`, `features`, `requirements`, `harvests`, `harvest_candidates`, `agent_records`, `projections`, `cross_references`, `work_sessions` | Requirements management, harvest pipeline output, agent artifacts |
 | **`knowledge`** | knowledge-mcp, steward | `graph_entities` (pgvector), `graph_edges`, `graph_cross_references`, `graph_migrations` | Knowledge graph with semantic embeddings, typed edges, migration history |
-| **`vision`** | vision-srv (:3104), vision-mcp | `receipts`, `work_requests`, `artifacts`, `branches` | Vision LOSM — work request receipts and pipeline state |
+| **`vision`** | losm-host (:8006) writes; conduit-srv (:3104) reads | `receipts`, `work_requests`, `artifacts`, `branches` | Vision LOSM — work request receipts and pipeline state |
 | **`conduit`** | conduit-mcp (:3100) | `plans`, `tickets`, `receipts`, `sessions`, `circuit_breaker`, `kernel_delta_log`, `kernel_snapshot`, `lineage_log` | Pipeline orchestration — plan lifecycle, WRP kernel state, cost tracking |
 | **`vector`** | conduit-mcp (:3100) | `providers`, `harnesses`, `models`, `role_config`, `role_models` | AI configuration registry — provider/harness/model routing |
 | **`tackle`** | tackle-mcp (:3400), role-memory-srv (:3500) | `memory`, `role_memory` (bitemporal) | Role Memory Procedure Registry — procedure definitions with role-based access |
@@ -379,7 +378,8 @@ graph TB
 | **steward** | PostgreSQL | `knowledge` | W | Exclusive write path — JSON graph → graph_entities/edges |
 | **tackle-mcp** (:3400) | PostgreSQL | `tackle` | R | Procedure lookup; role-to-memory resolution |
 | **role-memory-srv** (:3500) | PG → Redis | `tackle.memory` → `mem:*` | R(PG) W(Redis) | Syncs procedure registry to Redis cache |
-| **vision-srv** (:3104) | PostgreSQL | `vision` | R/W | Vision LOSM CRUD |
+| **losm-host** (:8006) | PostgreSQL | `vision` | R/W | Receipt ingestion; LOSM work-request lifecycle |
+| **conduit-srv** (:3104) | PostgreSQL | `conduit`, `vision`, `peb`, `tackle` | R/W | REST views over pipeline schemas; work-request upsert |
 | **peb-kernel** (:8080) | PostgreSQL | `peb` | R/W | Governance engine; Flyway-migrated Merkle chain |
 | **service-registry** (:8085) | PostgreSQL + Redis | `registry` | R/W | Service management; heartbeat; optional Redis cache |
 | **broker-gateway** (:8081) | MongoDB | `atomic-mongodb` | R/W | User/session data; request routing state |
@@ -394,7 +394,8 @@ graph TB
 terrain schema   ← terrain (:8084) — TopologyDataInitializer seeds, REST API mutates
 nebula schema    ← nebula-srv (:3101) — RMS CRUD + harvest ingestion + agent records
 knowledge schema ← steward (exclusive write) — JSON knowledge graph → graph_entities/edges
-vision schema    ← vision-srv (:3104) — LOSM work request lifecycle
+vision schema    ← losm-host (:8006) — receipt ingest + LOSM work request lifecycle
+                   (read by conduit-srv :3104)
 conduit schema   ← conduit-mcp (:3100) — plan/ticket/receipt lifecycle + WRP kernel
 vector schema    ← conduit-mcp (:3100) — AI config (providers, harnesses, models)
 tackle schema    ← role-memory-srv (:3500) — PG→Redis cache sync

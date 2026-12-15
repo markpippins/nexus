@@ -88,6 +88,15 @@ PR_NOT_OPEN = "PR_NOT_OPEN"
 PR_DRAFT = "PR_DRAFT"
 MERGE_CONFLICT = "MERGE_CONFLICT"
 MERGE_UNKNOWN = "MERGE_UNKNOWN"
+# The head adds no change against the base: its content is already there.
+# Measured 2026-12-12: PR #1205's head was an already-merged commit, so every
+# other gate passed (open, green CI, a tester attestation for that head) and a
+# merge would have "succeeded" while carrying nothing. A merge is only
+# meaningful when it moves the base.
+PR_NO_CHANGES = "PR_NO_CHANGES"
+# GitHub did not report a changed-file count, so "does this add anything?"
+# cannot be answered. Fails closed like every other unknown.
+PR_CHANGES_UNKNOWN = "PR_CHANGES_UNKNOWN"
 
 # ── Gate 2: CI ───────────────────────────────────────────────────────────────
 CI_NO_CHECKS = "CI_NO_CHECKS"
@@ -117,6 +126,16 @@ ATT_TIMESTAMP_MISSING = "ATT_TIMESTAMP_MISSING"
 # GitHub. Routed like ATT_STALE_HEAD: the tester re-attests with real run
 # references (spec: agent record d7989f31 follow-up family).
 ATT_NO_CI_EVIDENCE = "ATT_NO_CI_EVIDENCE"
+
+# A cited "CI run <id>" is actually a workflow JOB id - the number in a
+# `/job/<id>` URL (CodeQL job links are the common source). The runs API
+# 404s on it, so before this code the gate reported ATT_NO_CI_EVIDENCE,
+# which reads as "you cited nothing" and sends the tester to wait for a
+# workflow run that will never exist under that id (PR #1145 checked a real
+# green job, then cited job id 145863161637). The evidence is real; the
+# object kind is wrong. Tester action: re-attest citing the run id from
+# `gh run list --commit <head>`.
+ATT_CI_WRONG_ID = "ATT_CI_WRONG_ID"
 
 # A cited CI run could not be LOOKED UP transiently (gh 429/5xx/network/
 # timeout; anything unparseable short of a definitive 404). The attestation
@@ -188,9 +207,11 @@ ATT_CI_COVERAGE = "ATT_CI_COVERAGE"
 ALL_CODES = frozenset({
     GH_LOOKUP_FAILED, HEAD_DATE_UNKNOWN,
     PR_NOT_OPEN, PR_DRAFT, MERGE_CONFLICT, MERGE_UNKNOWN,
+    PR_NO_CHANGES, PR_CHANGES_UNKNOWN,
     CI_NO_CHECKS, CI_PENDING, CI_FAIL,
     ATT_MISSING, ATT_SHAPE_UNSEEN, ATT_STALE_HEAD,
     ATT_LOOKUP_FAILED, ATT_BYPASSED, ATT_NO_CI_EVIDENCE,
+    ATT_CI_WRONG_ID,
     ATT_CI_LOOKUP_FAILED, ATT_TIMESTAMP_MISSING, ATT_VERDICT_REJECTED,
     ATT_VERDICT_MISSING, ATT_VERDICT_INVALID, ATT_VERDICT_HOLD,
     ATT_POLICY_UNSUPPORTED, ATT_VENDOR_RULE_UNVERIFIED, ATT_CI_COVERAGE,

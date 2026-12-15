@@ -1,0 +1,54 @@
+# Hermetic test dependencies for the `conduit Python suite` CI job.
+#
+# LOCKED, not floating. These were `pip install pytest psycopg2-binary tiktoken
+# pydantic fastapi prometheus_client sqlalchemy` — every name unpinned — so the
+# job resolved whatever PyPI served that morning and its verdict silently
+# changed with the resolver, not with the commit.
+#
+# That is exactly what broke main at eee08beb8: `fastapi` pulled
+# `opentelemetry-api` 1.46.0, whose `get_logger()` made every parameter after
+# `name` keyword-only. fastapi 0.165.1 calls it positionally from
+# `fastapi/telemetry/_asgi.py`, so every request through the telemetry ASGI
+# wrapper died with
+#   TypeError: get_logger() takes 1 positional argument but 3 ... were given
+# before any `http.response.start` was sent. The middleware regression test
+# reads the first `http.response.start` message, so it saw an empty send list
+# and the whole TestHandlerException class failed with `StopIteration`. The
+# code under test was fine; the install list was not. Reproduced both ways in
+# a scratch overlay on that tree: opentelemetry-api 1.45.3 -> 3 passed,
+# 1.46.0 -> 3 failed, with no other change.
+#
+# Pinning the transitive set (not just the two names in the headline) is the
+# point: fastapi's `starlette`/`pydantic` ranges are wide enough that a new
+# release can move the gate on its own, and this file is the only place the
+# job's environment is stated. Renovation should be a deliberate PR that bumps
+# a pin and shows a green run, not a side effect of a Tuesday.
+#
+# `psycopg2-binary`, `tiktoken`, `pydantic`, `prometheus_client` and
+# `sqlalchemy` are import-time deps of the app package in the hermetic tier
+# (see the job's own comment) — none of them is a database connection.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+fastapi==0.165.1
+idna==3.21
+iniconfig==2.3.1
+opentelemetry-api==1.45.3
+packaging==26.4
+pluggy==1.7.0
+prometheus_client==0.26.0
+psycopg2-binary==2.9.13
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+pytest==9.2.0
+regex==2026.12.2
+requests==2.34.2
+SQLAlchemy==2.1.9
+starlette==1.10.0
+tiktoken==0.14.0
+typing_extensions==4.16.0
+typing-inspection==0.4.5
+urllib3==2.8.0

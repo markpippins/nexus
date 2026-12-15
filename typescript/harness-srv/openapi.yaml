@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: harness-srv — Generic Execution Harness
-  version: 1.0.3fe0147a
+  version: 1.0.7974aaef
   description: 'Merges Tackle role context (prompt + tool ACL + procedure cards) with Wind task context (inputs + acceptance
     criteria) and invokes an agent via the configured harness.
 
@@ -49,6 +49,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
       summary: GET /health
+  /jobs:
+    get:
+      tags:
+      - jobs
+      operationId: get_jobs
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /jobs — durable job list (nebula.harness_jobs, migration 075) The in-memory registry has no listing endpoint
+        and forgets everything on r
   /jobs/{jobId}:
     get:
       tags:

@@ -378,6 +378,82 @@ class AgendaMatch:
         }
 
 
+def _resolve_match_inputs(
+    ir_id: str, skip_fetch: bool
+) -> tuple[dict | None, str | None, list[dict]]:
+    """Load the intent record and the open agendas for one match.
+
+    Returns (ir, ir_system, open_agendas). ir is None on the fast path or when
+    the record does not exist; callers distinguish the two with skip_fetch.
+    """
+    if skip_fetch:
+        # Fast path: no DB calls for intent_record or open_agendas
+        return None, None, _get_open_agendas()
+    ir = fetch_intent_record(ir_id)
+    if not ir:
+        return None, None, []
+    return ir, ir.get("system_id"), fetch_open_agendas()
+
+
+def _embed_intent(ir: dict | None, precomputed_emb: np.ndarray | None) -> np.ndarray | None:
+    """Return the 1xN intent embedding, or None when none can be produced.
+
+    skip_fetch callers must pass precomputed_emb: there is no record to read
+    text from, so the fast path cannot embed on its own.
+    """
+    if precomputed_emb is not None:
+        return precomputed_emb
+    if ir is None:
+        return None
+    try:
+        return embed_texts([_build_ir_text(ir)], model=EMBED_MODEL)[0:1]
+    except Exception as e:  # noqa: BLE001 - an embedding outage must not crash a batch
+        log.warning("  Embedding failed for intent_record: %s", e)
+        return None
+
+
+def _best_agenda_match(
+    ir_emb: np.ndarray,
+    ir_system: str | None,
+    open_agendas: list[dict],
+    trust_cache: bool,
+) -> AgendaMatch:
+    """Score every agenda and return the best match (skip-shaped when none)."""
+    best = AgendaMatch(skip=True, score=0.0)
+    for agenda in open_agendas:
+        centroid, majority_system = _get_or_compute_centroid(
+            agenda["id"], trust_cache=trust_cache
+        )
+        if centroid is None:
+            continue
+
+        sim = _compute_centroid_similarity(ir_emb, centroid)
+
+        # ── System mismatch penalty (uses cached majority system, no DB queries) ──
+        if ir_system and majority_system and ir_system != majority_system:
+            sim -= SYSTEM_MISMATCH_PENALTY
+
+        sim = max(0.0, sim)
+        log.debug("  Agenda %s similarity=%.4f (%d items)",
+                  agenda["id"][:8], sim, agenda.get("item_count", 0))
+
+        if sim > best.score:
+            best = AgendaMatch(agenda_id=agenda["id"], score=round(sim, 4))
+    return best
+
+
+def _decide_match(best: AgendaMatch, threshold: float, allow_new: bool) -> AgendaMatch:
+    """Turn the best score into the caller-visible outcome."""
+    if best.score >= threshold and best.agenda_id:
+        log.info("  Matched to agenda %s (score=%.3f)", best.agenda_id[:8], best.score)
+        return best
+    if allow_new:
+        log.info("  No agenda above threshold (best=%.3f) — creating new", best.score)
+        return AgendaMatch(is_new=True, score=best.score)
+    log.info("  No agenda above threshold (best=%.3f) — skipping", best.score)
+    return AgendaMatch(skip=True, score=best.score)
+
+
 def match_intent_to_agenda(
     ir_id: str,
     threshold: float = 0.60,
@@ -407,68 +483,29 @@ def match_intent_to_agenda(
           - new: is_new=True, skip=False (only if allow_new=True)
           - skip: skip=True (no match found and allow_new=False)
     """
-    if skip_fetch:
-        # Fast path: no DB calls for intent_record or open_agendas
-        ir_system = None
-        open_agendas = _get_open_agendas()
-    else:
-        ir = fetch_intent_record(ir_id)
-        if not ir:
-            log.warning("  IntentRecord %s not found, cannot match", ir_id[:8])
-            return AgendaMatch(skip=True, score=0.0)
-        ir_system = ir.get("system_id")
-        open_agendas = fetch_open_agendas()
+    ir, ir_system, open_agendas = _resolve_match_inputs(ir_id, skip_fetch)
+    if ir is None and not skip_fetch:
+        log.warning("  IntentRecord %s not found, cannot match", ir_id[:8])
+        return AgendaMatch(skip=True, score=0.0)
 
     if not open_agendas:
         if allow_new:
             log.info("  No open agendas — will create new")
             return AgendaMatch(is_new=True, score=0.0)
-        else:
-            log.info("  No open agendas — skipping (allow_new=False)")
-            return AgendaMatch(skip=True, score=0.0)
+        log.info("  No open agendas — skipping (allow_new=False)")
+        return AgendaMatch(skip=True, score=0.0)
 
-    # Embed the new item — use precomputed if provided, else embed now
-    if precomputed_emb is not None:
-        ir_emb = precomputed_emb
-    else:
-        ir_text = _build_ir_text(ir)
-        try:
-            ir_emb = embed_texts([ir_text], model=EMBED_MODEL)[0:1]
-        except Exception as e:
-            log.warning("  Embedding failed for intent_record: %s", e)
-            return AgendaMatch(is_new=True, score=0.0) if allow_new else AgendaMatch(skip=True, score=0.0)
-
-    best = AgendaMatch(skip=True, score=0.0)
-
-    for agenda in open_agendas:
-        centroid, majority_system = _get_or_compute_centroid(
-            agenda["id"], trust_cache=skip_fetch
+    ir_emb = _embed_intent(ir, precomputed_emb)
+    if ir_emb is None:
+        log.warning(
+            "  No embedding for intent_record %s%s",
+            ir_id[:8],
+            " (skip_fetch needs precomputed_emb)" if skip_fetch else "",
         )
-        if centroid is None:
-            continue
+        return AgendaMatch(is_new=True, score=0.0) if allow_new else AgendaMatch(skip=True, score=0.0)
 
-        sim = _compute_centroid_similarity(ir_emb, centroid)
-
-        # ── System mismatch penalty (uses cached majority system, no DB queries) ──
-        if ir_system and majority_system and ir_system != majority_system:
-            sim -= SYSTEM_MISMATCH_PENALTY
-
-        sim = max(0.0, sim)
-        log.debug("  Agenda %s similarity=%.4f (%d items)",
-                  agenda["id"][:8], sim, agenda.get("item_count", 0))
-
-        if sim > best.score:
-            best = AgendaMatch(agenda_id=agenda["id"], score=round(sim, 4))
-
-    if best.score >= threshold and best.agenda_id:
-        log.info("  Matched to agenda %s (score=%.3f)", best.agenda_id[:8], best.score)
-        return best
-    elif allow_new:
-        log.info("  No agenda above threshold (best=%.3f) — creating new", best.score)
-        return AgendaMatch(is_new=True, score=best.score)
-    else:
-        log.info("  No agenda above threshold (best=%.3f) — skipping", best.score)
-        return AgendaMatch(skip=True, score=best.score)
+    best = _best_agenda_match(ir_emb, ir_system, open_agendas, trust_cache=skip_fetch)
+    return _decide_match(best, threshold, allow_new)
 
 
 # ── Persist ─────────────────────────────────────────────────────────────────
@@ -669,11 +706,16 @@ def main():
     """CLI entry: match an intent_record to an agenda (for testing)."""
     import argparse
 
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        stream=__import__("sys").stderr,
-    )
+    # Configure this CLI's own logger, never the root logger (Sonar
+    # python:S4792): a module that reconfigures global logging changes the
+    # output of every library imported with it.
+    if not log.handlers:
+        handler = logging.StreamHandler(__import__("sys").stderr)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+        )
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
 
     parser = argparse.ArgumentParser(description="Match intent_record to agenda")
     parser.add_argument("intent_record_id", type=str, help="IntentRecord UUID")
@@ -691,7 +733,8 @@ def main():
     print(json.dumps(match.to_dict(), indent=2))
 
     if args.dry_run:
-        return 0
+        # Dry run is a successful, complete invocation: no status to report.
+        return
 
     if match.skip:
         print("→ Skipping — no matching agenda and allow_new=False")
@@ -703,8 +746,6 @@ def main():
         print(f"→ Adding to existing agenda {match.agenda_id[:8]}...")
         iid = add_item_to_agenda(match.agenda_id, args.intent_record_id)
         print(f"  item={iid}")
-
-    return 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+{
+  "why": "The npm half of the tree as it stood when npm coverage was switched on for this scan (2026-12-09, at 88ffab938). Every entry here is a dated deferral, not a judgment that the advisory is harmless and not a claim that the code is safe. It exists so that the daily scan can tell 'the baseline we already know about' from 'something new arrived' — without it the job would be red every night and nobody would read it. Decisions about a real dependency go in advisory-allowlist.json; this file is only the starting line. It is empty on purpose: the mongodb driver bump to 6.22.0/7.8.0 removed both deferred ids, and the rules below delete an entry in the PR that lands its fix. A future deferral gets a new dated entry; coverage is not this file's job, and an empty inventory still fails the scan as a tool error.",
+  "captured_on": "2026-12-09",
+  "captured_at": "88ffab9381b32a6993ef50a683f6bad00aa0c5e7",
+  "coverage_at_capture": "38 tracked package-lock.json files, 1520 unique name@version pairs, dev dependencies included. The Angular UIs have no committed lockfile (gitignored by the house opt-in list), so their packages are not in scope and the scan prints how many package.json files it could not resolve.",
+  "rules": [
+    "`match` is version-exact: one `name@version` string per affected pin. A new package or a new version picking up the same advisory is NOT covered by this entry and will fail the scan — that is the point of the exact list.",
+    "`reason` says what was checked and why the fix is deferred. Do not write 'not applicable' here: an entry that is genuinely not applicable belongs in advisory-allowlist.json with its reachability evidence.",
+    "`review_by` is a hard stop. When it passes, the scan fails until the driver is upgraded or the date is renewed with a fresh reason.",
+    "Remove the entry in the PR that lands the upgrade. Leaving it behind fails the scan as STALE, because the advisory no longer appears."
+  ],
+  "entries": []
+}

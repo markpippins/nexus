@@ -120,10 +120,42 @@ The Planner is additionally gated on its **work source** — but only for tasks
 whose `tackle.tasks.scope` is `sonar-triage`. For those the runner probes
 SonarQube read-only (`/api/system/status`, then
 `/api/issues/search?projectKeys=nexus&resolved=false`) and refuses to launch
-when the server is unreachable, no token is configured, or zero findings are
-open. A Planner lane bound to any other task (or to none) is not Sonar-gated —
+when the server is unreachable, no token is configured, zero findings are
+open, or every open finding is already claimed by a pending plan (see
+"Pending-plan coverage" below). A Planner lane bound to any other task (or to none) is not Sonar-gated —
 the probe is not its work source. Builder and Reviewer keep their queue gates
 (`execution.requests`, `vision.tickets`). The probe performs no Sonar writeback.
+
+## Pending-plan coverage (2026-12-13)
+
+SonarQube filters **fixed** findings, not **planned** ones. On 2026-12-13 the
+02:51 cycle wrote plans 0007-0014 for findings that plans 0001-0005 already
+claimed, so the same debt carried two plans and two builder tickets.
+
+A Sonar-triage cycle now reads the plan store as well as Sonar:
+
+1. **Prompt.** A Sonar-triage launch reads
+   `nebula.implementation_plans WHERE status = 'pending'`, takes every
+   `inputs.sonar.issueKeys` / `hotspotKeys` those plans claim, and appends a
+   **Pending-plan coverage** section to the prompt: the plan numbers, their
+   claimed-key counts, and the full key list. Keys written as prose (the
+   "spot-check" shape) are read too, so an older plan still excludes its
+   findings.
+2. **Gate.** The Planner's work-source gate pages through the open issue
+   keys (`/api/issues/search`, 500 per page, at most 10 pages). When the read
+   holds every open finding and all of them are claimed, the cycle is refused
+   as `skipped_empty`: there is nothing left to plan. One page is not enough
+   to prove that — nexus carried 1163 open findings on 2026-12-13 — so a read
+   smaller than the reported total, or an unreadable one, is not evidence of
+   coverage. In that case the gate launches as before, because a transient
+   Sonar error must not stop triage.
+3. **Plan shape.** Every new plan must carry the complete `issueKeys` array.
+   A summary ("67 keys in inputs.sonar.issueKeys") or a four-key spot-check
+   list is not machine-readable, so the next cycle cannot subtract it.
+
+Only `pending` plans count. A completed plan's findings have already dropped
+out of the Sonar query; including it would hide work that a failed plan left
+behind.
 
 ## Receipt isolation (architect decision 2026-09-04, option A)
 
@@ -141,6 +173,86 @@ at a dedicated test DB is a **one-line flip, not a rework**.
   drill).
 - Do **not** write night-shift receipts into the live conduit DB while
   the isolation flip is in place.
+
+## Deployed checkout (2026-12-13)
+
+The scheduled evaluator runs the **merged code from `main`**, never a
+developer working copy. `nexus-nightshift-scheduler.service` used
+`WorkingDirectory=/home/codex/dev/nexus/python`; on 2026-12-11 that checkout
+was 42 commits behind `main` and on another branch, so the merged scheduler
+fixes (model-id resolution, the PTY wrapper, the Planner permission) were
+not the code the night shift actually ran.
+
+The unit now sets `NIGHT_SHIFT_CHECKOUT=/home/codex/dev/nexus-nightshift`
+and before each tick runs `bin/nightshift-sync-checkout.sh`, which:
+
+1. refuses a checkout with local changes (exit 1 — the tick is skipped with
+a logged reason, because running stale code silently is the defect),
+2. fetches `origin/main`,
+3. moves the checkout to `origin/main` (detached HEAD), and
+4. records the revision in `~/.cache/nexus/nightshift-checkout.rev`.
+
+The first run clones the checkout (`ExecStartPre` with `-`, so an existing
+checkout is fine). `.env` files are not tracked by git, so the unit passes
+`NEXUS_SONAR_ENV_FILE=/home/codex/dev/nexus/typescript/sonar-mcp/.env` —
+the Planner's work-source probe keeps its token without copying secrets into
+the deploy clone. That file carries no host, so the unit also declares
+`SONAR_HOST_URL=http://vanadium:9000`. Without it the probe refuses every
+tick with "no Sonar host configured" and the Planner never launches
+(measured 2026-12-13, the first tick from the deployed checkout).
+
+To re-point the deployment, change `NIGHT_SHIFT_CHECKOUT` in the unit
+(`systemctl --user edit nexus-nightshift-scheduler.service`) and restart the
+timer. Never point it at the interactive checkout.
+
+## Detached agent lifecycle (2026-12-13)
+
+A scheduled launch is **detached** from its tick: opencode `run` needs a PTY,
+and the oneshot tick must not wait five minutes for the agent. The unit sets
+`KillMode=process`, so stopping the unit stops the tick and leaves the child
+running. The runner therefore owns the child's lifetime, by this policy:
+
+| Bound | Mechanism | Value |
+|---|---|---|
+| Wall-clock cap | `timeout --signal=TERM --kill-after=60 <cap> script …` | `NEXUS_AGENT_MAX_RUNTIME=5400` (90 min) |
+| Tracking | one run record per launch, `~/.cache/nexus/nightshift-agents/runs/<pid>.json` | written at launch |
+| Reaping | every tick kills a tracked run past the cap, drops records whose pid is gone | cap = max runtime |
+| Overlap | a launch is refused while the same role has a live run (`skipped_busy`) | one live agent per role |
+| Transcripts | `nightshift-agent-<role>-<UTC>.log` pruned by the same sweep | `NEXUS_AGENT_LOG_RETENTION_DAYS=14` |
+
+**Stop path.** `systemctl --user stop nexus-nightshift-scheduler.service`
+does not stop a detached agent. To stop them now:
+
+```bash
+cd /home/codex/dev/nexus-nightshift/python && \
+  PYTHONPATH=$PWD /home/codex/opt/anaconda3/bin/python3 \
+  -m tackle.agent_scheduler_runner --reap-only --max-runtime 0
+```
+
+`--max-runtime 0` reaps every tracked run; the default reaps only runs past
+the cap. Each reaped pid gets `SIGTERM` to its process group, then `SIGKILL`
+after `NEXUS_AGENT_KILL_GRACE` (60 s). The sweep also runs at the start of
+every tick, so an agent that wedges cannot accumulate: the next tick ends it.
+
+Bounding the run does **not** replace the role's governance. The Planner's
+bash permission is a tool permission for its own worktree and commands; it
+does not widen the role lease, the merge gate, or receipt isolation.
+
+## Planner permissions in non-interactive runs (2026-12-13)
+
+`config/harnesses/opencode/agents/planner.md` asks for approval on every
+`bash` call (`bash '*': ask`). A scheduled run has nobody to answer, so the
+cycle on 2026-12-11 produced a full task prompt, an empty transcript, and a
+dead child. The unit sets an agent-level override that wins over the role
+file:
+
+```
+OPENCODE_CONFIG_CONTENT={"agent":{"planner":{"permission":{"bash":"allow"}}}}
+```
+
+Only `bash` is widened. The permission does not add MCP servers, does not
+change the role's lease, and does not touch the merge gate — those are
+separate surfaces.
 
 ## Go-live preconditions
 

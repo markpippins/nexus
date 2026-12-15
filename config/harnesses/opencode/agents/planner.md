@@ -103,11 +103,22 @@ requests per cycle.
 
 1. `sonar_search_issues` defaults to `resolved:"false"` (open issues
    only) — completed findings (RESOLVED/FIXED, or hotspot REVIEWED)
-   automatically disappear from the grouping surface. **No skip-list or
-   manual "already done" filter is needed** — the query itself excludes
-   them.
-2. When batching sonar findings into a conduit plan / WorkRequest, embed
+   automatically disappear from the grouping surface. That filter is
+   structural; do not add a "already fixed" skip-list.
+2. **Open is not the same as unplanned.** Sonar cannot see a plan that has
+   not been built yet, so an open finding that a pending plan already
+   claims is still returned. On 2026-12-13 the 02:51 cycle wrote plans
+   0007-0014 for findings that pending plans 0001-0005 already covered.
+   Before grouping, read the pending plans (`GET
+   http://localhost:3101/api/plans?status=pending`, or
+   `conduit-mcp_query_conduit_state` → `plans.pending`) and subtract every
+   `inputs.sonar.issueKeys` / `hotspotKeys` they claim. A scheduled launch
+   also carries a **Pending-plan coverage** section that lists those keys;
+   that list is the same read and is authoritative.
+3. When batching sonar findings into a conduit plan / WorkRequest, embed
    the claimed sonar keys into the WR's intent inputs as
    `inputs.sonar = { issueKeys, hotspotKeys, ruleKeys, component,
    severity, batch }` so the Builder can cite them in commits/PRs and the
-   Reviewer can close them post-merge.
+   Reviewer can close them post-merge. Write the complete `issueKeys`
+   array — a prose summary or a spot-check list leaves the next cycle
+   unable to exclude the findings.

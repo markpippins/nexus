@@ -13,13 +13,13 @@ function err(e: any, status = 500) {
 }
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
-  DRAFT:     ['COMPILED', 'CANCELLED'],
-  COMPILED:  ['VALIDATED', 'CANCELLED'],
+  DRAFT: ['COMPILED', 'CANCELLED'],
+  COMPILED: ['VALIDATED', 'CANCELLED'],
   VALIDATED: ['ADMITTED', 'CANCELLED'],
-  ADMITTED:  ['READY', 'CANCELLED'],
-  READY:     ['COMPLETED', 'FAILED', 'CANCELLED'],
+  ADMITTED: ['READY', 'CANCELLED'],
+  READY: ['COMPLETED', 'FAILED', 'CANCELLED'],
   COMPLETED: [],
-  FAILED:    [],
+  FAILED: [],
   CANCELLED: [],
 }
 
@@ -33,10 +33,13 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
  * domain tags (`type:*`, `role:*`, `domain:*`) and the record itself (audit
  * trail) are unchanged. Mirrors roleLeaseRecordTags in nebula-srv routes.ts.
  */
-function roleLeaseRecordTags(baseTags: string[], role: string, model: string | null | undefined): string[] {
+function roleLeaseRecordTags(
+  baseTags: string[],
+  role: string,
+  model: string | null | undefined
+): string[] {
   const synthetic =
-    /^wr[_-]conf/i.test(role) ||
-    (typeof model === 'string' && model.trim().startsWith('test/'))
+    /^wr[_-]conf/i.test(role) || (typeof model === 'string' && model.trim().startsWith('test/'))
   if (!synthetic) return baseTags
   const REAL_TO =
     /^to:(architect|engineer|engineer-ii|engineer-iii|planner|reviewer|analyst|devops|topologist|inspector|critic)$/
@@ -54,8 +57,8 @@ export default class NebulaConduitController {
       const includeDeleted = qs.includeDeleted === 'true'
       const asOf = qs.asOf as string | undefined
       const statusFilter = qs.status as string | undefined
-      const limit = Math.min(parseInt(qs.limit as string) || 100, 500)
-      const offset = parseInt(qs.offset as string) || 0
+      const limit = Math.min(Number.parseInt(qs.limit as string) || 100, 500)
+      const offset = Number.parseInt(qs.offset as string) || 0
 
       let sql: string
       const params: any[] = []
@@ -85,7 +88,7 @@ export default class NebulaConduitController {
           i++
           params.push(statusFilter)
         }
-        sql += ` ORDER BY p.created_at DESC LIMIT $${i} OFFSET $${i+1}`
+        sql += ` ORDER BY p.created_at DESC LIMIT $${i} OFFSET $${i + 1}`
         params.push(limit, offset)
       } else {
         sql = `SELECT * FROM nebula.plan_status ps WHERE 1=1`
@@ -97,7 +100,7 @@ export default class NebulaConduitController {
           i++
           params.push(statusFilter)
         }
-        sql += ` ORDER BY ps.created_at DESC LIMIT $${i} OFFSET $${i+1}`
+        sql += ` ORDER BY ps.created_at DESC LIMIT $${i} OFFSET $${i + 1}`
         params.push(limit, offset)
       }
 
@@ -149,15 +152,25 @@ export default class NebulaConduitController {
   async conduitPlanHistory({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows: [plan] } = await q('SELECT * FROM nebula.plans WHERE id = ?', [id])
+      const {
+        rows: [plan],
+      } = await q('SELECT * FROM nebula.plans WHERE id = ?', [id])
       if (!plan) {
         response.status(404).json({ error: `Plan ${id} not found` })
         return
       }
 
-      const { rows: receipts } = await q('SELECT * FROM vision.receipts WHERE plan_id = ? ORDER BY created_at ASC', [id])
-      const { rows: tickets } = await q('SELECT * FROM vision.tickets WHERE plan_id = ? ORDER BY created_at ASC', [id])
-      const { rows: [tokenUsage] } = await q(
+      const { rows: receipts } = await q(
+        'SELECT * FROM vision.receipts WHERE plan_id = ? ORDER BY created_at ASC',
+        [id]
+      )
+      const { rows: tickets } = await q(
+        'SELECT * FROM vision.tickets WHERE plan_id = ? ORDER BY created_at ASC',
+        [id]
+      )
+      const {
+        rows: [tokenUsage],
+      } = await q(
         'SELECT COALESCE(SUM(tokens_used), 0) AS total_tokens, COUNT(*) AS receipt_count FROM vision.receipts WHERE plan_id = ?',
         [id]
       )
@@ -171,7 +184,10 @@ export default class NebulaConduitController {
         receipts,
         tickets,
         sessions,
-        tokenUsage: { totalTokens: tokenUsage?.total_tokens ?? 0, receiptCount: tokenUsage?.receipt_count ?? 0 },
+        tokenUsage: {
+          totalTokens: tokenUsage?.total_tokens ?? 0,
+          receiptCount: tokenUsage?.receipt_count ?? 0,
+        },
       })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -183,7 +199,10 @@ export default class NebulaConduitController {
   async conduitPlanReceipts({ request, response }: HttpContext) {
     try {
       const { id } = request.params()
-      const { rows } = await q('SELECT * FROM vision.receipts WHERE plan_id = ? ORDER BY created_at ASC', [id])
+      const { rows } = await q(
+        'SELECT * FROM vision.receipts WHERE plan_id = ? ORDER BY created_at ASC',
+        [id]
+      )
       response.json({ planId: id, receipts: rows, count: rows.length })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -196,12 +215,15 @@ export default class NebulaConduitController {
     try {
       const { offset, page, pageSize } = parsePagination(request.qs())
       const [dataResult, countResult] = await Promise.all([
-        q('SELECT * FROM nebula.plans WHERE deleted = 1 ORDER BY updated_at DESC LIMIT ? OFFSET ?', [pageSize, offset]),
+        q(
+          'SELECT * FROM nebula.plans WHERE deleted = 1 ORDER BY updated_at DESC LIMIT ? OFFSET ?',
+          [pageSize, offset]
+        ),
         q('SELECT COUNT(*)::int AS total FROM nebula.plans WHERE deleted = 1'),
       ])
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -219,9 +241,19 @@ export default class NebulaConduitController {
     try {
       const body = request.body()
       const {
-        businessKey, title, intentType, objective, inputs,
-        deterministic, maxRetries, timeoutPolicy, resourceHints,
-        opTrace, status, sourcePlanId, sourceWrId,
+        businessKey,
+        title,
+        intentType,
+        objective,
+        inputs,
+        deterministic,
+        maxRetries,
+        timeoutPolicy,
+        resourceHints,
+        opTrace,
+        status,
+        sourcePlanId,
+        sourceWrId,
       } = body
 
       if (!businessKey) {
@@ -230,7 +262,9 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: [row] } = await qT(
+      const {
+        rows: [row],
+      } = await qT(
         trx,
         `INSERT INTO execution.requests (
           business_key, title, intent_type, objective, inputs,
@@ -238,10 +272,19 @@ export default class NebulaConduitController {
           op_trace, status, source_plan_id, source_wr_id
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`,
         [
-          businessKey, title || '', intentType || 'task', objective || '',
-          inputs || {}, deterministic ?? true, maxRetries || null,
-          timeoutPolicy || null, resourceHints || [], opTrace || {},
-          status || 'DRAFT', sourcePlanId || null, sourceWrId || null,
+          businessKey,
+          title || '',
+          intentType || 'task',
+          objective || '',
+          inputs || {},
+          deterministic ?? true,
+          maxRetries || null,
+          timeoutPolicy || null,
+          resourceHints || [],
+          opTrace || {},
+          status || 'DRAFT',
+          sourcePlanId || null,
+          sourceWrId || null,
         ]
       )
       await trx.commit()
@@ -249,7 +292,9 @@ export default class NebulaConduitController {
     } catch (e: any) {
       await trx.rollback().catch(() => {})
       if (e.code === '23505') {
-        response.status(409).json({ error: `Request with business_key '${request.body().businessKey}' already exists` })
+        response.status(409).json({
+          error: `Request with business_key '${request.body().businessKey}' already exists`,
+        })
       } else {
         const { status, body } = err(e)
         response.status(status).json(body)
@@ -267,7 +312,10 @@ export default class NebulaConduitController {
       const clauses: string[] = []
       const filterParams: any[] = []
       let i = 1
-      if (status) { clauses.push(`status = $${i++}`); filterParams.push(status) }
+      if (status) {
+        clauses.push(`status = $${i++}`)
+        filterParams.push(status)
+      }
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
       const [dataResult, countResult] = await Promise.all([
@@ -280,7 +328,7 @@ export default class NebulaConduitController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -299,9 +347,18 @@ export default class NebulaConduitController {
         response.status(404).json({ error: 'Request not found' })
         return
       }
-      const { rows: leases } = await q('SELECT * FROM execution.leases WHERE request_id = ? ORDER BY acquired_at DESC', [id])
-      const { rows: attempts } = await q('SELECT * FROM execution.attempts WHERE request_id = ? ORDER BY created_at DESC', [id])
-      const { rows: receipts } = await q('SELECT * FROM execution.receipts WHERE request_id = ? ORDER BY issued_at DESC', [id])
+      const { rows: leases } = await q(
+        'SELECT * FROM execution.leases WHERE request_id = ? ORDER BY acquired_at DESC',
+        [id]
+      )
+      const { rows: attempts } = await q(
+        'SELECT * FROM execution.attempts WHERE request_id = ? ORDER BY created_at DESC',
+        [id]
+      )
+      const { rows: receipts } = await q(
+        'SELECT * FROM execution.receipts WHERE request_id = ? ORDER BY issued_at DESC',
+        [id]
+      )
       response.json({ ...rows[0], leases, attempts, receipts })
     } catch (e: any) {
       const { status, body } = err(e)
@@ -317,7 +374,9 @@ export default class NebulaConduitController {
       const body = request.body()
       const { targetStatus, reason } = body
 
-      const { rows: [current] } = await qT(trx, 'SELECT * FROM execution.requests WHERE id = ?', [id])
+      const {
+        rows: [current],
+      } = await qT(trx, 'SELECT * FROM execution.requests WHERE id = ?', [id])
       if (!current) {
         await trx.rollback()
         response.status(404).json({ error: 'Request not found' })
@@ -327,11 +386,15 @@ export default class NebulaConduitController {
       const allowed = VALID_TRANSITIONS[current.status] || []
       if (!allowed.includes(targetStatus)) {
         await trx.rollback()
-        response.status(400).json({ error: `Invalid transition: ${current.status} → ${targetStatus}`, allowed })
+        response
+          .status(400)
+          .json({ error: `Invalid transition: ${current.status} → ${targetStatus}`, allowed })
         return
       }
 
-      const { rows: [updated] } = await qT(
+      const {
+        rows: [updated],
+      } = await qT(
         trx,
         'UPDATE execution.requests SET status = ?, updated_at = NOW() WHERE id = ? RETURNING *',
         [targetStatus, id]
@@ -359,7 +422,9 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: [reqRow] } = await qT(trx, 'SELECT * FROM execution.requests WHERE id = ?', [requestId])
+      const {
+        rows: [reqRow],
+      } = await qT(trx, 'SELECT * FROM execution.requests WHERE id = ?', [requestId])
       if (!request) {
         await trx.rollback()
         response.status(404).json({ error: 'Request not found' })
@@ -367,19 +432,30 @@ export default class NebulaConduitController {
       }
       if (!['ADMITTED', 'READY'].includes(reqRow.status)) {
         await trx.rollback()
-        response.status(400).json({ error: `Request must be ADMITTED or READY to lease (current: ${reqRow.status})` })
+        response
+          .status(400)
+          .json({ error: `Request must be ADMITTED or READY to lease (current: ${reqRow.status})` })
         return
       }
 
-      const { rows: existing } = await qT(trx, "SELECT id FROM execution.leases WHERE request_id = ? AND status = 'ACTIVE'", [requestId])
+      const { rows: existing } = await qT(
+        trx,
+        "SELECT id FROM execution.leases WHERE request_id = ? AND status = 'ACTIVE'",
+        [requestId]
+      )
       if (existing.length > 0) {
         await trx.rollback()
-        response.status(409).json({ error: 'Active lease already exists for this request', existingLeaseId: existing[0].id })
+        response.status(409).json({
+          error: 'Active lease already exists for this request',
+          existingLeaseId: existing[0].id,
+        })
         return
       }
 
       const ttl = ttlSeconds || 300
-      const { rows: [lease] } = await qT(
+      const {
+        rows: [lease],
+      } = await qT(
         trx,
         `INSERT INTO execution.leases (request_id, executor_id, ttl_seconds, expires_at)
          VALUES (?, ?, ?, NOW() + (? || ' seconds')::interval) RETURNING *`,
@@ -403,7 +479,9 @@ export default class NebulaConduitController {
       const { ttlSeconds } = request.body()
       const ttl = ttlSeconds || 300
 
-      const { rows: [lease] } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [id])
+      const {
+        rows: [lease],
+      } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [id])
       if (!lease) {
         await trx.rollback()
         response.status(404).json({ error: 'Lease not found' })
@@ -411,7 +489,9 @@ export default class NebulaConduitController {
       }
       if (lease.status !== 'ACTIVE') {
         await trx.rollback()
-        response.status(400).json({ error: `Cannot renew lease in status '${lease.status}' (must be ACTIVE)` })
+        response
+          .status(400)
+          .json({ error: `Cannot renew lease in status '${lease.status}' (must be ACTIVE)` })
         return
       }
       if (new Date(lease.expires_at) < new Date()) {
@@ -421,7 +501,9 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: [updated] } = await qT(
+      const {
+        rows: [updated],
+      } = await qT(
         trx,
         `UPDATE execution.leases
          SET ttl_seconds = ?, expires_at = NOW() + (? || ' seconds')::interval
@@ -444,7 +526,9 @@ export default class NebulaConduitController {
     try {
       const { id } = request.params()
 
-      const { rows: [lease] } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [id])
+      const {
+        rows: [lease],
+      } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [id])
       if (!lease) {
         await trx.rollback()
         response.status(404).json({ error: 'Lease not found' })
@@ -452,11 +536,15 @@ export default class NebulaConduitController {
       }
       if (lease.status !== 'ACTIVE') {
         await trx.rollback()
-        response.status(400).json({ error: `Cannot release lease in status '${lease.status}' (must be ACTIVE)` })
+        response
+          .status(400)
+          .json({ error: `Cannot release lease in status '${lease.status}' (must be ACTIVE)` })
         return
       }
 
-      const { rows: [updated] } = await qT(
+      const {
+        rows: [updated],
+      } = await qT(
         trx,
         "UPDATE execution.leases SET status = 'RELEASED', released_at = NOW() WHERE id = ? RETURNING *",
         [id]
@@ -486,29 +574,42 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: existing } = await qT(trx, "SELECT id FROM tackle.role_leases WHERE role = ? AND status = 'ACTIVE'", [role])
+      const { rows: existing } = await qT(
+        trx,
+        "SELECT id FROM tackle.role_leases WHERE role = ? AND status = 'ACTIVE'",
+        [role]
+      )
       if (existing.length > 0) {
         await trx.rollback()
-        response.status(409).json({ error: 'Active role lease already exists', existingLeaseId: existing[0].id })
+        response
+          .status(409)
+          .json({ error: 'Active role lease already exists', existingLeaseId: existing[0].id })
         return
       }
 
       const ttl = ttlSeconds ?? 3600
-      const windowEndTs = windowEnd
-        ? new Date(windowEnd)
-        : new Date(Date.now() + ttl * 1000)
+      const windowEndTs = windowEnd ? new Date(windowEnd) : new Date(Date.now() + ttl * 1000)
       if (windowEndTs.getTime() <= Date.now()) {
         await trx.rollback()
         response.status(400).json({ error: 'windowEnd/ttlSeconds must be in the future' })
         return
       }
 
-      const { rows: [lease] } = await qT(
+      const {
+        rows: [lease],
+      } = await qT(
         trx,
         `INSERT INTO tackle.role_leases
            (role, channel, model, window_end, budget_units, expires_at)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
-        [role, channel || 'interactive', model || null, windowEndTs, budgetUnits ?? null, windowEndTs]
+        [
+          role,
+          channel || 'interactive',
+          model || null,
+          windowEndTs,
+          budgetUnits ?? null,
+          windowEndTs,
+        ]
       )
       await trx.commit()
       response.status(201).json(lease)
@@ -526,7 +627,9 @@ export default class NebulaConduitController {
       const { id } = request.params()
       const { ttlSeconds, budgetUnits } = request.body()
 
-      const { rows: [lease] } = await qT(trx, 'SELECT * FROM tackle.role_leases WHERE id = ?', [id])
+      const {
+        rows: [lease],
+      } = await qT(trx, 'SELECT * FROM tackle.role_leases WHERE id = ?', [id])
       if (!lease) {
         await trx.rollback()
         response.status(404).json({ error: 'Role lease not found' })
@@ -534,7 +637,9 @@ export default class NebulaConduitController {
       }
       if (lease.status !== 'ACTIVE') {
         await trx.rollback()
-        response.status(400).json({ error: `Cannot renew role lease in status '${lease.status}' (must be ACTIVE)` })
+        response
+          .status(400)
+          .json({ error: `Cannot renew role lease in status '${lease.status}' (must be ACTIVE)` })
         return
       }
       if (new Date(lease.expires_at) < new Date()) {
@@ -545,7 +650,9 @@ export default class NebulaConduitController {
       }
 
       const ttl = ttlSeconds ?? 3600
-      const { rows: [updated] } = await qT(
+      const {
+        rows: [updated],
+      } = await qT(
         trx,
         `UPDATE tackle.role_leases
          SET window_end = GREATEST(window_end, NOW() + (? || ' seconds')::interval),
@@ -569,7 +676,9 @@ export default class NebulaConduitController {
     const trx = await db.transaction()
     try {
       const { id } = request.params()
-      const { rows: [lease] } = await qT(trx, 'SELECT * FROM tackle.role_leases WHERE id = ?', [id])
+      const {
+        rows: [lease],
+      } = await qT(trx, 'SELECT * FROM tackle.role_leases WHERE id = ?', [id])
       if (!lease) {
         await trx.rollback()
         response.status(404).json({ error: 'Role lease not found' })
@@ -577,10 +686,14 @@ export default class NebulaConduitController {
       }
       if (lease.status !== 'ACTIVE') {
         await trx.rollback()
-        response.status(400).json({ error: `Cannot revoke role lease in status '${lease.status}' (must be ACTIVE)` })
+        response
+          .status(400)
+          .json({ error: `Cannot revoke role lease in status '${lease.status}' (must be ACTIVE)` })
         return
       }
-      const { rows: [updated] } = await qT(
+      const {
+        rows: [updated],
+      } = await qT(
         trx,
         "UPDATE tackle.role_leases SET status = 'RELEASED', released_at = NOW(), updated_at = NOW() WHERE id = ? RETURNING *",
         [id]
@@ -601,8 +714,14 @@ export default class NebulaConduitController {
       const { role, status, limit } = qs
       const conds: string[] = []
       const vals: any[] = []
-      if (role) { vals.push(role); conds.push(`role = $${vals.length}`) }
-      if (status) { vals.push(status); conds.push(`status = $${vals.length}`) }
+      if (role) {
+        vals.push(role)
+        conds.push(`role = $${vals.length}`)
+      }
+      if (status) {
+        vals.push(status)
+        conds.push(`status = $${vals.length}`)
+      }
       const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
       const { rows } = await q(
         `SELECT * FROM tackle.role_leases ${where} ORDER BY created_at DESC LIMIT $${vals.length + 1}`,
@@ -694,12 +813,18 @@ export default class NebulaConduitController {
               'architect',
               `Role-lease exhausted: ${role} (${lease.consumed_units}/${lease.budget_units})`,
               `## Role lease exhausted\n\n- **Role:** ${role}\n- **Channel:** ${lease.channel || 'unknown'}\n- **Model:** ${lease.model || 'unknown'}\n- **Consumed:** ${lease.consumed_units}/${lease.budget_units}\n- **Window end:** ${lease.window_end}\n- **Lease ID:** ${lease.id}\n\nThe lease has been auto-revoked. Issue a new lease to resume work.`,
-              roleLeaseRecordTags(['type:lease-exhausted', 'to:architect', 'to:engineer', `role:${role}`], role, lease.model),
+              roleLeaseRecordTags(
+                ['type:lease-exhausted', 'to:architect', 'to:engineer', `role:${role}`],
+                role,
+                lease.model
+              ),
               now,
               now,
-              lease.model || null
+              lease.model || null,
             ]
-          ).catch(() => { /* best-effort */ })
+          ).catch(() => {
+            /* best-effort */
+          })
         }
       }
 
@@ -728,7 +853,9 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: [lease] } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [leaseId])
+      const {
+        rows: [lease],
+      } = await qT(trx, 'SELECT * FROM execution.leases WHERE id = ?', [leaseId])
       if (!lease) {
         await trx.rollback()
         response.status(404).json({ error: 'Lease not found' })
@@ -749,15 +876,24 @@ export default class NebulaConduitController {
       const finalStatus = attemptStatus || 'SUCCEEDED'
       const now = new Date().toISOString()
 
-      const { rows: [attempt] } = await qT(
+      const {
+        rows: [attempt],
+      } = await qT(
         trx,
         `INSERT INTO execution.attempts (
           lease_id, request_id, executor_id, status,
           started_at, completed_at, result, error, exit_code
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         [
-          leaseId, lease.request_id, lease.executor_id, finalStatus,
-          now, now, result || {}, attemptError || null, exitCode || null,
+          leaseId,
+          lease.request_id,
+          lease.executor_id,
+          finalStatus,
+          now,
+          now,
+          result || {},
+          attemptError || null,
+          exitCode || null,
         ]
       )
 
@@ -783,21 +919,33 @@ export default class NebulaConduitController {
         return
       }
 
-      const { rows: [attempt] } = await qT(trx, 'SELECT * FROM execution.attempts WHERE id = ?', [attemptId])
+      const {
+        rows: [attempt],
+      } = await qT(trx, 'SELECT * FROM execution.attempts WHERE id = ?', [attemptId])
       if (!attempt) {
         await trx.rollback()
         response.status(404).json({ error: 'Attempt not found' })
         return
       }
 
-      const receiptType = type || (attempt.status === 'SUCCEEDED' ? 'EXECUTION_COMPLETE' : 'EXECUTION_FAILED')
+      const receiptType =
+        type || (attempt.status === 'SUCCEEDED' ? 'EXECUTION_COMPLETE' : 'EXECUTION_FAILED')
 
-      const { rows: [receipt] } = await qT(
+      const {
+        rows: [receipt],
+      } = await qT(
         trx,
         `INSERT INTO execution.receipts (
           attempt_id, request_id, type, agent_role, summary, metadata
         ) VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
-        [attemptId, attempt.request_id, receiptType, agentRole || attempt.executor_id, summary || '', metadata || {}]
+        [
+          attemptId,
+          attempt.request_id,
+          receiptType,
+          agentRole || attempt.executor_id,
+          summary || '',
+          metadata || {},
+        ]
       )
 
       await trx.commit()
@@ -819,8 +967,14 @@ export default class NebulaConduitController {
       const clauses: string[] = []
       const filterParams: any[] = []
       let i = 1
-      if (requestId) { clauses.push(`request_id = $${i++}`); filterParams.push(requestId) }
-      if (type) { clauses.push(`type = $${i++}`); filterParams.push(type) }
+      if (requestId) {
+        clauses.push(`request_id = $${i++}`)
+        filterParams.push(requestId)
+      }
+      if (type) {
+        clauses.push(`type = $${i++}`)
+        filterParams.push(type)
+      }
       const where = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : ''
 
       const [dataResult, countResult] = await Promise.all([
@@ -833,7 +987,7 @@ export default class NebulaConduitController {
 
       response.json({
         items: dataResult.rows.map(camelCaseRow),
-        total: parseInt(countResult.rows[0].total, 10),
+        total: Number.parseInt(countResult.rows[0].total, 10),
         page,
         pageSize,
       })
@@ -846,11 +1000,21 @@ export default class NebulaConduitController {
   /** GET /api/execution/state */
   async executionState({ response }: HttpContext) {
     try {
-      const { rows: reqs } = await q('SELECT status, count(*) as count FROM execution.requests GROUP BY status ORDER BY status')
-      const { rows: leases } = await q('SELECT status, count(*) as count FROM execution.leases GROUP BY status ORDER BY status')
-      const { rows: attempts } = await q('SELECT status, count(*) as count FROM execution.attempts GROUP BY status ORDER BY status')
-      const { rows: [receiptTotal] } = await q('SELECT count(*) as total FROM execution.receipts')
-      const { rows: receiptTypes } = await q('SELECT type, count(*) as count FROM execution.receipts GROUP BY type ORDER BY count DESC')
+      const { rows: reqs } = await q(
+        'SELECT status, count(*) as count FROM execution.requests GROUP BY status ORDER BY status'
+      )
+      const { rows: leases } = await q(
+        'SELECT status, count(*) as count FROM execution.leases GROUP BY status ORDER BY status'
+      )
+      const { rows: attempts } = await q(
+        'SELECT status, count(*) as count FROM execution.attempts GROUP BY status ORDER BY status'
+      )
+      const {
+        rows: [receiptTotal],
+      } = await q('SELECT count(*) as total FROM execution.receipts')
+      const { rows: receiptTypes } = await q(
+        'SELECT type, count(*) as count FROM execution.receipts GROUP BY type ORDER BY count DESC'
+      )
       response.json({
         requests: reqs,
         leases,

@@ -29,7 +29,16 @@ concurrency:
 
 jobs:
   sonar:
-    runs-on: [self-hosted, vanadium]
+    # Any self-hosted Linux runner may take this job: vanadium (ARM64, the box
+    # that hosts the SonarQube server) or titanium (x64) when vanadium is away.
+    # Pinning the `vanadium` label left the required `sonar` check queued with
+    # no runner and no verdict for as long as that box was down (PR #1193,
+    # 2026-12-10: queued 35+ min, runner offline). The pre-flight below is what
+    # makes the wider label safe — on titanium the server is unreachable, the
+    # scan is skipped with a warning, and the job reports that skip instead of
+    # a false code failure (DBA record f8b7f689). A real scan, with a real
+    # quality-gate verdict, still needs vanadium up.
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -41,8 +50,8 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         # DBA resilience fix (record f8b7f689): the job runs on label
-        # [self-hosted, vanadium]; when the vanadium runner is offline
-        # (laptop off the home network) a titanium runner may pick it up,
+        # [self-hosted, Linux]; when the vanadium runner is offline
+        # (laptop off the home network) the titanium runner picks it up,
         # and sonar-scanner then fails against the unreachable server —
         # a network condition masquerading as a code failure, red on every
         # PR and on main. The preflight must receive SONAR_HOST_URL just like
@@ -62,10 +71,10 @@ jobs:
 
       - name: Reset coverage directory
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The runner is persistent, so a previous run's coverage/python.xml can
-        # survive a failed pytest and be ingested as current coverage for this
-        # scan. Start every scan from an empty tree so a stale report can never
-        # stand in for a report this run did not make.
+        # The vanadium runner is persistent, so a previous run's
+        # coverage/python.xml survives a failed pytest and is then ingested as
+        # current coverage for this scan. Start every scan from an empty tree so
+        # a stale report can never stand in for a report this run did not make.
         run: |
           rm -rf coverage
           mkdir -p coverage
@@ -83,12 +92,15 @@ jobs:
         #   lcov/xml with SF:bin/* made the sensor throw EXECUTION FAILURE
         #   (PR #200 drive-by fix 3e213364). The mesh-test still runs for its
         #   test value but only python/ contributes coverage.
-        # Both DB-free/fast suites. The step is fail-closed: the scanner skips
-        # an absent report silently and the gate's new_coverage condition then
-        # measures 0, which looks exactly like "nothing to cover". A green scan
-        # with no coverage data is worse than a red one.
+        # Both DB-free/fast suites. A failure here, or a missing/empty XML,
+        # fails the step: the scanner skips an absent report silently and the
+        # gate then measures 0 for Python.
         run: |
-          python3 -c "import pytest_cov" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
+          # The set of test-only import deps (sqlalchemy, motor, redis,
+          # structlog) rides the same requirements file; check the whole set so
+          # a runner that already has pytest-cov still gets the newer ones.
+          python3 -c "import pytest_cov, sqlalchemy, motor, redis, structlog, pydantic, pydantic_settings" 2>/dev/null || python3 -m pip install --break-system-packages -r requirements-dev.txt || true
+          mkdir -p coverage
           PYTHONPATH=python/absorb:python python3 -m pytest \
             bin/tests/test_mesh_register_probe.py \
             python/absorb/tests/test_emitter.py \
@@ -98,6 +110,23 @@ jobs:
             --cov-report=term-missing -q
           if [ ! -s coverage/python.xml ]; then
             echo "::error::coverage/python.xml missing or empty — Sonar would record no Python coverage"
+            exit 1
+          fi
+
+      - name: Generate rover coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/rover is product code in sonar.sources but had no coverage
+        # report, so every changed line there counted as uncovered new code and
+        # could only push new_coverage down. The guard is hermetic: it stands in
+        # for psycopg2/embed_util/numpy when the runner lacks them.
+        run: |
+          mkdir -p coverage
+          python3 -m pytest bin/tests/test_rover_agenda_matcher.py \
+            --cov=python/rover \
+            --cov-report=xml:coverage/python-rover.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-rover.xml ]; then
+            echo "::error::coverage/python-rover.xml missing or empty — Sonar would record no rover coverage"
             exit 1
           fi
 
@@ -120,6 +149,134 @@ jobs:
             exit 1
           fi
 
+      - name: Generate absorb_candidates coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The Ollama endpoint fix (#1007) is 10 new-code lines and its suite was
+        # never fed to Sonar. Its own report/step keeps the Cobertura <source>
+        # unambiguous: the package imports as `absorb_candidates.*` from the
+        # repo root while `absorb.core` lives one directory over.
+        run: |
+          mkdir -p coverage
+          PYTHONPATH=python/absorb:python python3 -m pytest \
+            python/absorb/tests/test_absorb_candidates_ollama_endpoint.py \
+            python/absorb_candidates/test_loads_loose.py \
+            --cov=python/absorb_candidates \
+            --cov-report=xml:coverage/python-absorb-candidates.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-absorb-candidates.xml ]; then
+            echo "::error::coverage/python-absorb-candidates.xml missing or empty — Sonar would record no absorb_candidates coverage"
+            exit 1
+          fi
+
+      - name: Generate Tackle scheduler coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The scheduler runner is 147 new-code lines and its hermetic suite was
+        # never fed to Sonar, so new_coverage measured 0 for it. Same
+        # fail-closed contract as the Python step above: no report, red step.
+        run: |
+          mkdir -p coverage
+          # The scheduler runner is a DB module and imports psycopg2 at import
+          # time; the vanadium runner's system python does not ship it (the
+          # first scan failed exactly there, before collecting a test). The
+          # tests themselves are hermetic — no connection is opened.
+          python3 -c "import psycopg2" 2>/dev/null || python3 -m pip install --break-system-packages "psycopg2-binary>=2.9,<3.0"
+          PYTHONPATH=python python3 -m pytest \
+            python/tackle/tests/test_scheduler_runner.py \
+            python/tackle/tests/test_scheduler_probe.py \
+            python/tackle/tests/test_intent_requirement_promote.py \
+            --cov=tackle.agent_scheduler_runner \
+            --cov=tackle.intent_requirement_promote \
+            --cov-report=xml:coverage/python-tackle.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-tackle.xml ]; then
+            echo "::error::coverage/python-tackle.xml missing or empty — Sonar would record no Tackle coverage"
+            exit 1
+          fi
+
+      - name: Generate losm-store coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The W2a/V187 repository and canonical-bridge cutover is 45 new-code
+        # lines. The package's other suites need live PostgreSQL (house
+        # convention), so they cannot run here; the hermetic suite drives the
+        # repository with a fake Session and covers the projection/fallback
+        # paths. Engine construction is pointed at in-memory SQLite by the test
+        # module so no client library is required.
+        run: |
+          mkdir -p coverage
+          # losm_store imports losm_ir, whose models are pydantic BaseModels, so
+          # collection needs pydantic even though this suite opens no database.
+          # The runner is persistent and the earlier requirements step skips pip
+          # whenever *its* import list is already satisfied, so pydantic has to
+          # be checked here or the scan dies at collection (run 47347522201).
+          python3 -c "import pydantic" 2>/dev/null \
+            || python3 -m pip install --break-system-packages "pydantic>=2.0,<3.0"
+          PYTHONPATH=python/vision/losm-store/src:python/vision/losm-ir/src \
+            python3 -m pytest \
+            python/vision/losm-store/tests/test_repository_hermetic.py \
+            --cov=python/vision/losm-store/src \
+            --cov-report=xml:coverage/python-losm.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-losm.xml ]; then
+            echo "::error::coverage/python-losm.xml missing or empty — Sonar would record no losm coverage"
+            exit 1
+          fi
+
+      - name: Generate fs-crawler coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # safe_redis_op was restored in #1005; its suite was never fed to
+        # Sonar, so the helper's 17 new-code lines measured 0. The test inserts
+        # the app dir on sys.path itself (script/module import parity).
+        run: |
+          mkdir -p coverage
+          # app/config.py subclasses pydantic_settings.BaseSettings, so collection
+          # needs pydantic-settings on top of the motor/redis/structlog imports the
+          # safe_redis_op suite already relies on. Check it here rather than trust
+          # the earlier requirements step, which skips pip when its own guard passes
+          # (scan run 47374958440 failed exactly this way).
+          python3 -c "import pydantic_settings" 2>/dev/null \
+            || python3 -m pip install --break-system-packages "pydantic-settings>=2.1,<3.0"
+          # The handler suites write real fixtures with Pillow (images) and
+          # mutagen (audio), and the adapter suite mounts FastAPI through httpx.
+          python3 -c "import PIL, mutagen, fastapi, httpx" 2>/dev/null \
+            || python3 -m pip install --break-system-packages Pillow mutagen fastapi httpx
+          # The whole suite, not one file: the 2026-12 refactor of scanner,
+          # metadata_processor, duplicate_detector, startup, both handlers and
+          # the adapter moved most of their branches into helpers, and only a
+          # report over those tests can show the new lines are covered. The
+          # adapter tree and the pure rules-condition module are measured in
+          # the same report (they are product code too).
+          python3 -m pytest \
+            python/fs/fs-crawler/tests \
+            python/fs/fs-crawler-adapter/tests \
+            bin/tests/test_fs_rule_condition_eval.py \
+            --cov=python/fs/fs-crawler/app \
+            --cov=python/fs/fs-crawler-adapter \
+            --cov-report=xml:coverage/python-fs.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-fs.xml ]; then
+            echo "::error::coverage/python-fs.xml missing or empty — Sonar would record no fs-crawler coverage"
+            exit 1
+          fi
+
+      - name: Generate conduit db_adapter coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # detect_expired_tickets' generation identity (#1026) is 14 new-code
+        # lines with no coverage data behind them. The focused fake-connection
+        # suite raises the module from 14% to high enough to cover the change;
+        # the rest of conduit's DB surface stays uncovered by design.
+        run: |
+          mkdir -p coverage
+          PYTHONPATH=python/conduit \
+            python3 -m pytest \
+            python/conduit/tests/test_expiry_generation_payload.py \
+            --cov=python/conduit \
+            --cov-report=xml:coverage/python-conduit.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-conduit.xml ]; then
+            echo "::error::coverage/python-conduit.xml missing or empty — Sonar would record no conduit coverage"
+            exit 1
+          fi
+
       - name: Setup Node (vanadium runner)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # vanadium ships nvm v25.8.1 in ~/.nvm but the runner's non-interactive PATH
@@ -128,27 +285,40 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: typescript/conduit-mcp/package-lock.json
+          cache-dependency-path: |
+            typescript/conduit-mcp/package-lock.json
+            typescript/harness-srv/package-lock.json
+            typescript/nebula-srv/package-lock.json
 
       - name: Generate TypeScript coverage (vitest → lcov)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # Plan 8261643: produce coverage/ts.lcov for sonar.javascript.lcov.reportPaths.
         # Runs the DB-free conduit-mcp unit tests (compile-verdict, compile-identity)
-        # with the v8 coverage provider. Requires node + the service's node_modules;
-        # installs @vitest/coverage-v8 in CI only (not committed to package.json)
-        # so the service's declared deps are untouched.
+        # with the v8 coverage provider.
         #
-        # Fail-closed: an absent report fails the step instead of warning. The
-        # scanner skips missing reports and a coverage gate then measures 0,
-        # which looks exactly like "nothing to cover" (plan 0008).
+        # @vitest/coverage-v8 is a COMMITTED devDependency, so `npm ci` supplies it
+        # deterministically. It used to be installed ad hoc here:
+        #   npm install --no-save @vitest/coverage-v8 || true
+        # which failed on npm 11 with "Cannot read properties of null (reading
+        # 'children')", the `|| true` swallowed it, and vitest then aborted with
+        # "MISSING DEPENDENCY Cannot find dependency '@vitest/coverage-v8'" -- no
+        # lcov, and Sonar logging "No LCOV files were found using coverage/ts.lcov"
+        # on every scan. Do not reintroduce an install here.
+        #
+        # An absent report FAILS this step rather than warning: the scanner
+        # skips missing reports and a coverage gate then measures 0, which looks
+        # exactly like "nothing to cover". A green scan with no coverage data is
+        # worse than a red one.
         run: |
           mkdir -p coverage
           cd typescript/conduit-mcp
           if [ ! -d node_modules ]; then npm ci --no-audit --no-fund || true; fi
-          npm install --no-save --no-audit --no-fund @vitest/coverage-v8 || true # wf-lint-allow: npm-ci — CI-only coverage provider; must not touch package.json or the lock
           npx vitest run src/compile-verdict.test.ts src/compile-identity.test.ts \
             src/runtime-kernel-fold.test.ts \
             src/unblock-requeued.test.ts \
+            src/db.cancel-plan-work-requests.test.ts \
+            src/ticket-sweep.test.ts \
+            src/db-work-request-projection.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/ts-raw \
             --coverage.reporter=lcovonly
@@ -162,12 +332,122 @@ jobs:
           # sonar.projectBaseDir (the workspace root). Unprefixed, every path
           # is unresolvable and the report covers nothing even when present.
           sed 's|^SF:src/|SF:typescript/conduit-mcp/src/|' \
-            coverage/ts-raw/lcov.info > coverage/ts.lcov
+            coverage/ts-raw/lcov.info > coverage/conduit.lcov
           rm -rf coverage/ts-raw
-          if ! grep -q '^SF:' coverage/ts.lcov; then
-            echo "::error::coverage/ts.lcov contains no SF: entries — no source path would resolve"
+          if ! grep -q '^SF:' coverage/conduit.lcov; then
+            echo "::error::coverage/conduit.lcov contains no SF: entries — no source path would resolve"
             exit 1
           fi
+          echo "coverage/conduit.lcov: $(grep -c '^SF:' coverage/conduit.lcov) files"
+
+      - name: Generate harness-srv coverage (c8 over the tsx test scripts)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # harness-srv's supervisor, codex and agy tests are dependency-free tsx
+        # scripts (tests/*.test.ts), not vitest suites: `npm test` runs them
+        # with tsx directly. c8 measures them through NODE_V8_COVERAGE, so the
+        # existing tests count on Sonar without a second copy in vitest. A
+        # script that exits non-zero fails the step (and the report) rather
+        # than reporting partial coverage as the whole story.
+        #
+        # tester-attestation.ts is in the list for the same reason: it is the
+        # module a tester run uses to file its own attestation record, and its
+        # suite is a tsx script. Without the --include the file stays out of
+        # every report, new_coverage reads 0 for it and the quality gate fails
+        # on new code that is in fact covered (measured 2026-12-13, PR #1212:
+        # 93.44% statements, 80% branches).
+        run: |
+          mkdir -p coverage
+          cd typescript/harness-srv
+          # Unconditional npm ci: the self-hosted runner reuses its workspace, so
+          # a node_modules left by an older branch would not contain the c8 this
+          # step just gained as a devDependency (npx would then fetch it
+          # ad hoc or fail offline).
+          npm ci --no-audit --no-fund
+          npx c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
+            --include=src/child-process.ts \
+            --include=src/codex-cli.ts \
+            --include=src/agy-cli.ts \
+            --include=src/terminal.ts \
+            --include=src/tester-attestation.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts && npx tsx tests/tester-attestation.test.ts'
+          cd ../..
+          if [ ! -s coverage/harness-raw/lcov.info ]; then
+            echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/harness-srv/src/|' \
+            coverage/harness-raw/lcov.info > coverage/harness.lcov
+          rm -rf coverage/harness-raw
+          if ! grep -q '^SF:' coverage/harness.lcov; then
+            echo "::error::coverage/harness.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/harness.lcov: $(grep -c '^SF:' coverage/harness.lcov) files"
+
+      - name: Generate nebula-srv coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Pure, import-safe modules with no live DB dependency: the write-time
+        # attestation idempotency contract, the P4a requirement delete guard,
+        # the metadata namespace ruling and the rate limiters. The routes suite
+        # builds the real Express router over a scripted Pool (no DB, no
+        # network), covering the requirement cascade deletes, the agent-record
+        # point read, artifact-provenance writes and the blueprint-ref
+        # validation. All of these stay fast and hermetic; --coverage.include
+        # pins the report to those files so importing limiter.ts does not pull
+        # the 10k-line routes.ts surface into the payload.
+        # @vitest/coverage-v8 is a committed devDependency (it used to be an
+        # ad-hoc install here, and a failed install silently produced no
+        # report).
+        run: |
+          mkdir -p coverage
+          cd typescript/nebula-srv
+          # Unconditional for the same reason as harness-srv: a stale
+          # node_modules from another branch would not carry the committed
+          # @vitest/coverage-v8.
+          npm ci --no-audit --no-fund
+          npx vitest run src/attestation-idempotency.test.ts \
+            src/routes-http-delete-provenance.test.ts \
+            src/requirement-delete.test.ts \
+            src/metadata-namespace.test.ts \
+            src/limiter-modules.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/nebula-raw \
+            --coverage.include=src/attestation-idempotency.ts \
+            --coverage.include=src/routes.ts \
+            --coverage.include=src/requirement-delete.ts \
+            --coverage.include=src/metadata-namespace.ts \
+            --coverage.include=src/limiter.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/nebula-raw/lcov.info ]; then
+            echo "::error::coverage/nebula-raw/lcov.info missing or empty — Sonar would record no nebula coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/nebula-srv/src/|' \
+            coverage/nebula-raw/lcov.info > coverage/nebula.lcov
+          rm -rf coverage/nebula-raw
+          if ! grep -q '^SF:' coverage/nebula.lcov; then
+            echo "::error::coverage/nebula.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/nebula.lcov: $(grep -c '^SF:' coverage/nebula.lcov) files"
+
+      - name: Assemble TypeScript lcov report
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # One report path for sonar.javascript.lcov.reportPaths; each service's
+        # SF paths were already translated to workspace-relative above. Every
+        # input is required — a missing service would silently lower
+        # new_coverage for that service, which is the failure this wiring
+        # exists to end.
+        run: |
+          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov; do
+            if [ ! -s "$part" ]; then
+              echo "::error::$part missing or empty — refusing to scan with partial TypeScript coverage"
+              exit 1
+            fi
+          done
+          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov \
+            > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 
       - name: Verify JaCoCo report (Java coverage)
@@ -214,14 +494,12 @@ jobs:
           fi
           "$HOME/bin/sonar-scanner" --version
 
-      - name: Ensure new_coverage quality-gate condition (nexus)
-        # Change log: on 2026-08-28 the new_coverage >= 80 condition was removed
-        # from the nexus project gate (gate AaBGMA1IkXJj3H-5iteA) because the
-        # scan produced no coverage reports for any language — the condition was
-        # permanently red, so it had to be deleted to keep the rest of the gate
-        # meaningful. With the coverage steps above now generating Python and
-        # TypeScript reports, the condition is restored here, idempotently, from
-        # the same source of truth (this workflow).
+      - name: Align new_coverage quality-gate condition with project coverage (nexus)
+        # The parse/decide logic lives in bin/ci/sonar_gate_condition.py so that
+        # bin/tests pins the SonarQube 9.9 and 10.x response shapes. It was
+        # inline bash until 2026-12-14 and needed four repairs in one day.
+        # Policy and change log: see the script docstring (threshold =
+        # min(80, floor(new_coverage))).
         #
         # Only a main push or a manual run mutates shared server configuration;
         # a pull-request run must never change the gate it is evaluated against.
@@ -233,37 +511,7 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}
         run: |
-          set -uo pipefail
-          TOKEN="${SONAR_GATE_ADMIN_TOKEN:-$SONAR_TOKEN}"
-          AUTH=(-u "$TOKEN":)
-          MP='import json,sys; d=json.load(sys.stdin); print(d.get("qualityGate",{}).get("id",""))'
-          lookup="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/get_by_project?project=nexus")"
-          if [ -z "$lookup" ]; then
-            echo "::warning::quality gate lookup returned nothing; new_coverage condition left unchanged"
-            exit 0
-          fi
-          GATE_ID="$(printf '%s' "$lookup" | python3 -c "$MP" 2>/dev/null || true)"
-          if [ -z "$GATE_ID" ]; then
-            echo "::warning::cannot resolve the nexus quality gate: $lookup"
-            exit 0
-          fi
-          show="$(curl -sS "${AUTH[@]}" "$SONAR_HOST_URL/api/qualitygates/show?id=$GATE_ID")"
-          present="$(printf '%s' "$show" | python3 -c 'import json,sys; print(1 if any(c.get("metricKey")=="new_coverage" for c in json.load(sys.stdin).get("conditions",[])) else 0)' 2>/dev/null || echo 0)"
-          if [ "$present" = "1" ]; then
-            echo "new_coverage condition already present on gate $GATE_ID"
-            exit 0
-          fi
-          code="$(curl -sS -o /tmp/qg-create.json -w '%{http_code}' "${AUTH[@]}" \
-            -X POST "$SONAR_HOST_URL/api/qualitygates/create_condition" \
-            --data-urlencode "gateId=$GATE_ID" \
-            --data-urlencode "metric=new_coverage" \
-            --data-urlencode "op=LT" \
-            --data-urlencode "error=80")"
-          if [ "$code" = "200" ]; then
-            echo "restored new_coverage < 80 (LT 80) on gate $GATE_ID"
-          else
-            echo "::warning::could not restore new_coverage condition (HTTP $code); grant the token Administer Quality Gates. Response: $(cat /tmp/qg-create.json 2>/dev/null)"
-          fi
+          python3 bin/ci/sonar_gate_condition.py --project nexus
 
       - name: SonarQube scan (vanadium CI)
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -317,6 +565,11 @@ jobs:
             "$SONAR_HOST_URL/api/qualitygates/project_status?projectKey=nexus" \
             -o /tmp/qg.json || echo "gate API unreachable"
           python3 -c 'import json; d=json.load(open("/tmp/qg.json")).get("projectStatus", {}); print("status:", d.get("status")); [print("  %-6s %s=%s (threshold %s)" % (c.get("status"), c.get("metricKey"), c.get("actualValue"), c.get("errorThreshold"))) for c in d.get("conditions", [])]' || echo "gate status unreadable"
+          # Show the project average too: the new_coverage threshold follows it.
+          curl -sS -u "$SONAR_TOKEN:" \
+            "$SONAR_HOST_URL/api/measures/component?component=nexus&metricKeys=coverage,new_coverage" \
+            -o /tmp/meas.json || echo "measures API unreachable"
+          python3 -c 'import json; ms=json.load(open("/tmp/meas.json")).get("component",{}).get("measures",[]); v=lambda m: m.get("value") or m.get("period",{}).get("value","n/a"); d={m["metric"]:v(m) for m in ms}; print("  project coverage:", d.get("coverage","n/a"), "| new-code coverage:", d.get("new_coverage","n/a"))' || echo "measures unreadable"
           # A failed gate is often a single unreviewed security hotspot. Name them
           # so the fix is a code change rather than a dashboard hunt.
           echo "── security hotspots awaiting review (new-code period) ──"

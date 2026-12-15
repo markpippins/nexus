@@ -1,0 +1,13 @@
+[Unit]
+Description=Hourly check that the installed mongo-backup files match main
+
+[Timer]
+# Hourly, at :17 — off the quarter-hour marks the other monitors use, and far
+# from the 04:05 backup and the 03:10-04:15 database jobs.
+# Persistent=true catches up after a suspend or reboot.
+OnCalendar=*-*-* *:17:00
+Persistent=true
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

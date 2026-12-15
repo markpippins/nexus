@@ -38,12 +38,10 @@ export type Queryable = { query: (text: string, values?: any[]) => Promise<Requi
 export const REQUIREMENT_DELETE_BLOCKED_CODE = 'requirement_delete_blocked'
 
 /** Is the V222 guard installed? The migration is operator-gated. */
-export const GUARD_PROBE_SQL =
-  `SELECT to_regprocedure('resolution.requirement_delete_blockers(uuid,uuid[])') IS NOT NULL AS installed`
+export const GUARD_PROBE_SQL = `SELECT to_regprocedure('resolution.requirement_delete_blockers(uuid,uuid[])') IS NOT NULL AS installed`
 
 /** Requirements in the set that something still references, with the details. */
-export const BLOCKERS_SQL =
-  `SELECT wanted.id::text AS id,
+export const BLOCKERS_SQL = `SELECT wanted.id::text AS id,
             resolution.requirement_delete_blockers(wanted.id, $2::uuid[]) AS blockers
        FROM unnest($1::uuid[]) AS wanted (id)
       WHERE resolution.requirement_delete_blockers(wanted.id, $2::uuid[]) <> '{}'::jsonb`

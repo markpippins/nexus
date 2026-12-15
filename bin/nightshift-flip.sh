@@ -48,7 +48,9 @@ DROPIN_EXT="nightshift.conf"
 # Marker file: the scheduler SERVICE requires this to actually launch agents
 # (ConditionPathExists). `on` creates it, `off` removes it, so an enabled
 # timer is a no-op while the MCP surface is not flipped to the test DB.
-MARKER="${XDG_RUNTIME_DIR:-$HOME/.cache}/nightshift-flip.active"
+# Keep this path identical to ConditionPathExists=%h/.cache/nightshift-flip.active
+# in nexus-nightshift-scheduler.service; XDG_RUNTIME_DIR is intentionally not used.
+MARKER="${HOME}/.cache/nightshift-flip.active"
 
 log()  { printf '[nightshift-flip] %s\n' "$*"; }
 die()  { log "ERROR: $*" >&2; exit 1; }
@@ -67,7 +69,7 @@ EOF
     log "drop-in: ${svc}.service.d/${DROPIN_EXT} -> CONDUIT_PG_DSN=${dsn}"
   done
   for svc in "${NEBULA_SERVICES[@]}"; do
-    k="$1"   # db name for PG_DB_NAME services
+    k="$2"   # bare db name for PG_DB_NAME services (never the DSN)
     mkdir -p "${USER_UNIT_DIR}/${svc}.service.d"
     cat > "${USER_UNIT_DIR}/${svc}.service.d/${DROPIN_EXT}" <<EOF
 [Service]
@@ -99,6 +101,23 @@ restart_services() {
       log "skip ${svc} (not enabled)"
     fi
   done
+}
+
+# Dawn also ends the detached agents. The tick is gated by the marker, but a
+# launch from the last night window outlives its tick (KillMode=process), so
+# "off" must mean "no night-shift agent is still running", not just "the
+# scheduler may not launch". Reaping uses the deployed checkout's runner.
+reap_agents() {
+  local checkout="${NIGHT_SHIFT_CHECKOUT:-$HOME/dev/nexus-nightshift}"
+  local py="/home/codex/opt/anaconda3/bin/python3"
+  if [ -d "$checkout/python" ] && [ -x "$py" ]; then
+    log "reaping detached night-shift agents (--reap-only --max-runtime 0)..."
+    ( cd "$checkout/python" && PYTHONPATH="$checkout/python" "$py" \
+        -m tackle.agent_scheduler_runner --reap-only --max-runtime 0 ) \
+      || log "WARN: agent reap failed (see above)"
+  else
+    log "skip agent reap (no checkout at $checkout)"
+  fi
 }
 
 effective_target() {
@@ -141,6 +160,7 @@ case "$cmd" in
     log "rolling back MCP surface -> ${DB_LIVE}"
     rm -f "$MARKER"
     log "marker removed: ${MARKER} (nightshift scheduler launches blocked)"
+    reap_agents
     remove_dropins
     restart_services
     log "flip OFF complete."

@@ -20,12 +20,21 @@
 #
 #     ~/.local/lib/nexus/mongo-backup/mongo-backup.sh
 #     ~/.local/lib/nexus/mongo-backup/lib/drive-guard.sh
+#     ~/.local/lib/nexus/mongo-backup/mongo-backup-drift.py
 #     ~/.config/systemd/user/mongo-backup.{service,timer}
+#     ~/.config/systemd/user/mongo-backup-drift.{service,timer}
+#     ~/.config/systemd/user/mongo-backup-drift-missing.service
+#     ~/.config/systemd/user/mongo-backup-drift-watchdog.{service,timer}
+#
+# The drift checker is installed here too, and it compares its own installed
+# copy: a change to bin/mongo-backup-drift.py that is merged but not installed
+# is reported by the timer instead of going unnoticed. That is why it lives in
+# the same directory rather than a second one.
 #
 # Usage:
 #   install-mongo-backup.sh [--enable] [--no-reload] [--dry-run]
 #
-#   --enable      also `systemctl --user enable --now mongo-backup.timer`
+#   --enable      also enable the backup timer and the drift timer
 #   --no-reload   skip `systemctl --user daemon-reload` (tests, offline hosts)
 #   --dry-run     print what would be installed, touch nothing
 #
@@ -70,17 +79,36 @@ say "unitdir:  $UNIT_DIR"
 
 # Script + the lib it sources. Both are required: mongo-backup.sh resolves
 # drive-guard.sh from its own directory, so a lone script copy fails at start.
-install_one "$BIN_DIR/mongo-backup.sh"      "$DEST/mongo-backup.sh"      0755
-install_one "$BIN_DIR/lib/drive-guard.sh"   "$DEST/lib/drive-guard.sh"   0644
+install_one "$BIN_DIR/mongo-backup.sh"        "$DEST/mongo-backup.sh"        0755
+install_one "$BIN_DIR/lib/drive-guard.sh"     "$DEST/lib/drive-guard.sh"     0644
+install_one "$BIN_DIR/mongo-backup-drift.py"  "$DEST/mongo-backup-drift.py"  0755
 
 # Units. ExecStart in the service is %h/.local/lib/nexus/mongo-backup/mongo-backup.sh,
 # which is exactly the path populated above.
 install_one "$REPO_ROOT/config/systemd/mongo-backup.service" "$UNIT_DIR/mongo-backup.service" 0644
 install_one "$REPO_ROOT/config/systemd/mongo-backup.timer"   "$UNIT_DIR/mongo-backup.timer"   0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.service" "$UNIT_DIR/mongo-backup-drift.service" 0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift.timer"   "$UNIT_DIR/mongo-backup-drift.timer"   0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-missing.service" "$UNIT_DIR/mongo-backup-drift-missing.service" 0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-watchdog.service" "$UNIT_DIR/mongo-backup-drift-watchdog.service" 0644
+install_one "$REPO_ROOT/config/systemd/mongo-backup-drift-watchdog.timer"   "$UNIT_DIR/mongo-backup-drift-watchdog.timer"   0644
 
 if [ "$DRY_RUN" = 1 ]; then
     say "dry run: nothing written, no daemon-reload, no timer change"
     exit 0
+fi
+
+# Liveness baseline. The watchdog ages the heartbeat the drift check writes on
+# every run; with none on disk a FRESH install would report "never completed a
+# run" at the first :47 and page for a timer that was simply not due yet. Seed
+# it once — never overwrite, because an existing heartbeat is the timer's own
+# evidence and rewriting it here would hide a real stall.
+STATE_DIR="${MONGO_BACKUP_STATE_DIR:-$HOME/.cache/mongo-backup-drift}"
+install -d "$STATE_DIR"
+if [ ! -f "$STATE_DIR/heartbeat.json" ]; then
+    printf '{"at":"%s","status":"installed"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > "$STATE_DIR/heartbeat.json"
+    say "seeded $STATE_DIR/heartbeat.json (baseline for the watchdog)"
 fi
 
 if [ "$RELOAD" = 1 ]; then
@@ -92,11 +120,14 @@ if [ "$RELOAD" = 1 ]; then
 fi
 
 if [ "$ENABLE" = 1 ]; then
-    systemctl --user enable --now mongo-backup.timer
-    say "timer armed:"
-    systemctl --user list-timers mongo-backup.timer --no-pager | sed 's/^/    /'
+    systemctl --user enable --now mongo-backup.timer mongo-backup-drift.timer \
+        mongo-backup-drift-watchdog.timer
+    say "timers armed:"
+    systemctl --user list-timers mongo-backup.timer mongo-backup-drift.timer \
+        mongo-backup-drift-watchdog.timer --no-pager | sed 's/^/    /'
 else
-    say "next: systemctl --user enable --now mongo-backup.timer"
+    say "next: systemctl --user enable --now mongo-backup.timer "\
+"mongo-backup-drift.timer mongo-backup-drift-watchdog.timer"
 fi
 
 say "done"

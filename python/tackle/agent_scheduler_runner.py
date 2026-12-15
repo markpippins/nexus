@@ -56,6 +56,9 @@ import calendar
 import json
 import logging
 import os
+import re
+import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -101,11 +104,96 @@ SONAR_TASK_SCOPES = frozenset({"sonar-triage"})
 # queue row in this database. Launching it without that check is what the
 # `interval` rows did — a Planner every 30 minutes whether or not there was
 # anything to triage, and even when SonarQube was unreachable.
+#: Per-user directory for agent transcripts. Deliberately NOT a shared
+#: world-writable location: the transcript carries the full task prompt.
+AGENT_LOG_DIR = os.environ.get(
+    "NEXUS_AGENT_LOG_DIR",
+    os.path.join(os.path.expanduser("~"), ".cache", "nexus", "nightshift-agents"),
+)
+
+# ── Detached-agent lifecycle ───────────────────────────────────────────
+#
+# A launch is detached from its tick on purpose: opencode `run` needs a PTY,
+# and the oneshot tick must not die waiting for a 5-minute agent. The unit
+# sets `KillMode=process` so systemd stops the TICK without killing the
+# child. That trade makes the runner — not systemd — the owner of the child's
+# lifetime, so the policy is written down here and enforced by code:
+#
+#   1. Bounded: `timeout --kill-after=<grace> <cap>` wraps every launch, so a
+#      detached agent can never outlive AGENT_MAX_RUNTIME (default 90 min).
+#   2. Tracked: every launch writes a run record under AGENT_RUN_DIR, which
+#      is what the next sweep reads. There is no loose process to hunt.
+#   3. Reaped: every tick sweeps the run records and kills a tracked run that
+#      outlived its cap or whose pid is gone; it also refuses a new launch for
+#      a role that still has a live run, so two Planners never overlap.
+#   4. Retained: transcripts and run records older than
+#      AGENT_LOG_RETENTION_DAYS (default 14) are pruned by the same sweep.
+#   5. Stoppable: `systemctl --user stop` does NOT stop a detached agent. The
+#      explicit stop path is `-m tackle.agent_scheduler_runner --reap-only
+#      --max-runtime 0`, which kills every tracked run now.
+AGENT_RUN_DIR = os.environ.get(
+    "NEXUS_AGENT_RUN_DIR", os.path.join(AGENT_LOG_DIR, "runs")
+)
+AGENT_MAX_RUNTIME = int(os.environ.get("NEXUS_AGENT_MAX_RUNTIME", "5400"))
+AGENT_KILL_GRACE = int(os.environ.get("NEXUS_AGENT_KILL_GRACE", "60"))
+AGENT_LOG_RETENTION_DAYS = int(os.environ.get("NEXUS_AGENT_LOG_RETENTION_DAYS", "14"))
+
+
 SONAR_PROJECT_KEY = os.environ.get("NIGHT_SHIFT_SONAR_PROJECT", "nexus")
 SONAR_STATUS_PATH = "/api/system/status"
 SONAR_ISSUES_PATH = "/api/issues/search"
 SONAR_TCP_TIMEOUT = 3.0
 SONAR_HTTP_TIMEOUT = 8.0
+
+#: Page size and page cap for the open-issue key read. The Planner gate
+#: compares every page against the keys pending plans already claim, so it must
+#: hold the whole open set before it may say "everything is covered" — one page
+#: never does (nexus measured 1163 open findings on 2026-12-13). The cap bounds
+#: a runaway read: 10 pages of 500 is 5000 findings, far above the live set.
+SONAR_ISSUE_PAGE_SIZE = 500
+SONAR_ISSUE_MAX_PAGES = 10
+
+# ── Pending-plan coverage ──────────────────────────────────────────────
+#
+# SonarQube knows which findings are closed; it does not know which open
+# findings are already claimed by a plan that has not been built yet. The
+# 2026-12-13 02:51 cycle re-planned findings that plans 0001-0005 already
+# covered, so the same debt got two plans and two builder tickets. Coverage
+# is therefore read from the plan store, not from Sonar:
+#
+#   * every plan carries its claimed keys as `inputs.sonar.issueKeys` /
+#     `hotspotKeys` (ruling b1396dce), so the keys are in the plan text;
+#   * the launch prompt lists the covered keys, so the Planner never groups
+#     them; and
+#   * the work-source gate refuses a cycle whose open findings are ALL
+#     covered, because that cycle has nothing left to plan.
+#
+# Only `status = 'pending'` plans count. A completed plan's findings would
+# have dropped out of the Sonar query anyway; including it would hide work
+# that a failed plan left behind.
+PENDING_PLAN_COVERAGE_SQL = """
+    SELECT plan_number, title, goal, acceptance_criteria
+      FROM nebula.implementation_plans
+     WHERE status = 'pending'
+     ORDER BY plan_number
+"""
+
+#: `"issueKeys": [...]` / `'hotspotKeys' = [...]` in any plan text. The
+#: acceptance criteria carry the block as JSON inside a markdown string, so
+#: the scan is on text, not on a parsed object.
+_SONAR_KEY_ARRAY = re.compile(
+    r"[\"']?(issueKeys|hotspotKeys)[\"']?\s*[:=]\s*\[([^\]]*)\]"
+)
+#: One quoted key inside such an array. Sonar keys are 20-40 chars of
+#: `[A-Za-z0-9_-]`; the bounds reject prose that merely sits in brackets.
+_SONAR_KEY_TOKEN = re.compile(r"[\"']([A-Za-z0-9_-]{8,64})[\"']")
+#: Keys written as prose rather than as an array (the "gate debt" plans list
+#: only `Spot-check keys: ...`). Sonar keys mix case and carry a digit, so a
+#: plain word (`implementation_plans`) or a path (`python/conduit/main.py`)
+#: cannot match. A false positive here is harmless: it can only exclude a
+#: token that is not a finding, while a miss re-plans real work.
+_SONAR_KEY_SHAPE = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9][A-Za-z0-9_-]{19,39})(?![A-Za-z0-9_-])")
+_SONAR_CONTEXT = re.compile(r"sonar", re.IGNORECASE)
 
 #: Repo root (…/nexus), used to find the same checkout-local `.env` files the
 #: sonar-mcp server documents as its credential surface.
@@ -124,6 +212,119 @@ class SonarProbe(NamedTuple):
     reason: str
 
 
+class PlanCoverage(NamedTuple):
+    """Sonar keys that pending plans already claim.
+
+    ``plans`` is one entry per pending plan that claims at least one key
+    (``plan_number``, ``title``, ``key_count``); ``issue_keys`` and
+    ``hotspot_keys`` are the union of every claimed key.
+    """
+
+    plans: list[dict]
+    issue_keys: frozenset[str]
+    hotspot_keys: frozenset[str]
+
+    @property
+    def empty(self) -> bool:
+        return not self.issue_keys and not self.hotspot_keys
+
+
+def extract_sonar_keys(texts) -> tuple[frozenset[str], frozenset[str]]:
+    """Read claimed `issueKeys` / `hotspotKeys` out of plan text.
+
+    Tolerant on purpose: the same block appears as clean JSON in one plan and
+    as prose-quoted markdown in another. Returns ``(issue_keys, hotspot_keys)``.
+    """
+    issues: set[str] = set()
+    hotspots: set[str] = set()
+    for text in texts:
+        if not text:
+            continue
+        if isinstance(text, (list, tuple)):
+            for item in text:
+                sub_issues, sub_hotspots = extract_sonar_keys([item])
+                issues |= sub_issues
+                hotspots |= sub_hotspots
+            continue
+        raw = str(text)
+        found = False
+        for match in _SONAR_KEY_ARRAY.finditer(raw):
+            target = issues if match.group(1) == "issueKeys" else hotspots
+            target.update(_SONAR_KEY_TOKEN.findall(match.group(2)))
+            found = True
+        if found or not _SONAR_CONTEXT.search(raw):
+            continue
+        for token in _SONAR_KEY_SHAPE.findall(raw):
+            if any(c.isdigit() for c in token) and any(c.isupper() for c in token):
+                issues.add(token)
+    return frozenset(issues), frozenset(hotspots)
+
+
+def pending_plan_coverage(conn) -> PlanCoverage:
+    """Read the Sonar keys that pending plans already claim.
+
+    Raises on a query failure. The caller decides whether that is fatal: a
+    scheduled launch must not die because the coverage read missed, but the
+    gate must not claim coverage it did not read.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute(PENDING_PLAN_COVERAGE_SQL)
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+
+    plans: list[dict] = []
+    issues: set[str] = set()
+    hotspots: set[str] = set()
+    for row in rows:
+        plan_number, title, goal, criteria = row[0], row[1], row[2], row[3]
+        row_issues, row_hotspots = extract_sonar_keys([goal, criteria])
+        if not row_issues and not row_hotspots:
+            continue
+        plans.append({
+            "plan_number": plan_number,
+            "title": title,
+            "key_count": len(row_issues) + len(row_hotspots),
+        })
+        issues |= row_issues
+        hotspots |= row_hotspots
+    return PlanCoverage(plans=plans, issue_keys=frozenset(issues),
+                        hotspot_keys=frozenset(hotspots))
+
+
+def format_plan_coverage(coverage: PlanCoverage | None) -> str:
+    """Prompt block that names the findings a pending plan already claims.
+
+    An empty coverage adds nothing: the prompt must not grow a section that
+    says "no coverage" on every cycle.
+    """
+    if coverage is None or coverage.empty:
+        return ""
+    lines = [
+        "## Pending-plan coverage — do not re-plan these findings",
+        "",
+        "Pending plans already claim the Sonar keys below. Exclude every one of",
+        "them from the grouping pass. Do not emit a batch, plan, or work request",
+        "that covers a listed key, even when it is still open in SonarQube:",
+        "Sonar reports what is fixed, not what is already planned.",
+        "",
+        "| Plan | Title | Claimed keys |",
+        "|---|---|---|",
+    ]
+    for plan in coverage.plans:
+        title = (plan.get("title") or "").replace("|", "/")
+        lines.append(f"| {plan.get('plan_number')} | {title} | {plan.get('key_count')} |")
+    if coverage.issue_keys:
+        lines.extend(["", f"Covered issue keys ({len(coverage.issue_keys)}):"])
+        lines.append(", ".join(sorted(coverage.issue_keys)))
+    if coverage.hotspot_keys:
+        lines.extend(["", f"Covered hotspot keys ({len(coverage.hotspot_keys)}):"])
+        lines.append(", ".join(sorted(coverage.hotspot_keys)))
+    lines.extend(["", "A key that is not listed here is free to plan."])
+    return "\n".join(lines)
+
+
 def _setup_logging():
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter(
@@ -139,6 +340,233 @@ def _get_dsn() -> str:
     if not dsn:
         raise RuntimeError("CONDUIT_PG_DSN must be set")
     return dsn
+
+
+# ── Agent launch: PTY + transcript file ───────────────────────────────
+
+def agent_log_path(role: str, now: datetime | None = None) -> str:
+    """Path of the transcript for one scheduled launch."""
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in role)
+    os.makedirs(AGENT_LOG_DIR, mode=0o700, exist_ok=True)
+    return os.path.join(AGENT_LOG_DIR, f"nightshift-agent-{safe}-{stamp}.log")
+
+
+def pty_wrapper(cmd: list[str], log_path: str, max_runtime: int | None = None) -> list[str]:
+    """Run a harness command on a pseudo-terminal, keeping a transcript.
+
+    opencode's ``run`` subcommand waits for a terminal when stdout is a pipe;
+    it produced no output and never reached its first model call. The old
+    spawn also held the pipe's read end in the oneshot runner, so the child
+    died when the tick ended.
+
+    ``script`` supplies the PTY and writes the transcript to ``log_path``, so
+    the launch outlives the runner and the output survives for inspection.
+
+    ``timeout`` puts the wall-clock bound on that outliving: without it a
+    detached agent that wedges (waiting on a model, a lock, or stdin) runs
+    for ever, because nothing upstream of it is waiting to notice. GNU
+    ``timeout`` signals the child's whole process group, so the opencode
+    grandchildren go down with ``script``.
+    """
+    cap = AGENT_MAX_RUNTIME if max_runtime is None else int(max_runtime)
+    script_cmd = ["script", "-q", "-e", "-c", shlex.join(cmd), log_path]
+    if cap <= 0:
+        return script_cmd
+    return [
+        "timeout",
+        "--signal=TERM",
+        f"--kill-after={AGENT_KILL_GRACE}",
+        str(cap),
+    ] + script_cmd
+
+
+# ── Detached-agent lifecycle (see the policy block above) ──────────────
+
+def agent_run_path(pid: int) -> str:
+    """Run record for one detached launch, keyed by pid."""
+    return os.path.join(AGENT_RUN_DIR, f"{int(pid)}.json")
+
+
+def register_agent_run(
+    pid: int,
+    role: str,
+    entry_id: int | str,
+    log_path: str,
+    now: datetime | None = None,
+) -> str:
+    """Record a detached launch so a later sweep can find and bound it."""
+    os.makedirs(AGENT_RUN_DIR, mode=0o700, exist_ok=True)
+    record = {
+        "pid": int(pid),
+        "role": role,
+        "entry_id": entry_id,
+        "log": log_path,
+        "started_at": (now or datetime.now(timezone.utc)).isoformat(),
+    }
+    path = agent_run_path(pid)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+    return path
+
+
+def _read_agent_run(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("pid"), int):
+        return None
+    return record
+
+
+def _pid_alive(pid: int) -> bool:
+    """True if the pid is a running process (a zombie is not).
+
+    A reaped-but-not-yet-waited child still answers ``kill(pid, 0)``, so a run
+    that was just killed would look alive until its parent waits for it. The
+    ``/proc`` state letter settles it: ``Z`` means the process is gone.
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            state = fh.read().rsplit(b")", 1)[1].split()[0]
+        if state == b"Z":
+            return False
+        return True
+    except (OSError, IndexError):
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _run_age_seconds(record: dict, now: datetime) -> float:
+    started = record.get("started_at")
+    try:
+        began = datetime.fromisoformat(str(started))
+    except (TypeError, ValueError):
+        return 0.0
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=timezone.utc)
+    return (now - began).total_seconds()
+
+
+def stop_agent_run(pid: int, grace: int = AGENT_KILL_GRACE) -> bool:
+    """Terminate one detached launch: its process group, then the pid.
+
+    The child is spawned with ``start_new_session=True``, so its process group
+    is its own. The runner never signals its own group.
+    """
+    try:
+        pgid = os.getpgid(pid)
+    except ProcessLookupError:
+        return False
+
+    def _signal(sig: int) -> None:
+        if pgid != os.getpgrp():
+            os.killpg(pgid, sig)
+        else:
+            os.kill(pid, sig)
+
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+        try:
+            _signal(sig)
+        except ProcessLookupError:
+            return True
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _pid_alive(pid):
+                return True
+            time.sleep(0.05)
+        if not _pid_alive(pid):
+            return True
+    return not _pid_alive(pid)
+
+
+def reap_stale_agents(
+    max_runtime: int | None = None,
+    now: datetime | None = None,
+    grace: int = AGENT_KILL_GRACE,
+) -> dict:
+    """Kill tracked runs past the cap and drop records whose pid is gone.
+
+    ``max_runtime=0`` reaps every tracked run: that is the stop path for
+    detached agents, which ``systemctl stop`` deliberately does not reach.
+    """
+    cap = AGENT_MAX_RUNTIME if max_runtime is None else int(max_runtime)
+    now = now or datetime.now(timezone.utc)
+    reaped: list[dict] = []
+    kept = 0
+    try:
+        names = sorted(os.listdir(AGENT_RUN_DIR))
+    except FileNotFoundError:
+        return {"reaped": reaped, "kept": kept, "max_runtime": cap}
+
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(AGENT_RUN_DIR, name)
+        record = _read_agent_run(path)
+        if record is None:
+            os.unlink(path)
+            continue
+        pid = record["pid"]
+        if not _pid_alive(pid):
+            os.unlink(path)
+            continue
+        age = _run_age_seconds(record, now)
+        if age < cap:
+            kept += 1
+            continue
+        stopped = stop_agent_run(pid, grace=grace)
+        os.unlink(path)
+        reaped.append({**record, "age_seconds": round(age, 1), "stopped": stopped})
+    return {"reaped": reaped, "kept": kept, "max_runtime": cap}
+
+
+def live_agent_run(role: str) -> dict | None:
+    """The tracked, still-running launch for a role, if there is one."""
+    try:
+        names = sorted(os.listdir(AGENT_RUN_DIR))
+    except FileNotFoundError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        record = _read_agent_run(os.path.join(AGENT_RUN_DIR, name))
+        if record is None or record.get("role") != role:
+            continue
+        if _pid_alive(record["pid"]):
+            return record
+    return None
+
+
+def prune_agent_logs(
+    retention_days: int | None = None, now: datetime | None = None
+) -> int:
+    """Delete transcripts older than the retention window. Returns the count."""
+    days = AGENT_LOG_RETENTION_DAYS if retention_days is None else int(retention_days)
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - days * 86400
+    removed = 0
+    try:
+        entries = list(os.scandir(AGENT_LOG_DIR))
+    except FileNotFoundError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith("nightshift-agent-") or not entry.name.endswith(".log"):
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                os.unlink(entry.path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 # ── SonarQube work-source probe (read-only) ────────────────────────────
@@ -189,6 +617,73 @@ def sonar_settings() -> tuple[str, str | None]:
         token = token or (values.get("SONAR_TOKEN") or values.get("SONAR_LOGIN") or "").strip()
 
     return base_url.rstrip("/"), (token or None)
+
+
+def probe_sonar_open_keys(
+    base_url: str | None = None,
+    token: str | None = None,
+    project_key: str = SONAR_PROJECT_KEY,
+    timeout: float = SONAR_HTTP_TIMEOUT,
+    page_size: int = SONAR_ISSUE_PAGE_SIZE,
+    max_pages: int = SONAR_ISSUE_MAX_PAGES,
+) -> list[str] | None:
+    """Read every open issue key, paging until the reported total is held.
+
+    Read-only GETs. The caller compares this set with the keys pending plans
+    claim, so a partial read would be read as coverage it does not have:
+    ``None`` means "could not read", never "nothing open".
+    """
+    if base_url is None or token is None:
+        resolved_url, resolved_token = sonar_settings()
+        base_url = base_url or resolved_url
+        token = token or resolved_token
+    base_url = (base_url or "").rstrip("/")
+    if not base_url or not token:
+        return None
+
+    auth = base64.b64encode(f"{token}:".encode()).decode()
+    keys: list[str] = []
+    total: int | None = None
+    for page in range(1, max(1, int(max_pages)) + 1):
+        query = urllib.parse.urlencode({
+            "projectKeys": project_key,
+            "resolved": "false",
+            "ps": str(page_size),
+            "p": str(page),
+        })
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{base_url}{SONAR_ISSUES_PATH}?{query}",
+                    headers={"Accept": "application/json",
+                             "Authorization": f"Basic {auth}"},
+                ),
+                timeout=timeout,
+            ) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+                TimeoutError, json.JSONDecodeError) as exc:
+            _log.warning("open-key read failed on page %d: %s", page, exc)
+            return None
+
+        issues = payload.get("issues")
+        if not isinstance(issues, list):
+            return None
+        keys.extend(str(i.get("key")) for i in issues
+                    if isinstance(i, dict) and i.get("key"))
+        reported = payload.get("total")
+        if isinstance(reported, int):
+            total = reported
+        if not issues or total is None or len(keys) >= total:
+            break
+
+    if total is not None and len(keys) < total:
+        _log.info(
+            "open-key read stopped at %d of %d after %d page(s) — the cap, not the "
+            "project, ended it",
+            len(keys), total, max_pages,
+        )
+    return keys
 
 
 def probe_sonar_findings(
@@ -253,13 +748,21 @@ def probe_sonar_findings(
 # ── Attached task prompt (tackle.tasks + tackle.prompts) ───────────────
 
 
-def format_task_prompt(role: str, task_slug: str, task: dict) -> str:
+def format_task_prompt(
+    role: str,
+    task_slug: str,
+    task: dict,
+    coverage: PlanCoverage | None = None,
+) -> str:
     """Render an attached task as the instruction the scheduled agent gets.
 
     Without this the runner passed the entry's title string as the prompt, so
     a bound `task_slug` produced a launch whose entire instruction was, e.g.,
     `nightshift-planner-triage`. The task template body and its acceptance
     criteria are what make the launch a unit of work rather than a no-op.
+
+    ``coverage`` names the Sonar keys a pending plan already claims; it is
+    appended so a Sonar-triage run never re-plans covered findings.
     """
     title = (task.get("prompt_title") or task.get("prompt_slug") or task_slug).strip()
     body = (task.get("prompt_body_md") or "").strip()
@@ -268,6 +771,9 @@ def format_task_prompt(role: str, task_slug: str, task: dict) -> str:
     lines = [f"## Scheduled task: {title}", f"Role: {role} · task_slug: {task_slug}"]
     if body:
         lines.extend(["", body])
+    coverage_block = format_plan_coverage(coverage)
+    if coverage_block:
+        lines.extend(["", coverage_block])
     if criteria:
         lines.extend(["", "## Acceptance criteria"])
         lines.extend(f"- {c}" for c in criteria)
@@ -533,6 +1039,52 @@ class Runner:
                           f"body_md — launching would carry no task instructions")
         return task, None
 
+    def _pending_plan_coverage(self) -> PlanCoverage | None:
+        """Coverage read for the launch/gate path; None when it cannot read.
+
+        A missing read must not stop a launch or claim coverage it never saw:
+        None means "unknown", and both callers treat it as no coverage.
+        """
+        if self._conn is None:
+            return None
+        try:
+            return pending_plan_coverage(self._conn)
+        except Exception as e:  # noqa: BLE001 — a coverage miss must not kill the tick
+            _log.warning("pending-plan coverage read failed: %s", e)
+            return None
+
+    def _resolve_model_identifier(self, model_id: str) -> str:
+        """Translate a ``tackle.models`` id into the harness's model id.
+
+        The scheduler rows store a Tackle model id (e.g.
+        ``mod-nightshift-deepseek-v4-flash``), but opencode resolves models as
+        ``provider/model`` (e.g. ``opencode/deepseek-v4.1-flash``). Passing the
+        Tackle id straight through made every scheduled launch die at model
+        resolution before the first turn.
+
+        Falls back to the id as given when there is no row, no connection, or
+        the lookup fails: an unfound mapping must not kill the tick.
+        """
+        if not model_id:
+            return model_id
+        if self._conn is None:
+            return model_id
+        try:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT model_identifier FROM tackle.models WHERE id = %s",
+                (model_id,),
+            )
+            row = cur.fetchone()
+            cur.close()
+        except Exception as e:  # noqa: BLE001 — a lookup miss must not kill the tick
+            _log.warning("model lookup failed for %r: %s — using the id as given", model_id, e)
+            return model_id
+        identifier = (row[0] or "").strip() if row else ""
+        if identifier and identifier != model_id:
+            _log.info("model %s -> %s", model_id, identifier)
+        return identifier or model_id
+
     def _launch_command(self, entry: dict, task: dict | None = None) -> tuple[list[str], str]:
         """Build the launch command via nexus_core.harness.launcher.
 
@@ -569,6 +1121,7 @@ class Runner:
 
         # opencode (default): delegate construction to the canonical launcher.
         model_id = entry.get("model_id") or agent_config.get("model_id") or ""
+        model_id = self._resolve_model_identifier(model_id)
         project_dir = entry.get("project_dir") or "/home/codex/dev"
         run_title = agent_config.get("title", f"scheduled-{role}")
 
@@ -576,7 +1129,19 @@ class Runner:
             task, problem = self._resolve_task_binding(entry)
             if problem:
                 raise ValueError(problem)
-        prompt = format_task_prompt(role, entry.get("task_slug") or "", task) if task else run_title
+        coverage = None
+        if task is not None:
+            scope = (task.get("scope") or "").strip().lower()
+            if scope in SONAR_TASK_SCOPES:
+                coverage = self._pending_plan_coverage()
+                if coverage is not None and not coverage.empty:
+                    _log.info(
+                        "launch prompt carries %d covered issue key(s) from %d pending plan(s)",
+                        len(coverage.issue_keys), len(coverage.plans),
+                    )
+        prompt = (format_task_prompt(role, entry.get("task_slug") or "", task,
+                                     coverage=coverage)
+                  if task else run_title)
 
         launcher = HarnessLauncher(
             binary=DEFAULT_BINARIES.get("opencode", "opencode"),
@@ -607,17 +1172,22 @@ class Runner:
             _log.error("Failed to build launch command for entry %d: %s", entry["id"], e)
             return {"status": "error", "error": str(e)}
 
+        log_path = agent_log_path(role)
         _log.info("Launching: %s (entry=%d role=%s)", " ".join(cmd), entry["id"], role)
+        _log.info("Agent transcript: %s", log_path)
         try:
             proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                pty_wrapper(cmd, log_path),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 cwd=launch_cwd,
                 start_new_session=True,
             )
-            _log.info("Launched PID %d for entry %d (role=%s)", proc.pid, entry["id"], role)
-            return {"status": "launched", "pid": proc.pid}
+            register_agent_run(proc.pid, role, entry["id"], log_path)
+            _log.info("Launched PID %d for entry %d (role=%s) — tracked under %s",
+                      proc.pid, entry["id"], role, AGENT_RUN_DIR)
+            return {"status": "launched", "pid": proc.pid, "log": log_path}
         except FileNotFoundError:
             _log.error("Binary not found for: %s", cmd[0])
             return {"status": "error", "error": f"{cmd[0]} not found"}
@@ -639,6 +1209,14 @@ class Runner:
             (now, status, meta, now, entry_id),
         )
         cur.close()
+
+    def live_agent_for(self, role: str) -> dict | None:
+        """The tracked, still-running launch for a role, if there is one.
+
+        Method (not a bare call) so tests and subclasses can answer without
+        reaching into the real run directory.
+        """
+        return live_agent_run(role)
 
     def _is_interactive_hosted(self, role: str) -> bool:
         """Check whether a role is INTERACTIVE-hosted (runs inside Freebuff).
@@ -681,8 +1259,9 @@ class Runner:
             role. Rows 164/165 (engineer-ii, devops) launched ~30×/hour off
             `test-task` with no queue behind them.
         Checks (per role):
-          - planner  → SonarQube reachable AND open findings > 0 for the
-                       project (the night-shift triage work source)
+          - planner  → SonarQube reachable, open findings > 0 for the project
+                       (the night-shift triage work source), and at least one
+                       of them not already claimed by a pending plan
           - builder  → READY execution.requests count > 0
           - reviewer → open reviewer tickets in vision.tickets > 0
           - other    → assume eligible (conservative fallback)
@@ -728,6 +1307,41 @@ class Runner:
             if not probe.open_findings:
                 _log.info("skip (role=planner) — %s", probe.reason)
                 return False
+
+            # Pending-plan coverage: an open finding a pending plan already
+            # claims is not work for this cycle. When every open finding is
+            # claimed, the cycle has nothing left to plan and must not launch
+            # (2026-12-13: plans 0007-0014 re-planned 0001-0005's findings).
+            coverage = self._pending_plan_coverage()
+            if coverage is not None and coverage.issue_keys:
+                open_keys = probe_sonar_open_keys()
+                if open_keys is None:
+                    _log.warning(
+                        "planner eligibility — open issue keys unreadable; "
+                        "coverage cannot be subtracted, launching")
+                elif probe.open_findings is not None and len(open_keys) >= probe.open_findings:
+                    uncovered = [k for k in open_keys if k not in coverage.issue_keys]
+                    if not uncovered:
+                        _log.info(
+                            "skip (role=planner) — all %d open finding(s) are already "
+                            "covered by pending plans %s",
+                            len(open_keys),
+                            ",".join(str(p.get("plan_number")) for p in coverage.plans),
+                        )
+                        return False
+                    _log.info(
+                        "planner eligible — %d of %d open finding(s) are not covered "
+                        "by a pending plan (%s)",
+                        len(uncovered), len(open_keys), probe.reason,
+                    )
+                    return True
+                else:
+                    _log.info(
+                        "planner eligibility — open-key set (%d) is smaller than the "
+                        "reported total (%s); coverage cannot be subtracted, launching",
+                        len(open_keys), probe.open_findings,
+                    )
+
             _log.info("planner eligible — %s", probe.reason)
             return True
 
@@ -759,7 +1373,7 @@ class Runner:
         summary: dict[str, Any] = {
             "evaluated": 0, "due": [], "events_consumed": 0, "launched": 0,
             "errors": 0, "skipped_empty": 0, "skipped_interactive": 0,
-            "skipped_no_prompt": 0,
+            "skipped_no_prompt": 0, "skipped_busy": 0,
         }
         for entry in self.get_enabled_entries():
             summary["evaluated"] += 1
@@ -821,6 +1435,29 @@ class Runner:
                 summary["skipped_empty"] = summary.get("skipped_empty", 0) + 1
                 continue
 
+            # ── One live agent per role (detached-agent lifecycle) ───
+            # A detached agent outlives its tick, so the next tick can arrive
+            # while it is still working. Two Planners on one Sonar batch is
+            # duplicate work, so the launch is refused until the running one
+            # exits or the sweep reaps it. Dead records are ignored here.
+            running = self.live_agent_for(role)
+            if running:
+                _log.info(
+                    "skip (role=%s) — detached agent still running (pid=%s, started %s)",
+                    role, running.get("pid"), running.get("started_at"),
+                )
+                summary["skipped_busy"] += 1
+                # Stamp the skip so the cron window advances. Without this the
+                # entry stays due on every following tick (its window still
+                # contains the missed fire) and launches again the moment the
+                # running agent exits — observed 2026-12-13: a busy skip at
+                # 03:00 was followed by a fresh Planner launch at 03:01, a
+                # second triage of the same findings. Shadow mode writes
+                # nothing.
+                if not shadow:
+                    self.record_run(entry_id, {"status": "skipped_busy"})
+                continue
+
             if shadow:
                 _log.info("[shadow] would launch entry %d (%s, %s), events=%d",
                           entry_id, role, stype, len(events))
@@ -854,10 +1491,35 @@ def main():
     parser = argparse.ArgumentParser(description="Tackle agent scheduler runner (single tick)")
     parser.add_argument("--shadow", action="store_true",
                         help="Evaluate only — do not launch or consume events (T15/T16 acceptance)")
+    parser.add_argument("--reap-only", action="store_true",
+                        help="Only sweep detached agents: reap runs past the cap and "
+                             "prune old transcripts. The stop path for detached agents.")
+    parser.add_argument("--max-runtime", type=int, default=None,
+                        help="Wall-clock cap in seconds for one detached agent; "
+                             "0 reaps every tracked run (default: NEXUS_AGENT_MAX_RUNTIME)")
     args = parser.parse_args()
 
     _setup_logging()
-    _log.info("Agent scheduler runner starting (shadow=%s)", args.shadow)
+    max_runtime = AGENT_MAX_RUNTIME if args.max_runtime is None else args.max_runtime
+
+    if args.reap_only:
+        sweep = reap_stale_agents(max_runtime=max_runtime)
+        pruned = prune_agent_logs()
+        _log.info("Reap-only sweep — reaped=%d kept=%d pruned_transcripts=%d max_runtime=%ds",
+                  len(sweep["reaped"]), sweep["kept"], pruned, max_runtime)
+        for record in sweep["reaped"]:
+            _log.info("reaped pid=%s role=%s age=%ss stopped=%s",
+                      record.get("pid"), record.get("role"),
+                      record.get("age_seconds"), record.get("stopped"))
+        return
+
+    _log.info("Agent scheduler runner starting (shadow=%s, max_runtime=%ds, retention=%dd)",
+              args.shadow, max_runtime, AGENT_LOG_RETENTION_DAYS)
+    sweep = reap_stale_agents(max_runtime=max_runtime)
+    pruned = prune_agent_logs()
+    if sweep["reaped"] or pruned:
+        _log.info("Lifecycle sweep — reaped=%d kept=%d pruned_transcripts=%d",
+                  len(sweep["reaped"]), sweep["kept"], pruned)
     runner = Runner()
     try:
         runner.connect()
@@ -866,11 +1528,11 @@ def main():
         runner.close()
     _log.info("Tick complete — evaluated=%d launched=%d events_consumed=%d "
               "skipped_empty=%d skipped_interactive=%d skipped_no_prompt=%d "
-              "errors=%d due=%s",
+              "skipped_busy=%d errors=%d due=%s",
               summary["evaluated"], summary["launched"],
               summary["events_consumed"],
               summary.get("skipped_empty", 0), summary.get("skipped_interactive", 0),
-              summary.get("skipped_no_prompt", 0),
+              summary.get("skipped_no_prompt", 0), summary.get("skipped_busy", 0),
               summary["errors"],
               [d["entry_id"] for d in summary["due"]])
 

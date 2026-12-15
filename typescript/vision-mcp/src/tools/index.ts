@@ -165,7 +165,7 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "vision_health",
-    "Check vision-srv health and database connectivity.",
+    "Check losm-host health and database connectivity.",
     {},
     async () => {
       const result = await VisionClient.health();

@@ -23,7 +23,7 @@ describe("RegistryClientService", () => {
   describe("service initialization", () => {
     it("should have the correct service name", () => {
       broker = new ServiceBroker(testBrokerConfig);
-      registryClientService = broker.createService(RegistryClientService) as RegistryClientService;
+      registryClientService = broker.createService(RegistryClientService) as unknown as RegistryClientService;
       expect(registryClientService.name).toBe("registry-client");
     });
   });
@@ -31,7 +31,7 @@ describe("RegistryClientService", () => {
   describe("register action", () => {
     beforeEach(async () => {
       broker = new ServiceBroker(testBrokerConfig);
-      registryClientService = broker.createService(RegistryClientService) as RegistryClientService;
+      registryClientService = broker.createService(RegistryClientService) as unknown as RegistryClientService;
       await broker.start();
     });
 
@@ -96,7 +96,7 @@ describe("RegistryClientService", () => {
   describe("heartbeat action", () => {
     beforeEach(async () => {
       broker = new ServiceBroker(testBrokerConfig);
-      registryClientService = broker.createService(RegistryClientService) as RegistryClientService;
+      registryClientService = broker.createService(RegistryClientService) as unknown as RegistryClientService;
       await broker.start();
     });
 
@@ -137,7 +137,7 @@ describe("RegistryClientService", () => {
       process.env.SERVICE_PORT = "5000";
 
       broker = new ServiceBroker(testBrokerConfig);
-      registryClientService = broker.createService(RegistryClientService) as RegistryClientService;
+      registryClientService = broker.createService(RegistryClientService) as unknown as RegistryClientService;
       await broker.start();
 
       mockedAxios.post.mockResolvedValue({ data: { message: "OK" } });
@@ -159,7 +159,7 @@ describe("RegistryClientService", () => {
   describe("service lifecycle", () => {
     it("should have register and heartbeat actions defined", () => {
       broker = new ServiceBroker(testBrokerConfig);
-      registryClientService = broker.createService(RegistryClientService) as RegistryClientService;
+      registryClientService = broker.createService(RegistryClientService) as unknown as RegistryClientService;
 
       expect(registryClientService.actions).toHaveProperty("register");
       expect(registryClientService.actions).toHaveProperty("heartbeat");

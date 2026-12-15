@@ -1,11 +1,11 @@
 # Web Framework
-fastapi==0.115.0  # CVE-2024-24762 (multipart ReDoS) fixed in 0.109.1
+fastapi==0.165.2  # forces starlette>=1.6.0, clearing the starlette advisory set (0.115.0 pinned starlette<0.39.0)
 uvicorn[standard]==0.24.0
 
 # Database Drivers
 motor==3.7.1  # Async MongoDB
 redis==5.0.1
-sqlalchemy>=2.0.36
+sqlalchemy[asyncio]>=2.0.36  # async engine needs greenlet; the extra makes a clean install bootable
 aiomysql==0.3.0
 
 # Data Validation & Serialization

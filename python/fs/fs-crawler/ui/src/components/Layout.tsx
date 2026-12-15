@@ -29,7 +29,6 @@ import {
   Brightness7 as LightModeIcon,
   Circle as CircleIcon,
   Storage as StorageIcon,
-  Settings as SettingsIcon,
 } from '@mui/icons-material'
 import { useTheme } from '@/contexts/ThemeContext'
 import { useSystemStatus, useHealth } from '@/hooks/useApi'

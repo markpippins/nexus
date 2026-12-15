@@ -7,72 +7,72 @@ Home to Nexus's deterministic harvesting pipelines, policy & WRP kernels, `SOLSc
 
 ## Overview
 
-Host runtime is **Python `3.13.x`** (individual `pyproject.toml` floors range from `>=3.10` to `>=3.13`). `python/` contains **40 live package directories** (plus `python/_archived/nbk`), organized across five architectural domains.
+Host runtime is **Python `3.13.x`** (individual `pyproject.toml` floors range from `>=3.10` to `>=3.13`). `python/` contains the live package directories plus the retired `python/_archived/nbk`, organized across five architectural domains.
 
 ---
 
 ## 1. Pipeline, Conduit, WRP & Event Transport
 
-| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Tests | Responsibility |
-| :--- | :--- | ---: | ---: | :--- |
-| `conduit` | `conduit-kernel.service` (`app.main:app`) & `wrp-bridge-daemon.service` | `3103` | `43` | WRP FastAPI kernel, circuit breaker, receipts, delta/replay & kernel bridge |
-| `nexus_core` | Library & E2E test harness | — | `70` | Shared `harness/`, `sol/`, `crossref_taxonomy.py`, and `wrp/tests/` (V174–V198 throwaway-PG conformance suites) |
-| `cascade` | `cascade-{kernel,obs,admission}-subscriber.service` | — | `19` | PostgreSQL `pg_notify` $\leftrightarrow$ NATS JetStream event store, validators & turn dispatcher |
-| `nats_envelope` | `nexus-nats-envelope` library | — | `1` | Canonical wire envelope (`CanonicalEnvelope`) for NATS & write-queue transport |
-| `promotion-flow` | CLI / pipeline stages | — | `5` | Candidate shortlist, duplicate reconciliation & promotion gates (`stage0_map.py`, `promotion_gate.py`) |
-| `tackle` | Helper modules | — | `3` | Agent chat spawning (`agent_chat.py`), scheduler runner & candidate promotion helpers |
+| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Responsibility |
+| :--- | :--- | ---: | :--- |
+| `conduit` | `conduit-kernel.service` (`app.main:app`) & `wrp-bridge-daemon.service` | `3103` | WRP FastAPI kernel, circuit breaker, receipts, delta/replay & kernel bridge |
+| `nexus_core` | Library & E2E test harness | — | Shared `harness/`, `sol/`, `crossref_taxonomy.py`, and `wrp/tests/` (V174–V198 throwaway-PG conformance suites) |
+| `cascade` | `cascade-{kernel,obs,admission}-subscriber.service` | — | PostgreSQL `pg_notify` $\leftrightarrow$ NATS JetStream event store, validators & turn dispatcher |
+| `nats_envelope` | `nexus-nats-envelope` library | — | Canonical wire envelope (`CanonicalEnvelope`) for NATS & write-queue transport |
+| `promotion-flow` | CLI / pipeline stages | — | Candidate shortlist, duplicate reconciliation & promotion gates (`stage0_map.py`, `promotion_gate.py`) |
+| `tackle` | Helper modules | — | Agent chat spawning (`agent_chat.py`), scheduler runner & candidate promotion helpers |
 
 ---
 
 ## 2. Transcript Absorption, Harvesting, Expression & Acquisition
 
-| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Tests | Responsibility |
-| :--- | :--- | ---: | ---: | :--- |
-| `absorb` | `absorb-hourly.service` / `absorb-bus-mirror.service` | — | `4` | Deterministic `chat-export-markdown` ingestion into `absorb.*` and Assembly `transcripts` |
-| `absorb_candidates` | `python3 -m absorb_candidates consume` | — | `1` | Candidate consumer fed by `absorb-hourly` |
-| `rover` | Library / utilities | — | — | Agenda matching, embedding helpers & harvest event emission |
-| `expression` | Contract & CLI package | — | `16` | Deterministic transcript speech-act segmentation, compatibility & concept packages |
-| `aspects` | Contract & binding package | — | `3` | Governed tag vocabulary binding port & driver contracts |
-| `meep` | `meep` (`pyproject.toml`) | — | `14` | AST parser, feature extractor, IRL classifier & CER writer |
-| `voyager` & `voyager-adapter` | `voyager.service` & `voyager-adapter.service` | — | — | Continuous NATS filesystem crawler & `semantics.canonical_asset` adapter (superseding `python/fs`) |
+| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Responsibility |
+| :--- | :--- | ---: | :--- |
+| `absorb` | `absorb-hourly.service` / `absorb-bus-mirror.service` | — | Deterministic `chat-export-markdown` ingestion into `absorb.*` and Assembly `transcripts` |
+| `absorb_candidates` | `python3 -m absorb_candidates consume` | — | Candidate consumer fed by `absorb-hourly` |
+| `rover` | Library / utilities | — | Agenda matching, embedding helpers & harvest event emission |
+| `expression` | Contract & CLI package | — | Deterministic transcript speech-act segmentation, compatibility & concept packages |
+| `aspects` | Contract & binding package | — | Governed tag vocabulary binding port & driver contracts |
+| `meep` | `meep` (`pyproject.toml`) | — | AST parser, feature extractor, IRL classifier & CER writer |
+| `voyager` & `voyager-adapter` | `voyager.service` & `voyager-adapter.service` | — | Continuous NATS filesystem crawler & `semantics.canonical_asset` adapter (superseding `python/fs`) |
 
 ---
 
 ## 3. Ontology, `SOLScript`, Causal IR & Structural Conformance
 
-| Package (`python/<dir>`) | Runtime | Tests | Responsibility |
-| :--- | :--- | ---: | :--- |
-| `SOLScript` | `solscript` (`pyproject.toml`) | `22` | Reference `SOLScript` DSL parser, interpreter & benchmark runner over `resolution.*` |
-| `solscript_framing_parity` | CI guard (`framing-parity-guard.yml`) | `2` | Cross-runtime Python vs. PostgreSQL framing parity matrix |
-| `ir` | `nexus-ir` (`pyproject.toml`) | `16` | Causal event, causal edge & intent-graph arbitration engine |
-| `structure` | Conformance library | `6` | Read-only SQL migration/DDL parser & structural-observation conformance bridge |
-| `shrapnel_sheet` & `steward` | Projection & KG migration helpers | `2` | Shrapnel sheet helpers & Knowledge Graph migration conformance |
+| Package (`python/<dir>`) | Runtime | Responsibility |
+| :--- | :--- | :--- |
+| `SOLScript` | `solscript` (`pyproject.toml`) | Reference `SOLScript` DSL parser, interpreter & benchmark runner over `resolution.*` |
+| `solscript_framing_parity` | CI guard (`framing-parity-guard.yml`) | Cross-runtime Python vs. PostgreSQL framing parity matrix |
+| `ir` | `nexus-ir` (`pyproject.toml`) | Causal event, causal edge & intent-graph arbitration engine |
+| `structure` | Conformance library | Read-only SQL migration/DDL parser & structural-observation conformance bridge |
+| `shrapnel_sheet` & `steward` | Projection & KG migration helpers | Shrapnel sheet helpers & Knowledge Graph migration conformance |
 
 ---
 
 ## 4. Governance, PEB Kernel, Keychains & Session Continuity
 
-| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Tests | Responsibility |
-| :--- | :--- | ---: | ---: | :--- |
-| `peb-kernel` | **`peb-kernel.service`** (`peb_kernel.main`) | `8098` | `14` | Live Persistent Engineering Brain admission gate (`/actuator/health`) & policy hash verifier |
-| `governance-envelope` | `nexus-governance-envelope` | — | `5` | Merkle-bound admission envelope & cross-runtime replay fixture verification |
-| `keychains` | Library / API | — | `5` | Decision-context read-set snapshots, checkpoints & projections (*"Git for decisions"*) |
-| `continuity` | Boot-shim library (`freebuff-boot.py`) | — | `5` | V192 Coordination Blackboard (`blackboard.py`), role continuity digest, affordance census & attestations |
-| `aegis` · `auditor` · `epistemologist` | Role & convergence modules | — | — | Python Aegis helpers, claim extraction & epistemic proposition extraction |
+| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Responsibility |
+| :--- | :--- | ---: | :--- |
+| `peb-kernel` | **`peb-kernel.service`** (`peb_kernel.main`) | `8098` | Live Persistent Engineering Brain admission gate (`/actuator/health`) & policy hash verifier |
+| `governance-envelope` | `nexus-governance-envelope` | — | Merkle-bound admission envelope & cross-runtime replay fixture verification |
+| `keychains` | Library / API | — | Decision-context read-set snapshots, checkpoints & projections (*"Git for decisions"*) |
+| `continuity` | Boot-shim library (`freebuff-boot.py`) | — | V192 Coordination Blackboard (`blackboard.py`), role continuity digest, affordance census & attestations |
+| `aegis` · `auditor` · `epistemologist` | Role & convergence modules | — | Python Aegis helpers, claim extraction & epistemic proposition extraction |
 
 ---
 
 ## 5. Vision (LOSM), Substance, Timeclock, Operator & Clients
 
-| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Tests | Responsibility |
-| :--- | :--- | ---: | ---: | :--- |
-| `vision` | **`losm-host.service`** (5 `losm-*` subpackages) | `8006` | `13` | `losm-ir`, `losm-kernel`, `losm-store`, `losm-shell`, `losm-host` (27/27 PG suite in `losm-pg-suite.yml`) |
-| `substance` | **`substance.service`** (`substance.main:app`) | `3115` | `1` | FastAPI Segment Sets service with `pg_notify` cache invalidation |
-| `timeclock` | **`timeclock.service`** | `3600` | — | Session attendance REST API (`/clock-in`, `/clock-out`, `/heartbeat`) |
-| `operator_svc` | **`operator-svc.service`** | `3018` | `2` | Operator host personality, chat store & lease check proxy |
-| `address` | `address-tts.service` | `8600` | `1` | Local speech synthesis backend for R6 completion announcements |
-| `nebula-mcp-client` | `python3 -m nebula_mcp_client` | — | — | Zero-dependency Streamable-HTTP MCP client powering `bin/freebuff-boot.py` & `bin/check-inbox.sh` |
-| `nebula` · `calendar` · `heartbeat` · `scripts` · `util` | CLI & support modules | — | `4` | Nebula duplicate-history/reconciliation CLI, JSONL calendar emitter & registry heartbeat |
+| Package (`python/<dir>`) | Runtime / Systemd Unit | Port | Responsibility |
+| :--- | :--- | ---: | :--- |
+| `vision` | **`losm-host.service`** (5 `losm-*` subpackages) | `8006` | `losm-ir`, `losm-kernel`, `losm-store`, `losm-shell`, `losm-host` (27/27 PG suite in `losm-pg-suite.yml`) |
+| `substance` | **`substance.service`** (`substance.main:app`) | `3115` | FastAPI Segment Sets service with `pg_notify` cache invalidation |
+| `timeclock` | **`timeclock.service`** | `3600` | Session attendance REST API (`/clock-in`, `/clock-out`, `/heartbeat`) |
+| `operator_svc` | **`operator-svc.service`** | `3018` | Operator host personality, chat store & lease check proxy |
+| `address` | `address-tts.service` | `8600` | Local speech synthesis backend for R6 completion announcements |
+| `nebula-mcp-client` | `python3 -m nebula_mcp_client` | — | Zero-dependency Streamable-HTTP MCP client powering `bin/freebuff-boot.py` & `bin/check-inbox.sh` |
+| `nebula` · `calendar` · `heartbeat` · `scripts` · `util` | CLI & support modules | — | Nebula duplicate-history/reconciliation CLI, JSONL calendar emitter & registry heartbeat |
 
 ---
 

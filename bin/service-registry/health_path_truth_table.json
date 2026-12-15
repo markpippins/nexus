@@ -78,6 +78,7 @@
     {"name": "angular-assembly", "port": 4204, "reason": "no 200 on /health or / at probe time"},
     {"name": "terrain-ui", "reason": "no live port found; not in terrain.runnable_services"},
     {"name": "wrp-bridge-daemon, voyager, voyager-adapter, cascade-*-subscriber", "reason": "no HTTP health endpoint by design (stored null is correct)"},
-    {"name": "projman-service, notification-service, analytics-service, legacy-adapter, python-broker-gateway, fs-crawler-adapter, broker-gateway-proxy, spring-broker-gateway, file-service, login-service, note-service, user-service, vision-srv, vision-srv-3104, terrain-srv, monaco-judge, response-service, nebula-operations-ui", "reason": "legacy/duplicate or not in SR registry under that name — not probed for repair; flagged in conformance report"}
+    {"name": "projman-service, notification-service, analytics-service, legacy-adapter, python-broker-gateway, fs-crawler-adapter, broker-gateway-proxy, spring-broker-gateway, file-service, login-service, note-service, user-service, terrain-srv, monaco-judge, response-service, nebula-operations-ui", "reason": "legacy/duplicate or not in SR registry under that name — not probed for repair; flagged in conformance report"},
+    {"name": "vision-srv, vision-srv-3104", "port": "8003 / 3104", "reason": "retired vision entries: registry ids 42/43/44 are ARCHIVED (frameworkId 65, defaultPort null) and terrain's legacy vision-srv-py row is activeFlag=false; :8003 has no listener and :3104 is now conduit-srv, so neither name identifies a live service and there is no health path to verify"}
   ]
 }

@@ -1,0 +1,107 @@
+# Broker gateway proxy — the only job that runs its Japa suite.
+#
+# adonisjs/broker-gateway-proxy had no test files until the Adonis 7 / auth 10 /
+# lucid 22 bump landed (PR #1164): `node ace test` booted and ran zero specs,
+# so the stack could regress without a single assertion noticing. The two
+# functional specs added with this workflow pin the surface the service
+# actually offers: GET /health (the registry's healthCheck target) and the
+# catch-all forwarding path (path/query/headers/body pass-through, JSON and
+# non-JSON — text, error bodies and raw bytes — byte-exact uploads in both
+# directions, the hop-by-hop/encoding header set, plus the 502/504 mapping
+# when the upstream is unreachable or times out).
+#
+# The registry side is covered by unit specs: the registration payload, the
+# register/heartbeat/re-register state machine, the heartbeat interval and
+# deregistration on ServiceRegistryClient, plus the preload's ready/terminating
+# wiring, so a client that silently stops heartbeating fails here rather than in
+# a live registry.
+#
+# ─── Why there is no `env:` block ──────────────────────────────────────────
+#
+# The identical job in adonis-control-edge.yml supplies env vars from the
+# workflow because that app has no `.env.test` and is gitignored-only. This
+# package commits `.env.test` (test-only values, no secrets): AdonisJS loads
+# `.env.test` before `.env` when NODE_ENV=test, so `npm test` boots in a fresh
+# clone with nothing else present. Keeping the values in the repo means a
+# reviewer running the exact same commands locally and this job cannot drift.
+#
+# ─── Commands ──────────────────────────────────────────────────────────────
+#
+# `npm ci`, `npm run lint`, `npm test` and `npm run typecheck` are the
+# package's own scripts — no bespoke invocation, so the workflow tracks
+# package.json rather than re-encoding how to run the suite. Lint runs over the
+# whole package for the same reason the repo's wf-lint runs over the whole
+# repo: a baseline nobody gates can only grow.
+#
+# `pull_request` carries NO `branches:` filter on purpose (same ruling as
+# adonis-control-edge.yml and the other PR workflows): a PR based on another
+# PR's branch must still run its own checks.
+name: Broker gateway proxy
+
+on:
+  push:
+    branches: [main, master, feature/*, dev]
+    paths:
+      - 'adonisjs/broker-gateway-proxy/**'
+      - '.github/workflows/broker-gateway-proxy.yml'
+  pull_request:
+    paths:
+      - 'adonisjs/broker-gateway-proxy/**'
+      - '.github/workflows/broker-gateway-proxy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: broker-gateway-proxy suite (lint, health, forwarding, bytes, registry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # @adonisjs/core 7.x, @adonisjs/assembler 8.x and @poppinss/ts-exec
+          # all declare engines.node >=24.0.0, so the suite cannot boot on 22.
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: adonisjs/broker-gateway-proxy/package-lock.json
+
+      - name: Install dependencies
+        working-directory: adonisjs/broker-gateway-proxy
+        # ci, not install: the committed lockfile is the artifact under test.
+        run: npm ci
+
+      - name: Lint
+        working-directory: adonisjs/broker-gateway-proxy
+        # `eslint .` — the package's own config, prettier/prettier included,
+        # over every source file it owns. Fails on any new finding; there is no
+        # baseline, suppression list or ignore entry for production code. The
+        # one ignore entry is the framework's generated `.adonisjs` dev cache,
+        # which `ace serve` writes and nobody edits.
+        run: npm run lint
+
+      - name: Test suite (unit + functional)
+        working-directory: adonisjs/broker-gateway-proxy
+        # THE ASSERTION. bin/test.ts sets NODE_ENV=test, so the committed
+        # .env.test supplies every variable start/env.ts requires. Both suites
+        # run: route/byte specs in tests/functional, registry in tests/unit.
+        run: npm test
+
+      - name: Typecheck
+        working-directory: adonisjs/broker-gateway-proxy
+        # Separate from the suite: the suite transpiles via ts-exec and would
+        # not fail on a type error, so `tsc --noEmit` is its own gate.
+        run: npm run typecheck
+
+      - name: Production build
+        working-directory: adonisjs/broker-gateway-proxy
+        # `node ace build` is the artifact that ships: the assembler copies
+        # meta files, writes build/ace.js and compiles with its own tsconfig.
+        # Nothing else here runs it — the suite goes through ts-exec — so a
+        # build-only break (meta file missing, assembler hook, emit path)
+        # reached main green. This step makes the shipped artifact a gate.
+        run: npm run build

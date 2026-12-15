@@ -248,6 +248,20 @@ esac
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("coverage: all", pathlib.Path(self.log_file).read_text())
 
+    def test_coverage_gate_fails_when_the_database_list_is_unavailable(self):
+        # No shell in the container means nothing to compare the dump against.
+        # The gate used to log a WARNING and let the archive through, so a
+        # partial dump could still be promoted as a backup. Unknown coverage
+        # must fail the run and leave no partial file behind.
+        r = self.run_script({"NO_MONGOSH": "1", "NO_LEGACY_SHELL": "1"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.archives(), [],
+                         "an archive whose coverage could not be checked is not a backup")
+        self.assertEqual([f for f in os.listdir(self.backup_dir) if ".part" in f], [])
+        log = pathlib.Path(self.log_file).read_text()
+        self.assertIn("coverage gate could not run", log)
+        self.assertNotIn("WARNING", log)
+
     def test_coverage_gate_passes_when_every_database_is_present(self):
         r = self.run_script({"DUMP_DBS": "nexus keychains legacy-audit",
                              "LIVE_DBS": "keychains legacy-audit nexus"})
@@ -443,7 +457,16 @@ class Units(unittest.TestCase):
             self.assertTrue(os.access(script, os.X_OK))
             self.assertTrue(os.path.isfile(guard),
                             "the script sources lib/drive-guard.sh from its own dir")
-            for unit in ("mongo-backup.service", "mongo-backup.timer"):
+            # The drift checker installs here too, so it can compare its own
+            # installed copy: a merged change nobody reinstalled gets reported.
+            checker = os.path.join(libdir, "mongo-backup-drift.py")
+            self.assertTrue(os.path.isfile(checker), "drift checker not installed")
+            self.assertTrue(os.access(checker, os.X_OK), "drift checker not executable")
+            for unit in ("mongo-backup.service", "mongo-backup.timer",
+                         "mongo-backup-drift.service", "mongo-backup-drift.timer",
+                         "mongo-backup-drift-missing.service",
+                         "mongo-backup-drift-watchdog.service",
+                         "mongo-backup-drift-watchdog.timer"):
                 self.assertTrue(os.path.isfile(os.path.join(cfg, "systemd", "user", unit)), unit)
 
             # The installed layout must actually run from where it was installed.
@@ -460,6 +483,36 @@ class Units(unittest.TestCase):
                                 capture_output=True, text=True, env=run_env, timeout=60)
             self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
             self.assertIn("[dry]", r2.stdout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_installer_seeds_a_heartbeat_once(self):
+        """A fresh install must not page: seed the baseline. But a reinstall
+        must never refresh it — that would hide a stalled timer."""
+        installer = REPO / "bin" / "install-mongo-backup.sh"
+        tmp = tempfile.mkdtemp(prefix="mongohb-")
+        try:
+            env = dict(os.environ, HOME=tmp,
+                       XDG_CONFIG_HOME=os.path.join(tmp, "cfg"),
+                       MONGO_BACKUP_LIBDIR=os.path.join(tmp, "lib"))
+            r = subprocess.run(["bash", str(installer), "--no-reload"],
+                               capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            hb = os.path.join(tmp, ".cache", "mongo-backup-drift", "heartbeat.json")
+            self.assertTrue(os.path.isfile(hb),
+                            "fresh install must seed the watchdog baseline")
+            with open(hb) as fh:
+                self.assertIn("at", json.load(fh))
+
+            stamp = "2020-01-01T00:00:00Z"
+            with open(hb, "w") as fh:
+                json.dump({"at": stamp, "status": "current"}, fh)
+            r2 = subprocess.run(["bash", str(installer), "--no-reload"],
+                                capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            with open(hb) as fh:
+                self.assertEqual(json.load(fh)["at"], stamp,
+                                 "reinstall must not refresh the heartbeat")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

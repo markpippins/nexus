@@ -354,7 +354,12 @@ function mapCachedItems(items: any[] | null | undefined): SearchResultItem[] {
   }));
 }
 
-export default class GoogleSearchService extends Service {
+interface GoogleSearchSettings {
+  apiKey: string;
+  searchEngineId: string;
+}
+
+export default class GoogleSearchService extends Service<GoogleSearchSettings> {
   private apiKey: string;
   private searchEngineId: string;
 

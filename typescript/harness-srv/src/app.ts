@@ -64,6 +64,11 @@ import { codexArgs, codexModelFromEnv } from "./codex-cli";
 import { runSupervisedChild } from "./child-process";
 import type { AttemptOutcome } from "./terminal";
 import { ADMISSION_OUTCOME } from "./admission";
+import {
+  fileTesterAttestation,
+  readCheckoutHead,
+  type FileAttestationResult,
+} from "./tester-attestation";
 // Runaway watchdog rule + constants (T16 guardrail, 1285 remediation slice 2).
 // The decision lives in watchdog.ts so it is testable without timers
 // (tests/watchdog.test.ts); this module keeps the session registry and kill.
@@ -80,6 +85,12 @@ import type { ServerResponse } from "http";
 import { writeFile, readFile, unlink, mkdir, appendFile } from "fs/promises";
 import { join, resolve } from "path";
 import { v4 as uuidv4 } from "uuid";
+import {
+  clampLimit,
+  listJobs,
+  safeRecordJobFinish,
+  safeRecordJobStart,
+} from "./job-registry";
 
 const execFileAsync = promisify(execFile);
 
@@ -263,6 +274,10 @@ interface HarnessJob {
   // the stream said. `completed` means the process exited 0; this says
   // whether the model stopped on its own terms or was cut off (terminal.ts).
   stopReason: string | null;
+  // Tester runs only: what the harness did about the attestation record the
+  // merge gate reads (filed, or the reason nothing was filed). Optional so
+  // the /run job shape is untouched.
+  attestation?: FileAttestationResult | null;
 }
 
 const jobs = new Map<string, HarnessJob>();
@@ -314,6 +329,18 @@ function registerJob(opts: {
     role: opts.role,
     model: opts.model,
     harness_id: opts.harnessId,
+  });
+  // Durable half of the registry (nebula.harness_jobs, migration 075). The in-memory
+  // job above dies with the process; this row is what lets a campaign cite the
+  // run after a restart. Fire-and-forget: a database failure must not fail the
+  // run, so the safe wrapper logs and returns.
+  void safeRecordJobStart({
+    job_id: job.jobId,
+    role: job.role,
+    model: job.model,
+    harness_id: job.harnessId,
+    prompt_file: job.promptFile,
+    started_at: new Date(job.startedAt).toISOString(),
   });
   return job;
 }
@@ -367,6 +394,15 @@ function setJobState(
       try { client.end(); } catch { /* noop */ }
     }
     job.sseClients.clear();
+    // Terminal state is the point a campaign cares about: record it durably.
+    void safeRecordJobFinish({
+      job_id: job.jobId,
+      state: job.state,
+      model_used: job.modelUsed,
+      exit_code: job.exitCode,
+      duration_ms: job.durationMs,
+      finished_at: new Date(job.finishedAt).toISOString(),
+    });
   }
   pushJobEvent(jobId, `job.${state}` as HarnessJobEvent["type"], {
     exit_code: job.exitCode,
@@ -459,6 +495,7 @@ function jobEnvelope(job: HarnessJob): Record<string, unknown> {
     plan: job.plan,
     exit_code: job.exitCode,
     stop_reason: job.stopReason,
+    attestation: job.attestation ?? null,
     stdout: job.stdout,
     stderr: job.stderr,
     partial: job.state === "accepted" || job.state === "running",
@@ -1405,7 +1442,15 @@ app.post("/run-direct", async (req, res) => {
       );
     }
 
+    // Tester runs only: the attestation record this run files, so the async
+    // reader (GET /jobs/:id) and the sync response both report it.
+    let testerAttestation: FileAttestationResult | null = null;
+
     const runJob = async (): Promise<void> => {
+      // Pin the commit the checkout holds before the spawn. The attestation
+      // demands this commit again at filing time: a push during the run must
+      // not let the verdict bind to a head the run never tested.
+      const verifiedHead = await readCheckoutHead(effectiveWorkDir);
       setJobState(jobId, "running");
       const interruptedBeforeStart = jobs.get(jobId)?.interrupted;
       if (interruptedBeforeStart) return; // cancelled by interrupt before spawn
@@ -1605,6 +1650,32 @@ app.post("/run-direct", async (req, res) => {
       const state: HarnessJobState = verdict.state;
       setJobState(jobId, state, { exitCode, stderr });
 
+      // A tester run's product is its verdict, and the merge gate reads that
+      // verdict as a RECORD. File it here, from facts the harness checks
+      // itself (head, rollup, CI run), so writing the record is not a second
+      // run: measured 2026-12-13, PR #1211 needed one. Nothing is filed when
+      // the run printed no readable verdict or the head has no green rollup.
+      if (String(role).toLowerCase() === "tester") {
+        testerAttestation = await fileTesterAttestation({
+          role,
+          prompt,
+          output: stdout,
+          verifiedHead,
+          cwd: effectiveWorkDir,
+          jobId,
+          nebulaUrl: process.env.NEBULA_URL || "http://localhost:3101",
+          model: modelUsed ?? effectiveModel ?? null,
+        });
+        const filedJob = jobs.get(jobId);
+        if (filedJob) filedJob.attestation = testerAttestation;
+        await log(
+          testerAttestation.filed ? "info" : "warn",
+          testerAttestation.filed
+            ? `run-direct job=${jobId} tester attestation filed record=${testerAttestation.recordId || "(no id)"} pr=${testerAttestation.pr} head=${testerAttestation.head.slice(0, 8)} verdict=${testerAttestation.verdict}`
+            : `run-direct job=${jobId} tester attestation not filed: ${testerAttestation.reason}`
+        );
+      }
+
       // 5. Emit harness.completed/failed event — completed only when the run
       // is a success, so a cut-off or erroring run is never logged as one.
       await emitEvent({
@@ -1618,6 +1689,7 @@ app.post("/run-direct", async (req, res) => {
           exit_code: exitCode,
           state,
           stop_reason: stopReason,
+          attestation: testerAttestation,
           detail: verdict.detail,
           duration_ms: Date.now() - startTime,
           // Keep the TAIL as well as the head: the terminal envelope that says
@@ -1674,6 +1746,7 @@ app.post("/run-direct", async (req, res) => {
       model: effectiveModel || null,
       model_used: job?.modelUsed ?? null,
       attempts: job?.attempts ?? [],
+      attestation: testerAttestation,
       plan,
       events: { started: startedEventId },
     });
@@ -1691,6 +1764,26 @@ app.post("/run-direct", async (req, res) => {
       job_id: jobId,
       error: error.message,
       duration_ms: Date.now() - startTime,
+    });
+  }
+});
+
+// ── GET /jobs — durable job list (nebula.harness_jobs, migration 075) ─
+// The in-memory registry has no listing endpoint and forgets everything on
+// restart. This reads the durable table instead, newest first, optionally
+// filtered by role. 503 when the table is unreachable, so a caller can tell
+// "no runs" from "registry down" — the campaign failure mode was silence.
+app.get("/jobs", async (req, res) => {
+  const role = typeof req.query.role === "string" ? req.query.role : null;
+  const limit = clampLimit(req.query.limit);
+  try {
+    const rows = await listJobs({ limit, role });
+    res.json({ jobs: rows, count: rows.length, limit, role, source: "nebula.harness_jobs" });
+  } catch (err) {
+    res.status(503).json({
+      error: "job registry unavailable",
+      detail: String(err),
+      source: "nebula.harness_jobs",
     });
   }
 });

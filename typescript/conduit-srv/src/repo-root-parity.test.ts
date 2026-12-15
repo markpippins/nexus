@@ -24,7 +24,10 @@ const ROOT = findRepoRoot(__dirname);
 if (!ROOT) throw new Error(`no checkout ancestor above ${__dirname}`);
 
 const CONDUIT_COPY = path.join(__dirname, "lib", "repo-root.ts");
-const ADONIS_COPY = path.join(ROOT, "adonisjs", "nexus-control-edge", "app", "lib", "repo-root.ts");
+// The AdonisJS package's own lint gate requires snake_case file names, so its
+// copy is `repo_root.ts`; the bytes are still required to match
+// `conduit-srv`'s `repo-root.ts` exactly.
+const ADONIS_COPY = path.join(ROOT, "adonisjs", "nexus-control-edge", "app", "lib", "repo_root.ts");
 const ADONIS_CONTROLLER = path.join(
   ROOT,
   "adonisjs",
@@ -46,7 +49,9 @@ describe("repo-root helper copies", () => {
 
   it("route every caller through the shared resolver, not a directory count", () => {
     const controller = readFileSync(ADONIS_CONTROLLER, "utf8");
-    expect(controller).toContain("resolvePipelineDir(__dirname)");
+    // The local carries a camelCase name because `__dirname` is not allowed by
+    // the package's naming rule; the property under test is the call itself.
+    expect(controller).toContain("resolvePipelineDir(moduleDir)");
     // The pre-fix default, in any of its spellings. Directory counting is the
     // thing being retired, so its reintroduction should fail a test rather than
     // wait for someone to notice an empty log stream from a worktree.

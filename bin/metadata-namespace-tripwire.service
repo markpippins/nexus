@@ -12,6 +12,9 @@
 # unit so the journal carries it, and --post files one change-log alert per new
 # evidence set (deduped by digest, so a persisting violation does not spam).
 #
+# VERDICT-EXIT: 1 = a legacy metadata key came back. Do not add OnFailure=:
+# the tripwire finding itself exits 1, on purpose.
+#
 # Read-only over nebula.agent_records; state + heartbeat in
 # ~/.cache/metadata-namespace-tripwire/state.json.
 [Unit]

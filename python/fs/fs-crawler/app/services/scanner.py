@@ -5,9 +5,10 @@ Handles resumable scanning with Redis state persistence
 
 import os
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import Iterable, List, Optional, Dict, Any, Set
 import structlog
 
 # Handle imports differently when run as a script vs module
@@ -297,6 +298,44 @@ class ScannerService:
         # TODO: Implement resume logic using Redis
         return None
     
+    def _parse_scan_state(self, scan_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize one Redis scan hash into a status record.
+
+        Values arrive from Redis as strings; this converts the counters and
+        JSON fields in place and derives progress/activity fields.
+        """
+        if 'files_processed' in scan_data:
+            try:
+                scan_data['files_processed'] = int(scan_data['files_processed'])
+            except ValueError:
+                scan_data['files_processed'] = 0
+
+        for field in ('completed_files', 'remaining_queue'):
+            if field in scan_data:
+                try:
+                    scan_data[field] = json.loads(scan_data[field])
+                except (json.JSONDecodeError, TypeError):
+                    scan_data[field] = []
+
+        scan_data['progress_percentage'] = self._progress_percentage(scan_data)
+
+        # Determine active/inactive based on status
+        scan_data['is_active'] = scan_data.get('status') in ['running', 'pending']
+
+        # Add current file and directory being scanned
+        scan_data['current_file'] = scan_data.get('current_file', '')
+        scan_data['current_directory'] = scan_data.get('current_directory', '')
+
+        return scan_data
+
+    @staticmethod
+    def _progress_percentage(scan_data: Dict[str, Any]) -> float:
+        """Progress percentage from processed files over the expected total."""
+        total_expected = len(scan_data.get('completed_files', [])) + len(scan_data.get('remaining_queue', []))
+        if total_expected <= 0:
+            return 0
+        return round((scan_data.get('files_processed', 0) / total_expected) * 100, 2)
+
     async def get_scan_status(self) -> Dict[str, Any]:
         """Get current scan status"""
         await self._init_clients()
@@ -308,44 +347,7 @@ class ScannerService:
         for key in scan_keys:
             scan_data = await self._redis("hgetall", key, default={})
             if scan_data:
-                # Convert string values to appropriate types where needed
-                if 'files_processed' in scan_data:
-                    try:
-                        scan_data['files_processed'] = int(scan_data['files_processed'])
-                    except ValueError:
-                        scan_data['files_processed'] = 0
-
-                # Parse JSON fields
-                import json
-                if 'completed_files' in scan_data:
-                    try:
-                        scan_data['completed_files'] = json.loads(scan_data['completed_files'])
-                    except (json.JSONDecodeError, TypeError):
-                        scan_data['completed_files'] = []
-
-                if 'remaining_queue' in scan_data:
-                    try:
-                        scan_data['remaining_queue'] = json.loads(scan_data['remaining_queue'])
-                    except (json.JSONDecodeError, TypeError):
-                        scan_data['remaining_queue'] = []
-
-                # Calculate progress percentage if possible
-                total_expected = len(scan_data.get('completed_files', [])) + len(scan_data.get('remaining_queue', []))
-                if total_expected > 0:
-                    scan_data['progress_percentage'] = round(
-                        (scan_data.get('files_processed', 0) / total_expected) * 100, 2
-                    )
-                else:
-                    scan_data['progress_percentage'] = 0
-
-                # Determine active/inactive based on status
-                scan_data['is_active'] = scan_data.get('status') in ['running', 'pending']
-
-                # Add current file and directory being scanned
-                scan_data['current_file'] = scan_data.get('current_file', '')
-                scan_data['current_directory'] = scan_data.get('current_directory', '')
-
-                all_scans.append(scan_data)
+                all_scans.append(self._parse_scan_state(scan_data))
 
         # Separate active and inactive scans
         active_scans = [scan for scan in all_scans if scan.get('is_active')]
@@ -391,47 +393,70 @@ class ScannerService:
             await self._redis("hset", scan_key, mapping=new_state)
             return new_state
     
+    @staticmethod
+    def _decode_json_list(raw: str) -> Optional[List[str]]:
+        """Decode a JSON list, or None when the stored value is not valid JSON."""
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+
+    def _supported_files_in(
+        self, root: str, filenames: Iterable[str], completed_files: Set[str]
+    ) -> List[str]:
+        """Supported, not-yet-completed files directly under one directory."""
+        file_paths = []
+        for filename in filenames:
+            file_path = os.path.join(root, filename)
+
+            # Skip if already completed in this scan
+            if file_path in completed_files:
+                continue
+
+            # Check if file extension is supported
+            if self._is_supported_file(filename):
+                file_paths.append(file_path)
+        return file_paths
+
+    def _resume_file_queue(self, scan_state: Dict[str, Any]) -> Optional[List[str]]:
+        """Return the saved queue to resume, or None when it must be rebuilt."""
+        remaining_queue = self._decode_json_list(scan_state.get("remaining_queue", "[]"))
+        if remaining_queue is None:
+            logger.warning("Failed to parse saved queue, rebuilding")
+            return None
+        if not remaining_queue:
+            return None
+
+        logger.info("Resuming from saved queue", files_remaining=len(remaining_queue))
+        return remaining_queue
+
+    def _completed_files(self, scan_state: Dict[str, Any]) -> Set[str]:
+        """Files already completed in this scan (empty when not resuming)."""
+        if not scan_state.get("resume"):
+            return set()
+        completed = self._decode_json_list(scan_state.get("completed_files", "[]"))
+        if completed is None:
+            return set()
+        return set(completed)
+
     async def _build_resumable_file_queue(self, root_path: str, scan_state: Dict[str, Any]) -> List[str]:
         """Build file queue with resume capability"""
-        import json
-        
         if scan_state.get("resume"):
             # Resume from saved queue
-            try:
-                remaining_queue = json.loads(scan_state.get("remaining_queue", "[]"))
-                if remaining_queue:
-                    logger.info("Resuming from saved queue", files_remaining=len(remaining_queue))
-                    return remaining_queue
-            except json.JSONDecodeError:
-                logger.warning("Failed to parse saved queue, rebuilding")
-        
-        # Build new file queue
-        file_queue = []
-        completed_files = set()
-        
-        if scan_state.get("resume"):
-            try:
-                completed_files = set(json.loads(scan_state.get("completed_files", "[]")))
-            except json.JSONDecodeError:
-                pass
-        
+            remaining_queue = self._resume_file_queue(scan_state)
+            if remaining_queue:
+                return remaining_queue
+
+        completed_files = self._completed_files(scan_state)
+
         logger.info("Building file queue", path=root_path)
-        
+
+        file_queue = []
         for root, dirs, files in os.walk(root_path):
             # Process directory metadata first
             await self._process_directory(root)
-            
-            for filename in files:
-                file_path = os.path.join(root, filename)
-                
-                # Skip if already completed in this scan
-                if file_path in completed_files:
-                    continue
-                
-                # Check if file extension is supported
-                if self._is_supported_file(filename):
-                    file_queue.append(file_path)
-        
+            file_queue.extend(self._supported_files_in(root, files, completed_files))
+
         logger.info("File queue built", total_files=len(file_queue))
         return file_queue
     

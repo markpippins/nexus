@@ -2,11 +2,11 @@ FROM node:18-alpine
 
 WORKDIR /app
 
-# Copy package files
-COPY package*.json ./
+# Copy package files, lockfile included
+COPY package.json package-lock.json ./
 
-# Install dependencies (no lockfile in repo — install resolves fresh)
-RUN npm install
+# Install from the committed lock: the same tree CI and the repo review
+RUN npm ci
 
 # Copy source code
 COPY . .

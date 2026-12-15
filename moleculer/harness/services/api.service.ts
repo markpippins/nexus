@@ -1,11 +1,12 @@
 import { Service, ServiceBroker } from "moleculer";
 import ApiGateway from "moleculer-web";
+import type { ApiSettingsSchema } from "moleculer-web";
 
 /**
  * Broker HTTP gateway for the harness-srv twin.
  *
  * Dispatch-through-Express (tackle/conduit/execution twin pattern): the
- * incumbent's 8-route Express app (3 write/execute routes, 2 SSE streams,
+ * incumbent's 9-route Express app (3 write/execute routes, 2 SSE streams,
  * job registry reads, health, sessions) runs verbatim behind one
  * harness.dispatch action. Every literal alias below is pinned to the
  * incumbent's committed openapi.yaml by the API drift gate.
@@ -17,14 +18,14 @@ import ApiGateway from "moleculer-web";
  * from a canary. The canary's POST probes are malformed-body negatives that
  * return 400 before any admission/DB work.
  */
-export default class ApiService extends Service {
+export default class ApiService extends Service<ApiSettingsSchema> {
   constructor(broker: ServiceBroker) {
     super(broker);
     this.parseServiceSchema({
       name: "api",
       mixins: [ApiGateway],
       settings: {
-        port: process.env.SERVICE_PORT || 4420,
+        port: Number(process.env.SERVICE_PORT) || 4420,
         ip: "0.0.0.0",
         routes: [
           {
@@ -37,19 +38,20 @@ export default class ApiService extends Service {
               "POST /run": "harness.dispatch",
               "POST /resolve-context": "harness.dispatch",
               "POST /run-direct": "harness.dispatch",
+              "GET /jobs": "harness.dispatch",
               "GET /jobs/:jobId": "harness.dispatch",
               "GET /jobs/:jobId/events": "harness.dispatch",
               "POST /jobs/:jobId/interrupt": "harness.dispatch",
               // Registered LAST: catch-alls into the verbatim Express app for
               // everything the literals don't name (unmatched paths, GET-only
-              // routes hit with other methods). `(.*)` = path-to-regexp 3.x
+              // routes hit with other methods). `{*splat}` = path-to-regexp 8.x
               // catch-all; bare `/` is a separate alias. Without these,
               // moleculer-web answers unmatched requests with its JSON
               // NotFoundError envelope instead of the incumbent's
               // Express-default HTML 404 — and dispatch that exhausts the
               // stack used to resolve early, yielding 200-empty.
               "* /": "harness.dispatch",
-              "* /(.*)": "harness.dispatch",
+              "* /{*splat}": "harness.dispatch",
             },
             onBeforeCall(ctx: any, _route: any, req: any, res: any) {
               ctx.meta.$req = req;

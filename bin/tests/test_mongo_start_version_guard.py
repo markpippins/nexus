@@ -12,6 +12,8 @@ What is pinned here:
   * the downgrade ladder is gone: no 4.2/4.0 fallback image survives, and the
     image is a single configurable value
   * a recorded volume version newer than the requested image is REFUSED (rc 2)
+  * a MISSING stamp falls back to a literal 8.0.38 floor, so wiping the state
+    directory cannot let an older image through against 8.0 data files
   * the refusal happens BEFORE the running container is stopped or removed —
     a refused start must change nothing
   * equal and newer images are allowed
@@ -129,7 +131,14 @@ esac
 
     def test_image_is_single_and_configurable(self):
         body = SOURCE.read_text()
-        self.assertIn('MONGO_VERSION="${MONGO_VERSION:-mongo:4.4.18}"', body)
+        # The default must match the live volume's data version. While it said
+        # 4.4.18, a bare run (no override, e.g. after a host reboot) asked for an
+        # image older than the data it was about to open, and the guard refused
+        # the start — the deployment stayed down until someone passed the image
+        # by hand. Measured 2026-12-09: `mongodb_data_v8` is stamped 8.0.38.
+        self.assertIn('MONGO_VERSION="${MONGO_VERSION:-mongo:8.0.38}"', body)
+        self.assertNotIn('${MONGO_VERSION:-mongo:4.4.18}', body,
+                         "the 4.4.18 default is the post-cutover regression")
 
     # -- refusal -----------------------------------------------------------
     def test_refuses_image_older_than_data_volume(self):
@@ -170,9 +179,27 @@ esac
 
     def test_first_run_without_a_version_file_is_allowed_and_seeds_it(self):
         self.assertIsNone(self.volume_version())
-        r = self.run_script({"MONGO_VERSION": "mongo:4.4.18"})
+        r = self.run_script({"MONGO_VERSION": "mongo:8.0.38"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.volume_version(), "4.4.18")
+        self.assertEqual(self.volume_version(), "8.0.38")
+
+    def test_missing_version_file_still_refuses_an_older_image(self):
+        # The state directory can be wiped independently of the data volume
+        # (fresh HOME, new machine, an accidental rm). A missing stamp used to
+        # only WARN, so a bare run fell through to the old default image
+        # against 8.0 data files. The floor replaces the stamp in that case.
+        self.assertIsNone(self.volume_version())
+        r = self.run_script({"MONGO_VERSION": "mongo:4.4.18"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("REFUSING to start an image older than the data volume", r.stderr)
+        self.assertIn("8.0.38", r.stderr)
+        self.assertIn("data floor", r.stderr)
+        dangerous = [c for c in self.calls()
+                     if c.startswith("stop") or c.startswith("rm") or c.startswith("run")]
+        self.assertEqual(dangerous, [],
+                         "an unstamped refusal must not touch docker either")
+        self.assertIsNone(self.volume_version(),
+                          "a refused start must not invent a stamp")
 
     # -- failure must not raise the floor ----------------------------------
     def test_failed_start_does_not_record_a_new_version(self):

@@ -100,7 +100,7 @@ Tackle role memory and orchestration: AI config, sessions, roles, scheduler, mem
 
 ```bash
 cd nexus && python3 tools/api-docs/extract_routes.py --out /tmp/api_inventory.json
-python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json   # (vision-srv also refreshes from the live FastAPI spec)
+python3 tools/api-docs/gen_openapi.py --inventory /tmp/api_inventory.json
 ```
 
 <!-- API-SPEC-BEGIN -->
@@ -135,7 +135,7 @@ Config resource families, each with standard CRUD:
 | `GET /config/ai` | Full config snapshot (all families). |
 | `POST /config/ai/import` | Import a full snapshot (replace). |
 | `POST /config/ai/seed-defaults` | Seed default config. |
-| `GET /config/ai/resolve/:role` | **Resolved config** for a role — the effective model/harness/bundle after priority + fallback resolution (what harness-srv uses). |
+| `GET /config/ai/resolve/:role` | **Resolved config** for a role — the effective model/harness/bundle after priority + fallback resolution (what harness-srv uses). Returns the real provider `api_key`, so it requires the `x-tackle-resolve-token` header matching `TACKLE_RESOLVE_TOKEN` (503 when unset, 401 when missing, 403 when wrong). |
 | `GET /config/ai/validate` | Validate config integrity. |
 | `POST /config/ai/test` | Test-invoke a model. |
 | `POST /config/ai/verify` | Verify a config (returns a session id). |

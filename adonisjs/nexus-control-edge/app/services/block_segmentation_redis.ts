@@ -22,7 +22,8 @@ const KEY_BLOCK = (snapId: string, blockId: string) => `nebula:snapshot:${snapId
 const KEY_CANDIDATES = (snapId: string) => `nebula:snapshot:${snapId}:segment_candidates`
 const KEY_GRAPH_OUT = (snapId: string, nodeId: string) => `nebula:graph:${snapId}:out:${nodeId}`
 const KEY_GRAPH_IN = (snapId: string, nodeId: string) => `nebula:graph:${snapId}:in:${nodeId}`
-const KEY_PROJECTION = (snapId: string, target: string) => `nebula:snapshot:${snapId}:bp_projection:${target}`
+const KEY_PROJECTION = (snapId: string, target: string) =>
+  `nebula:snapshot:${snapId}:bp_projection:${target}`
 const PATTERN_SNAPSHOT = (snapId: string) => `nebula:snapshot:${snapId}:*`
 const KEY_INBOX_POINTER = (role: string) => `inbox:pointer:${role}`
 
@@ -162,7 +163,10 @@ export async function cacheBlocks(snapId: string, blocks: Record<string, any>[])
   await pipeline.exec()
 }
 
-export async function getCachedBlock(snapId: string, blockId: string): Promise<Record<string, string> | null> {
+export async function getCachedBlock(
+  snapId: string,
+  blockId: string
+): Promise<Record<string, string> | null> {
   const r = getRedis()
   const raw = await r.hgetall(KEY_BLOCK(snapId, blockId))
   if (!raw || Object.keys(raw).length === 0) return null
@@ -173,7 +177,13 @@ export async function invalidateBlocks(snapId: string): Promise<void> {
   const r = getRedis()
   let cursor = '0'
   do {
-    const [nextCursor, keys] = await r.scan(cursor, 'MATCH', `nebula:snapshot:${snapId}:block:*`, 'COUNT', 100)
+    const [nextCursor, keys] = await r.scan(
+      cursor,
+      'MATCH',
+      `nebula:snapshot:${snapId}:block:*`,
+      'COUNT',
+      100
+    )
     cursor = nextCursor
     if (keys.length > 0) {
       await r.del(...keys)
@@ -183,7 +193,11 @@ export async function invalidateBlocks(snapId: string): Promise<void> {
 
 // ── Segment Candidate Cache ───────────────────────────────────────────
 
-export async function cacheCandidate(snapId: string, candidateId: string, data: Record<string, any>): Promise<void> {
+export async function cacheCandidate(
+  snapId: string,
+  candidateId: string,
+  data: Record<string, any>
+): Promise<void> {
   const r = getRedis()
   await r.hset(KEY_CANDIDATES(snapId), candidateId, JSON.stringify(data))
   await r.expire(KEY_CANDIDATES(snapId), 3600)
@@ -224,7 +238,7 @@ export async function cacheGraphFromReferences(
     source_segment_id?: string | null
     target_block_id?: string | null
     target_segment_id?: string | null
-  }>,
+  }>
 ): Promise<void> {
   const r = getRedis()
   const pipeline = r.pipeline()
@@ -244,7 +258,13 @@ export async function cacheGraphFromReferences(
 
   let cursor = '0'
   do {
-    const [nextCursor, keys] = await r.scan(cursor, 'MATCH', `nebula:graph:${snapId}:*`, 'COUNT', 100)
+    const [nextCursor, keys] = await r.scan(
+      cursor,
+      'MATCH',
+      `nebula:graph:${snapId}:*`,
+      'COUNT',
+      100
+    )
     cursor = nextCursor
     if (keys.length > 0) {
       pipeline.del(...keys)
@@ -290,7 +310,13 @@ export async function invalidateGraph(snapId: string): Promise<void> {
   const r = getRedis()
   let cursor = '0'
   do {
-    const [nextCursor, keys] = await r.scan(cursor, 'MATCH', `nebula:graph:${snapId}:*`, 'COUNT', 100)
+    const [nextCursor, keys] = await r.scan(
+      cursor,
+      'MATCH',
+      `nebula:graph:${snapId}:*`,
+      'COUNT',
+      100
+    )
     cursor = nextCursor
     if (keys.length > 0) {
       await r.del(...keys)
@@ -306,7 +332,10 @@ export async function cacheProjection(snapId: string, target: string, data: any)
   await r.set(key, JSON.stringify(data), 'EX', 3600)
 }
 
-export async function getCachedProjection(snapId: string, target: string = 'BP'): Promise<any | null> {
+export async function getCachedProjection(
+  snapId: string,
+  target: string = 'BP'
+): Promise<any | null> {
   const r = getRedis()
   const raw = await r.get(KEY_PROJECTION(snapId, target))
   if (!raw) return null
@@ -324,7 +353,13 @@ export async function invalidateProjection(snapId: string, target?: string): Pro
   } else {
     let cursor = '0'
     do {
-      const [nextCursor, keys] = await r.scan(cursor, 'MATCH', `nebula:snapshot:${snapId}:bp_projection:*`, 'COUNT', 100)
+      const [nextCursor, keys] = await r.scan(
+        cursor,
+        'MATCH',
+        `nebula:snapshot:${snapId}:bp_projection:*`,
+        'COUNT',
+        100
+      )
       cursor = nextCursor
       if (keys.length > 0) {
         await r.del(...keys)

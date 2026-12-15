@@ -122,16 +122,21 @@ describe('0010 stereotype lifecycle (hermetic real database)', () => {
       migrationFiles.includes('0010_stereotype_lifecycle.sql'),
       '0010_stereotype_lifecycle.sql must be present in migrations/'
     );
-    // The retire verb is the last migration today, but later migrations will
-    // follow it. Assert presence and ordering, never an exact count.
+    // The retire verb is no longer the tail: the resolution fact-view PoC
+    // migration follows it. Assert presence and ordering, never an exact count.
     assert.ok(
       migrationFiles.length >= 10,
       `expected at least 10 migrations, found ${migrationFiles.length}`
     );
+    assert.deepEqual(
+      migrationFiles,
+      [...migrationFiles].sort(),
+      'migrations must stay in sorted order, highest number last'
+    );
     assert.equal(
       migrationFiles[migrationFiles.length - 1],
-      '0010_stereotype_lifecycle.sql',
-      'the lifecycle verb must be the highest-numbered migration until another lands'
+      '0011_resolution_fact_view.sql',
+      'the lifecycle verb is followed by the 0011 resolution fact view; the chain ends at the highest-numbered migration'
     );
   });
 

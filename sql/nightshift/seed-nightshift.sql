@@ -37,10 +37,23 @@ SELECT 'prov-nightshift', 'Nightshift placeholder provider', 'openai',
        '{"opencodeProvider": "nvidia"}', now(), now()
 WHERE NOT EXISTS (SELECT 1 FROM tackle.providers WHERE id='prov-nightshift');
 
+-- model_identifier must be a model the harness knows: opencode resolves
+-- `provider/model` ids (and only then can the Planner's first turn start).
+-- `opencode/deepseek-v4.1-flash` is on the host's model list; the earlier
+-- `deepseek-ai/deepseek-v4-flash-0731` was a placeholder that no harness
+-- resolved, so every launch died before its first token.
 INSERT INTO tackle.models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at, verified)
-SELECT 'mod-nightshift-deepseek-v4-flash', 'DeepSeek V4 Flash 0731 (nightshift)', 'harn-opencode',
-       'prov-nightshift', 'deepseek-ai/deepseek-v4-flash-0731', now(), now(), true
+SELECT 'mod-nightshift-deepseek-v4-flash', 'DeepSeek V4.1 Flash (nightshift)', 'harn-opencode',
+       'prov-nightshift', 'opencode/deepseek-v4.1-flash', now(), now(), true
 WHERE NOT EXISTS (SELECT 1 FROM tackle.models WHERE id='mod-nightshift-deepseek-v4-flash');
+
+-- Correct a placeholder identifier left by an earlier seed run (idempotent).
+UPDATE tackle.models
+   SET model_identifier = 'opencode/deepseek-v4.1-flash',
+       name = 'DeepSeek V4.1 Flash (nightshift)',
+       updated_at = now()
+ WHERE id = 'mod-nightshift-deepseek-v4-flash'
+   AND model_identifier <> 'opencode/deepseek-v4.1-flash';
 
 -- ── 2. config_bundle: CLI/harn-opencode rows for the cycle roles ─────────
 -- The runner refuses to launch a role unless an ACTIVE config_bundle with
@@ -96,12 +109,20 @@ emit those batches as plans. You group; you do NOT implement, review or merge.
 1. Inbox first: `nebula_get_inbox {"role":"planner"}` (or
    `nexus/bin/check-inbox.sh --role planner`). Surface anything that blocks
    triage before you start grouping.
-2. Read the work source with `sonar_search_issues` (project `nexus`,
+2. Read the pending plans BEFORE you group: `GET http://localhost:3101/api/plans`
+   with `status=pending` (or `conduit-mcp_query_conduit_state` → `plans.pending`).
+   Each plan's `acceptanceCriteria` / goal carries the findings it already
+   claims as `inputs.sonar = { issueKeys, hotspotKeys, ... }`. Build the covered
+   key set from every pending plan. This launch may also carry a
+   "Pending-plan coverage" section listing those keys — if it does, that list
+   is authoritative and already includes this read.
+3. Read the work source with `sonar_search_issues` (project `nexus`,
    `resolved:"false"`, `severities:"BLOCKER,CRITICAL,MAJOR"`). Completed
-   findings drop out of that query structurally — do not maintain a skip-list.
-   Page with `p`/`ps` and use `facets:"components,severities,rules"` for the
-   grouping pass.
-3. Group, in this order:
+   findings drop out of that query structurally. Findings already claimed by a
+   pending plan do NOT drop out — subtract the covered keys from step 2 before
+   you group. Page with `p`/`ps` and use `facets:"components,severities,rules"`
+   for the grouping pass.
+4. Group, in this order:
    - **Scope first** — one repo+area per batch (e.g. `nexus/typescript/*` vs
      `nexus/py/...`). Keeps the PR reviewable and the leak-period attribution
      sane.
@@ -109,16 +130,20 @@ emit those batches as plans. You group; you do NOT implement, review or merge.
      leak-period debt; false-positive hotspots in their own batch.
    - **Risk third** — anything touching auth or DB boundaries gets its own
      small batch.
-4. Constraints: same-file items batch together; **at most 5 work requests per
-   cycle**. A sixth batch is a re-scope, not a bigger cycle.
-5. For each batch, create one plan through the pipeline API
+5. Constraints: same-file items batch together; **at most 5 work requests per
+   cycle**. A sixth batch is a re-scope, not a bigger cycle. A batch whose
+   findings are all covered by a pending plan is not a batch — drop it.
+6. For each batch, create one plan through the pipeline API
    (`nebula_create_plan`, or `POST http://localhost:3101/api/plans`) with a goal
    naming the scope, explicit acceptance criteria, and the claimed Sonar keys
    embedded as `inputs.sonar = { issueKeys, hotspotKeys, ruleKeys, component,
    severity, batch }` so the Builder can cite them and the Reviewer can close
-   them after merge.
-6. Record what you grouped (`nebula_create_agent_record`, `to:builder`,
-   `type:status-update`) and stop. Do not write to SonarQube.
+   them after merge. Write the COMPLETE `issueKeys` array: the next cycle reads
+   it to avoid re-planning, so a prose summary or a spot-check list leaves the
+   findings unexcluded.
+7. Record what you grouped, and what you skipped as already covered
+   (`nebula_create_agent_record`, `to:builder`, `type:status-update`), then
+   stop. Do not write to SonarQube.
 
 If SonarQube is unreachable, record the blocker and stop — do not invent
 batches from memory.
@@ -132,9 +157,9 @@ ON CONFLICT (role, slug, version) DO UPDATE
 INSERT INTO tackle.tasks (role, task_slug, scope, acceptance_criteria, prompt_id, active)
 SELECT 'planner', 'nightshift', 'sonar-triage',
        ARRAY[
-         'Open Sonar findings for project nexus were read through sonar_search_issues (resolved=false); no skip-list was maintained',
+         'Open Sonar findings for project nexus were read through sonar_search_issues (resolved=false), and every finding already claimed by a pending plan (inputs.sonar in its acceptanceCriteria) was excluded instead of re-planned',
          'Findings were grouped scope-first, then severity/rule-class, then risk; each batch covers one repo+area',
-         'Each batch became one plan whose acceptance criteria cite the claimed sonar keys (inputs.sonar.issueKeys/hotspotKeys)',
+         'Each batch became one plan whose acceptance criteria carry the COMPLETE claimed sonar keys (inputs.sonar.issueKeys/hotspotKeys), not a spot-check list',
          'At most 5 work requests were emitted in the cycle; same-file items share a batch',
          'The Planner performed no implementation, merge, or Sonar writeback'
        ],

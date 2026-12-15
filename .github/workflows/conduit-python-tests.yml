@@ -51,32 +51,25 @@ jobs:
           cache: 'pip'
           cache-dependency-path: python/conduit/pyproject.toml
 
-      - name: Install test deps
+      - name: Install test deps (locked)
+        # python/conduit/requirements-ci.txt pins the WHOLE environment, not
+        # just the headline names. The unpinned version of this step is what
+        # turned main red at eee08beb8 with no code change: `fastapi` resolved
+        # a new `opentelemetry-api` (1.46.0) whose `get_logger()` made its
+        # parameters keyword-only, while fastapi 0.165.1 calls it positionally
+        # -- every request through the telemetry wrapper raised TypeError, and
+        # test_metrics_auth_middleware.py saw no `http.response.start` and
+        # failed with StopIteration. The gate must describe the commit, not
+        # the day's resolver; see the lock file's header for the evidence.
+        #
+        # psycopg2-binary, tiktoken, pydantic, prometheus_client and sqlalchemy
+        # are import-time deps of the app package in the hermetic tier (not a
+        # database connection). sqlalchemy is also undeclared in pyproject,
+        # which lists only tiktoken -- that packaging gap is separate from this
+        # gate and is not papered over here; the DB tier is still excluded.
         run: |
           python -m pip install --upgrade pip
-          # psycopg2-binary and tiktoken are imported at module scope by parts of
-          # the suite even in the hermetic tier; they are package runtime deps,
-          # not a database connection.
-          #
-          # pydantic and fastapi are the same story, and their absence was this
-          # job's first real finding: 10 of 20 files failed collection with
-          # ModuleNotFoundError, so the gate reported the runner's install list
-          # rather than the commit. The suite is still DB-free -- these are
-          # import-time deps of the app package, not a connection.
-          #
-          # prometheus_client is the same case once more: app.main imports it at
-          # module scope to build the metrics counters, and the middleware
-          # regression test drives that app over ASGI.
-          #
-          # sqlalchemy lands here for the same reason and through the same door:
-          # app.main -> app.api.routes_delta -> app.services.reducer_service ->
-          # app.storage.delta_store imports Column/String/Text at module scope,
-          # so `from app.main import app` needs it even with no connection. It is
-          # an import-time dep of the app package, not a database. (It is also
-          # undeclared in pyproject, which lists only tiktoken -- that packaging
-          # gap is separate from this gate and is not papered over here: the job
-          # installs what the app imports, and the DB tier is still excluded.)
-          pip install pytest psycopg2-binary tiktoken pydantic fastapi prometheus_client sqlalchemy
+          python -m pip install -r python/conduit/requirements-ci.txt
 
       - name: Record resolved tools in the run log
         run: |

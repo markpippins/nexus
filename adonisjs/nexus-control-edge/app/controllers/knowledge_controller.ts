@@ -13,7 +13,7 @@ import db from '@adonisjs/lucid/services/db'
  */
 
 function intParam(v: any, dflt: number, min = 0, max = 500): number {
-  const n = v === undefined ? dflt : parseInt(String(v), 10)
+  const n = v === undefined ? dflt : Number.parseInt(String(v), 10)
   if (Number.isNaN(n)) return dflt
   return Math.max(min, Math.min(max, n))
 }
@@ -23,16 +23,33 @@ export default class KnowledgeController {
   async entities({ request, response }: HttpContext) {
     try {
       const q = request.qs()
-      const { section, entity_type: entityType, status, search } = q as Record<string, string | undefined>
+      const {
+        section,
+        entity_type: entityType,
+        status,
+        search,
+      } = q as Record<string, string | undefined>
       const limit = intParam(q.limit, 100, 1, 500)
       const offset = intParam(q.offset, 0, 0)
 
       const conditions: string[] = []
       const params: any[] = []
-      if (section) { conditions.push('section = ?'); params.push(section) }
-      if (entityType) { conditions.push('entity_type = ?'); params.push(entityType) }
-      if (status) { conditions.push('status = ?'); params.push(status) }
-      if (search) { conditions.push('(name ILIKE ? OR description ILIKE ?)'); params.push(`%${search}%`, `%${search}%`) }
+      if (section) {
+        conditions.push('section = ?')
+        params.push(section)
+      }
+      if (entityType) {
+        conditions.push('entity_type = ?')
+        params.push(entityType)
+      }
+      if (status) {
+        conditions.push('status = ?')
+        params.push(status)
+      }
+      if (search) {
+        conditions.push('(name ILIKE ? OR description ILIKE ?)')
+        params.push(`%${search}%`, `%${search}%`)
+      }
 
       const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
       const allParams = [...params, limit, offset]
@@ -58,7 +75,9 @@ export default class KnowledgeController {
         offset,
       })
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to list entities', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to list entities', message: err?.message ?? String(err) })
     }
   }
 
@@ -70,11 +89,15 @@ export default class KnowledgeController {
         [params.section, params.entity_id]
       )
       if (!row.rows[0]) {
-        return response.status(404).json({ error: `Entity not found: ${params.section}/${params.entity_id}` })
+        return response
+          .status(404)
+          .json({ error: `Entity not found: ${params.section}/${params.entity_id}` })
       }
       return response.json(row.rows[0])
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to get entity', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to get entity', message: err?.message ?? String(err) })
     }
   }
 
@@ -106,7 +129,9 @@ export default class KnowledgeController {
         inbound: { count: inbound.rows.length, edges: inbound.rows },
       })
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to list relations', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to list relations', message: err?.message ?? String(err) })
     }
   }
 
@@ -114,17 +139,38 @@ export default class KnowledgeController {
   async edges({ request, response }: HttpContext) {
     try {
       const q = request.qs()
-      const { source_section: sourceSection, source_id: sourceId, target_section: targetSection, target_id: targetId, relation_type: relationType } = q as Record<string, string | undefined>
+      const {
+        source_section: sourceSection,
+        source_id: sourceId,
+        target_section: targetSection,
+        target_id: targetId,
+        relation_type: relationType,
+      } = q as Record<string, string | undefined>
       const limit = intParam(q.limit, 100, 1, 500)
       const offset = intParam(q.offset, 0, 0)
 
       const conditions: string[] = []
       const params: any[] = []
-      if (sourceSection) { conditions.push('e.source_section = ?'); params.push(sourceSection) }
-      if (sourceId) { conditions.push('e.source_id = ?'); params.push(sourceId) }
-      if (targetSection) { conditions.push('e.target_section = ?'); params.push(targetSection) }
-      if (targetId) { conditions.push('e.target_id = ?'); params.push(targetId) }
-      if (relationType) { conditions.push('e.relation_type = ?'); params.push(relationType) }
+      if (sourceSection) {
+        conditions.push('e.source_section = ?')
+        params.push(sourceSection)
+      }
+      if (sourceId) {
+        conditions.push('e.source_id = ?')
+        params.push(sourceId)
+      }
+      if (targetSection) {
+        conditions.push('e.target_section = ?')
+        params.push(targetSection)
+      }
+      if (targetId) {
+        conditions.push('e.target_id = ?')
+        params.push(targetId)
+      }
+      if (relationType) {
+        conditions.push('e.relation_type = ?')
+        params.push(relationType)
+      }
 
       const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
       const allParams = [...params, limit, offset]
@@ -145,9 +191,16 @@ export default class KnowledgeController {
         db.rawQuery(sql, allParams),
         db.rawQuery(countSql, params),
       ])
-      return response.json({ edges: rows.rows, count: countResult.rows[0]?.count ?? 0, limit, offset })
+      return response.json({
+        edges: rows.rows,
+        count: countResult.rows[0]?.count ?? 0,
+        limit,
+        offset,
+      })
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to list edges', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to list edges', message: err?.message ?? String(err) })
     }
   }
 
@@ -155,15 +208,28 @@ export default class KnowledgeController {
   async crossReferences({ request, response }: HttpContext) {
     try {
       const q = request.qs()
-      const { map_name: mapName, source_section: sourceSection, target_id: targetId } = q as Record<string, string | undefined>
+      const {
+        map_name: mapName,
+        source_section: sourceSection,
+        target_id: targetId,
+      } = q as Record<string, string | undefined>
       const limit = intParam(q.limit, 100, 1, 500)
       const offset = intParam(q.offset, 0, 0)
 
       const conditions: string[] = []
       const params: any[] = []
-      if (mapName) { conditions.push('xr.map_name = ?'); params.push(mapName) }
-      if (sourceSection) { conditions.push('xr.source_section = ?'); params.push(sourceSection) }
-      if (targetId) { conditions.push('xr.target_id = ?'); params.push(targetId) }
+      if (mapName) {
+        conditions.push('xr.map_name = ?')
+        params.push(mapName)
+      }
+      if (sourceSection) {
+        conditions.push('xr.source_section = ?')
+        params.push(sourceSection)
+      }
+      if (targetId) {
+        conditions.push('xr.target_id = ?')
+        params.push(targetId)
+      }
 
       const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
       const allParams = [...params, limit, offset]
@@ -181,9 +247,16 @@ export default class KnowledgeController {
         db.rawQuery(sql, allParams),
         db.rawQuery(countSql, params),
       ])
-      return response.json({ crossReferences: rows.rows, count: countResult.rows[0]?.count ?? 0, limit, offset })
+      return response.json({
+        crossReferences: rows.rows,
+        count: countResult.rows[0]?.count ?? 0,
+        limit,
+        offset,
+      })
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to list cross-references', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to list cross-references', message: err?.message ?? String(err) })
     }
   }
 
@@ -201,21 +274,28 @@ export default class KnowledgeController {
       )
       return response.json({ migrations: rows.rows, count: rows.rows.length, limit })
     } catch (err: any) {
-      return response.status(500).json({ error: 'Failed to list migrations', message: err?.message ?? String(err) })
+      return response
+        .status(500)
+        .json({ error: 'Failed to list migrations', message: err?.message ?? String(err) })
     }
   }
 
   /** GET /knowledge/summary */
   async summary(_ctx: HttpContext) {
     try {
-      const [entityCount, edgeCount, xrefCount, migrationCount, sections, relationTypes] = await Promise.all([
-        db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_entities'),
-        db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_edges'),
-        db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_cross_references'),
-        db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_migrations'),
-        db.rawQuery('SELECT section, COUNT(*)::int AS count FROM graph_entities GROUP BY section ORDER BY count DESC'),
-        db.rawQuery('SELECT relation_type, COUNT(*)::int AS count FROM graph_edges GROUP BY relation_type ORDER BY count DESC'),
-      ])
+      const [entityCount, edgeCount, xrefCount, migrationCount, sections, relationTypes] =
+        await Promise.all([
+          db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_entities'),
+          db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_edges'),
+          db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_cross_references'),
+          db.rawQuery('SELECT COUNT(*)::int AS count FROM graph_migrations'),
+          db.rawQuery(
+            'SELECT section, COUNT(*)::int AS count FROM graph_entities GROUP BY section ORDER BY count DESC'
+          ),
+          db.rawQuery(
+            'SELECT relation_type, COUNT(*)::int AS count FROM graph_edges GROUP BY relation_type ORDER BY count DESC'
+          ),
+        ])
       return {
         entityCount: entityCount.rows[0]?.count ?? 0,
         edgeCount: edgeCount.rows[0]?.count ?? 0,
