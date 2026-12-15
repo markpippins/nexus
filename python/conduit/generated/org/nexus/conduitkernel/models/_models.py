@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from .. import models as _models
 
 
-class BreakerFailureRecoveryConfig(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class BreakerFailureRecoveryConfig(_Model):
     """BreakerFailureRecoveryConfig.
 
     :ivar max_retries_per_model:
@@ -63,7 +63,7 @@ class BreakerFailureRecoveryConfig(_Model):  # pylint: disable=docstring-keyword
         super().__init__(*args, **kwargs)
 
 
-class BreakerStateResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class BreakerStateResponse(_Model):
     """BreakerStateResponse.
 
     :ivar state: Required.
@@ -151,7 +151,7 @@ class BreakerStateResponse(_Model):  # pylint: disable=docstring-keyword-should-
         super().__init__(*args, **kwargs)
 
 
-class BreakerTripRequest(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class BreakerTripRequest(_Model):
     """BreakerTripRequest.
 
     :ivar error: Required.
@@ -193,7 +193,7 @@ class BreakerTripRequest(_Model):  # pylint: disable=docstring-keyword-should-ma
         super().__init__(*args, **kwargs)
 
 
-class CompareResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class CompareResponse(_Model):
     """CompareResponse.
 
     :ivar differences: Required.
@@ -226,7 +226,7 @@ class CompareResponse(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class ConsistencyCheckResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ConsistencyCheckResponse(_Model):
     """ConsistencyCheckResponse.
 
     :ivar consistent: Required.
@@ -259,7 +259,7 @@ class ConsistencyCheckResponse(_Model):  # pylint: disable=docstring-keyword-sho
         super().__init__(*args, **kwargs)
 
 
-class DeleteReceiptsResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class DeleteReceiptsResponse(_Model):
     """Delete receipts response.
 
     :ivar deleted: Required.
@@ -301,7 +301,7 @@ class DeltaApplyRequest(_Model):
     """DeltaApplyRequest."""
 
 
-class DeltaResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class DeltaResponse(_Model):
     """DeltaResponse.
 
     :ivar applied: Required.
@@ -333,7 +333,7 @@ class DeltaResponse(_Model):  # pylint: disable=docstring-keyword-should-match-k
         super().__init__(*args, **kwargs)
 
 
-class GraphResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class GraphResponse(_Model):
     """State graph with pagination.
 
     :ivar nodes: Required.
@@ -381,7 +381,7 @@ class GraphResponse(_Model):  # pylint: disable=docstring-keyword-should-match-k
         super().__init__(*args, **kwargs)
 
 
-class IdentityListResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class IdentityListResponse(_Model):
     """IdentityListResponse.
 
     :ivar identities: Required.
@@ -411,7 +411,7 @@ class IdentityListResponse(_Model):  # pylint: disable=docstring-keyword-should-
         super().__init__(*args, **kwargs)
 
 
-class IdentityResolutionResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class IdentityResolutionResponse(_Model):
     """Identity resolution response.
 
     :ivar id: Required.
@@ -462,7 +462,7 @@ class IdentityResolutionResponse(_Model):  # pylint: disable=docstring-keyword-s
         super().__init__(*args, **kwargs)
 
 
-class IdentityResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class IdentityResponse(_Model):
     """A work-request identity record.
 
     :ivar identity_id: Required.
@@ -519,7 +519,7 @@ class IdentityResponse(_Model):  # pylint: disable=docstring-keyword-should-matc
         super().__init__(*args, **kwargs)
 
 
-class IdentityUpdateResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class IdentityUpdateResponse(_Model):
     """IdentityUpdateResponse.
 
     :ivar identity_id: Required.
@@ -552,7 +552,7 @@ class IdentityUpdateResponse(_Model):  # pylint: disable=docstring-keyword-shoul
         super().__init__(*args, **kwargs)
 
 
-class LatestReceiptTypeResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class LatestReceiptTypeResponse(_Model):
     """Latest receipt type for a plan.
 
     :ivar plan_id: Required.
@@ -586,7 +586,7 @@ class LatestReceiptTypeResponse(_Model):  # pylint: disable=docstring-keyword-sh
         super().__init__(*args, **kwargs)
 
 
-class LineageResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class LineageResponse(_Model):
     """Lineage events.
 
     :ivar events: Required.
@@ -619,7 +619,7 @@ class LineageResponse(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class LivenessResponse(_Model):  # pylint: disable=docstring-missing-param
+class LivenessResponse(_Model):
     """Liveness probe response.
 
     :ivar status: Required. Default value is "alive".
@@ -634,7 +634,7 @@ class LivenessResponse(_Model):  # pylint: disable=docstring-missing-param
         self.status: Literal["alive"] = "alive"
 
 
-class MetricsResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class MetricsResponse(_Model):
     """MetricsResponse.
 
     :ivar metrics: Required.
@@ -662,7 +662,7 @@ class MetricsResponse(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class PlanDetailResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class PlanDetailResponse(_Model):
     """PlanDetailResponse.
 
     :ivar plan_num: Required.
@@ -742,7 +742,7 @@ class PlanDetailResponse(_Model):  # pylint: disable=docstring-keyword-should-ma
         super().__init__(*args, **kwargs)
 
 
-class PlanRawReceiptsResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class PlanRawReceiptsResponse(_Model):
     """Raw receipt rows for a plan.
 
     :ivar plan_id: Required.
@@ -780,7 +780,7 @@ class PlanRawReceiptsResponse(_Model):  # pylint: disable=docstring-keyword-shou
         super().__init__(*args, **kwargs)
 
 
-class PlanReceiptItem(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class PlanReceiptItem(_Model):
     """Plan detail with WRP state machine position.
 
     :ivar id:
@@ -827,7 +827,7 @@ class PlanReceiptItem(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class PlanReceiptsResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class PlanReceiptsResponse(_Model):
     """Formatted receipts list for a plan.
 
     :ivar plan_id: Required.
@@ -865,7 +865,7 @@ class PlanReceiptsResponse(_Model):  # pylint: disable=docstring-keyword-should-
         super().__init__(*args, **kwargs)
 
 
-class ReadinessResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReadinessResponse(_Model):
     """Readiness probe response.
 
     :ivar status: Required. Is either a Literal["ready"] type or a Literal["unready"] type.
@@ -897,7 +897,7 @@ class ReadinessResponse(_Model):  # pylint: disable=docstring-keyword-should-mat
         super().__init__(*args, **kwargs)
 
 
-class ReceiptByIdResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReceiptByIdResponse(_Model):
     """Single receipt by ID.
 
     :ivar id: Required.
@@ -930,7 +930,7 @@ class ReceiptByIdResponse(_Model):  # pylint: disable=docstring-keyword-should-m
         super().__init__(*args, **kwargs)
 
 
-class ReceiptInsertRequest(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReceiptInsertRequest(_Model):
     """Receipt insert request (C1 single persistence path).
 
     :ivar id: Required.
@@ -1027,7 +1027,7 @@ class ReceiptInsertRequest(_Model):  # pylint: disable=docstring-keyword-should-
         super().__init__(*args, **kwargs)
 
 
-class ReceiptInsertResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReceiptInsertResponse(_Model):
     """Receipt insert response.
 
     :ivar ok: Required.
@@ -1065,7 +1065,7 @@ class ReceiptInsertResponse(_Model):  # pylint: disable=docstring-keyword-should
         super().__init__(*args, **kwargs)
 
 
-class ReceiptResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReceiptResponse(_Model):
     """Receipt record (unified view from nebula.receipts_unified).
 
     :ivar receipt_id: Required.
@@ -1128,7 +1128,7 @@ class ReceiptResponse(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class ReceiptsByPlanResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReceiptsByPlanResponse(_Model):
     """Receipts by plan number.
 
     :ivar plan_num: Required.
@@ -1166,7 +1166,7 @@ class ReceiptsByPlanResponse(_Model):  # pylint: disable=docstring-keyword-shoul
         super().__init__(*args, **kwargs)
 
 
-class ReplayResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class ReplayResponse(_Model):
     """ReplayResponse.
 
     :ivar replayed: Required.
@@ -1198,7 +1198,7 @@ class ReplayResponse(_Model):  # pylint: disable=docstring-keyword-should-match-
         super().__init__(*args, **kwargs)
 
 
-class RootResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class RootResponse(_Model):
     """Root service info.
 
     :ivar service: Required. Default value is "WRP Kernel Runtime".
@@ -1236,7 +1236,7 @@ class RootResponse(_Model):  # pylint: disable=docstring-keyword-should-match-ke
         self.service: Literal["WRP Kernel Runtime"] = "WRP Kernel Runtime"
 
 
-class SessionCostUpdateRequest(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionCostUpdateRequest(_Model):
     """SessionCostUpdateRequest.
 
     :ivar cost_usd: Required.
@@ -1264,7 +1264,7 @@ class SessionCostUpdateRequest(_Model):  # pylint: disable=docstring-keyword-sho
         super().__init__(*args, **kwargs)
 
 
-class SessionCostUpdateResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionCostUpdateResponse(_Model):
     """SessionCostUpdateResponse.
 
     :ivar updated: Required.
@@ -1302,7 +1302,7 @@ class SessionCostUpdateResponse(_Model):  # pylint: disable=docstring-keyword-sh
         super().__init__(*args, **kwargs)
 
 
-class SessionHeartbeatRequest(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionHeartbeatRequest(_Model):
     """SessionHeartbeatRequest.
 
     :ivar role:
@@ -1341,7 +1341,7 @@ class SessionHeartbeatRequest(_Model):  # pylint: disable=docstring-keyword-shou
         super().__init__(*args, **kwargs)
 
 
-class SessionHeartbeatResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionHeartbeatResponse(_Model):
     """SessionHeartbeatResponse.
 
     :ivar updated: Required.
@@ -1379,7 +1379,7 @@ class SessionHeartbeatResponse(_Model):  # pylint: disable=docstring-keyword-sho
         super().__init__(*args, **kwargs)
 
 
-class SessionKillResult(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionKillResult(_Model):
     """SessionKillResult.
 
     :ivar killed: Required.
@@ -1426,7 +1426,7 @@ class SessionKillResult(_Model):  # pylint: disable=docstring-keyword-should-mat
         super().__init__(*args, **kwargs)
 
 
-class SessionListResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionListResponse(_Model):
     """SessionListResponse.
 
     :ivar sessions: Required.
@@ -1459,7 +1459,7 @@ class SessionListResponse(_Model):  # pylint: disable=docstring-keyword-should-m
         super().__init__(*args, **kwargs)
 
 
-class SessionResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SessionResponse(_Model):
     """SessionResponse.
 
     :ivar session_id: Required.
@@ -1537,7 +1537,7 @@ class SessionResponse(_Model):  # pylint: disable=docstring-keyword-should-match
         super().__init__(*args, **kwargs)
 
 
-class StateHealthResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class StateHealthResponse(_Model):
     """State health check.
 
     :ivar status: Required. Default value is "ok".
@@ -1570,7 +1570,7 @@ class StateHealthResponse(_Model):  # pylint: disable=docstring-keyword-should-m
         self.status: Literal["ok"] = "ok"
 
 
-class StateSummaryResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class StateSummaryResponse(_Model):
     """StateSummaryResponse.
 
     :ivar state:
@@ -1601,7 +1601,7 @@ class StateSummaryResponse(_Model):  # pylint: disable=docstring-keyword-should-
         super().__init__(*args, **kwargs)
 
 
-class SystemInfoResponse(_Model):  # pylint: disable=docstring-keyword-should-match-keyword-only
+class SystemInfoResponse(_Model):
     """System info summary.
 
     :ivar kernel_version: Required.

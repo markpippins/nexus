@@ -36,6 +36,7 @@ import {
   rearmBundlesForModel,
   deactivateBundlesForUnverifiedModels,
 } from "../db";
+import { requireResolveToken } from "../resolve-auth.js";
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
@@ -431,11 +432,12 @@ aiConfigRouter.post("/bundles/:role", async (req, res) => {
 
 // ── Resolved Config ────────────────────────────────────────────
 
-aiConfigRouter.get("/resolve/:role", async (req, res) => {
+aiConfigRouter.get("/resolve/:role", requireResolveToken, async (req, res) => {
   try {
-    const config = await getResolvedRoleConfig(req.params.role);
+    const role = String(req.params.role);
+    const config = await getResolvedRoleConfig(role);
     if (!config) {
-      res.status(404).json({ error: `No config found for role '${req.params.role}'` });
+      res.status(404).json({ error: `No config found for role '${role}'` });
       return;
     }
     res.json(config);

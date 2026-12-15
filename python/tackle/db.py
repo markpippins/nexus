@@ -39,6 +39,12 @@ def _http_get(path: str) -> Any:
     url = f"{TACKLE_MCP_URL}{path}"
     try:
         req = urllib.request.Request(url, method="GET")
+        # tackle-srv gates the resolve route behind a shared secret because the
+        # response carries a live provider api_key. Send our copy when set;
+        # tackle-mcp forwards its own token when TACKLE_MCP_URL points there.
+        resolve_token = os.environ.get("TACKLE_RESOLVE_TOKEN", "").strip()
+        if resolve_token:
+            req.add_header("x-tackle-resolve-token", resolve_token)
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
