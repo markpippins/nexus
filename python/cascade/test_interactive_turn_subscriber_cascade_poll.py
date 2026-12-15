@@ -796,5 +796,188 @@ class SingletonAndConnectTest(unittest.TestCase):
         self.assertEqual(captured["keepalives_interval"], 10)
         self.assertEqual(captured["keepalives_count"], 5)
 
+
+class CoverageEdgeTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = (its.OFFSET_FILE, its.DEAD_LETTER_FILE, its.SEEN_CAP, its.DEAD_LETTER_CAP)
+        self._tmp = tempfile.TemporaryDirectory()
+        its.OFFSET_FILE = os.path.join(self._tmp.name, "offset.json")
+        its.DEAD_LETTER_FILE = os.path.join(self._tmp.name, "deadletter.json")
+        its.SEEN_CAP = 10
+        its.DEAD_LETTER_CAP = 5
+
+    def tearDown(self):
+        its.OFFSET_FILE, its.DEAD_LETTER_FILE, its.SEEN_CAP, its.DEAD_LETTER_CAP = self._saved
+        self._tmp.cleanup()
+
+    def test_offset_handles_non_list_ids_and_duplicates(self):
+        with open(its.OFFSET_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"last_sequence": 4, "processed_ids": {"a": 1}}, fh)
+        self.assertEqual(its.read_offset(), (4, ["a"]))
+        with open(its.OFFSET_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"last_sequence": 5, "processed_ids": ["a", "a", "b"]}, fh)
+        self.assertEqual(its.read_offset(), (5, ["a", "b"]))
+        its.write_offset(6, ["x", "x", "y"])
+        self.assertEqual(its.read_offset(), (6, ["x", "y"]))
+
+    def test_dead_letter_write_failure_is_swallowed(self):
+        its.DEAD_LETTER_FILE = os.path.join(self._tmp.name, "missing-dir", "dl.json")
+        its._record_dead_letter("evt-x", 9, "boom")
+        self.assertEqual(its.read_dead_letters(), [])
+
+    def test_processed_set_setter_and_duplicate_remember(self):
+        conn = _FakeConn()
+        poller = its._CascadeEventPoller(conn, object(), lambda *a: None, processed_ids=["a", "a", "b"])
+        self.assertEqual(poller._processed_ids(), ["a", "b"])
+        self.assertFalse(poller._remember_processed("a"))
+        self.assertTrue(poller._remember_processed("c"))
+        poller.processed_set = ["d", "e", "d"]
+        self.assertEqual(poller._processed_ids(), ["d", "e"])
+        poller.processed_set = []
+        self.assertEqual(poller._processed_ids(), [])
+
+    def test_maybe_log_health_emits_after_interval(self):
+        poller = its._CascadeEventPoller(_FakeConn(), object(), lambda *a: None)
+        saved_interval = its._HEALTH_LOG_INTERVAL_S
+        try:
+            its._HEALTH_LOG_INTERVAL_S = 0.0
+            poller._last_health_log = time.monotonic() - 1.0
+            poller._maybe_log_health()
+            self.assertGreaterEqual(poller._last_health_log, time.monotonic() - 1.0)
+        finally:
+            its._HEALTH_LOG_INTERVAL_S = saved_interval
+
+    def test_connect_import_error_raises(self):
+        import builtins
+        orig_import = builtins.__import__
+        saved_psycopg2 = sys.modules.get("psycopg2")
+        sys.modules["psycopg2"] = None  # type: ignore[assignment]
+        try:
+            def fake_import(name, *args, **kwargs):
+                if name == "psycopg2":
+                    raise ImportError("psycopg2 missing for test")
+                return orig_import(name, *args, **kwargs)
+            builtins.__import__ = fake_import
+            with self.assertRaises(ImportError):
+                its._connect_pg_poll()
+        finally:
+            builtins.__import__ = orig_import
+            if saved_psycopg2 is None:
+                sys.modules.pop("psycopg2", None)
+            else:
+                sys.modules["psycopg2"] = saved_psycopg2
+
+
+class AsyncHarnessAndSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_handle_session_event_fetches_in_thread(self):
+        calls = []
+
+        def fake_fetch(pg_conn, thread_id, seq):
+            calls.append((thread_id, seq))
+            return None
+
+        saved = its._fetch_session_event
+        its._fetch_session_event = fake_fetch
+        try:
+            await its._handle_session_event(object(), object(), "thread-1", 7)
+        finally:
+            its._fetch_session_event = saved
+        self.assertEqual(calls, [("thread-1", 7)])
+
+    async def test_process_row_cancellation_propagates(self):
+        conn = _FakeConn()
+        async def dispatch(nc, c, thread_id, seq):
+            raise asyncio.CancelledError()
+        poller = its._CascadeEventPoller(conn, object(), dispatch)
+        row = {
+            "event_id": "evt-cancel",
+            "payload": json.dumps({"thread_id": "t", "seq": 1}),
+            "sequence_number": 1,
+        }
+        with self.assertRaises(asyncio.CancelledError):
+            await poller._process_row(row)
+
+    async def test_invoke_agent_harness_polls_with_async_sleep(self):
+        import io
+        import urllib.request
+        from unittest import mock as umock
+
+        responses = [
+            {"status": 202, "body": {"job_id": "job-1"}},
+            "raise",
+            {"status": 200, "body": {"job": {"state": "running", "stdout": ""}}},
+            {"status": 200, "body": {"job": {"job_id": "job-1", "state": "completed", "exit_code": 0, "stdout": ""}}},
+        ]
+        seen = []
+
+        class _Resp:
+            def __init__(self, status, body):
+                self.status = status
+                self._body = json.dumps(body).encode()
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            if isinstance(req, str):
+                seen.append(req)
+            else:
+                seen.append(req.full_url)
+            item = responses.pop(0)
+            if item == "raise":
+                raise OSError("poll hiccup")
+            return _Resp(item["status"], item["body"])
+
+        async def fake_sleep(_seconds):
+            return None
+
+        with umock.patch.object(urllib.request, "urlopen", fake_urlopen), \
+                umock.patch.object(its.asyncio, "sleep", fake_sleep):
+            result = await its._invoke_agent_harness("engineer", "hello", timeout_ms=1000)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["job_id"], "job-1")
+        self.assertTrue(any(url.endswith("/jobs/job-1") for url in seen))
+
+    async def test_main_refuses_when_singleton_lock_unheld(self):
+        import types
+        saved_connect = its._connect_pg_poll
+        saved_lock = its._acquire_poller_singleton_lock
+        saved_nats = sys.modules.get("nats")
+        saved_pg = sys.modules.get("psycopg2")
+        saved_ext = sys.modules.get("psycopg2.extensions")
+        saved_extras = sys.modules.get("psycopg2.extras")
+
+        class _FakeConn:
+            closed = False
+            def close(self):
+                self.closed = True
+
+        conn = _FakeConn()
+        its._connect_pg_poll = lambda: conn
+        its._acquire_poller_singleton_lock = lambda c: False
+        sys.modules.setdefault("nats", types.SimpleNamespace())
+        sys.modules["psycopg2"] = types.SimpleNamespace()
+        sys.modules["psycopg2.extensions"] = types.SimpleNamespace()
+        sys.modules["psycopg2.extras"] = types.SimpleNamespace()
+        try:
+            await its.run_interactive_turn_subscriber()
+        finally:
+            its._connect_pg_poll = saved_connect
+            its._acquire_poller_singleton_lock = saved_lock
+            for name, val in (("nats", saved_nats), ("psycopg2", saved_pg),
+                              ("psycopg2.extensions", saved_ext),
+                              ("psycopg2.extras", saved_extras)):
+                if val is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = val
+        self.assertTrue(conn.closed)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
