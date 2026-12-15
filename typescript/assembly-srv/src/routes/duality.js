@@ -1,9 +1,22 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { randomUUID } from 'crypto';
 import { pool } from '../db.js';
 import { BadRequestError } from '../errors.js';
 
 export const dualityRouter = Router();
+
+// CodeQL js/missing-rate-limiting: duality reads (including the SSE stream's
+// cascade.events polling) perform database access, so cap request storms at
+// the router level. 120/min per IP — far above interactive usage, far below
+// abuse territory. The limiter is registered FIRST so it wraps every route.
+const dualityLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 120,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+});
+dualityRouter.use(dualityLimiter);
 
 // ── Session Watches ──────────────────────────────────────────────────
 

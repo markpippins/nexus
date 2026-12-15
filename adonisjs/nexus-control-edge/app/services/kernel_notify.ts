@@ -73,7 +73,7 @@ async function tick(): Promise<void> {
     if (!seeded) {
       // Start at the head so a fresh SSE consumer is not flooded with history.
       const res = await pool.query(
-        'SELECT COALESCE(MAX(sequence_number), 0) AS seq FROM cascade.events',
+        'SELECT COALESCE(MAX(sequence_number), 0) AS seq FROM cascade.events'
       )
       lastSequence = Number(res.rows[0]?.seq ?? 0)
       seeded = true
@@ -86,15 +86,14 @@ async function tick(): Promise<void> {
           AND event_type = $2
         ORDER BY sequence_number
         LIMIT $3`,
-      [lastSequence, EVENT_TYPE, BATCH_SIZE],
+      [lastSequence, EVENT_TYPE, BATCH_SIZE]
     )
 
     for (const row of res.rows) {
       const eventId = String(row.event_id)
       if (!seen.has(eventId)) {
         try {
-          const payload =
-            typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
+          const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
           emitter.emit('event', payload as KernelEvent)
         } catch {
           // ignore malformed payloads

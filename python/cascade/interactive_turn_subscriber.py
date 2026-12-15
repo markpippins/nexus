@@ -45,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 # ── Path setup ──────────────────────────────────────────────────────
 try:
@@ -89,6 +89,11 @@ OFFSET_FILE = os.getenv(
         "interactive_turn_subscriber.offset.json",
     ),
 )
+PG_APPLICATION_NAME = os.getenv(
+    "CASCADE_PG_APPLICATION_NAME", "cascade-interactive-turn",
+)
+_POLL_RECONNECT_BASE_S = 1.0
+_POLL_RECONNECT_MAX_S = 30.0
 
 
 def read_offset() -> tuple[int, list[str]]:
@@ -115,6 +120,147 @@ def write_offset(last_sequence: int, processed_ids: list[str]) -> None:
             fh,
         )
     os.replace(tmp, OFFSET_FILE)
+
+
+def _connect_pg_poll() -> Any:
+    """Open an autocommit connection for polling cascade.events."""
+    try:
+        import psycopg2
+        import psycopg2.extensions
+    except ImportError as e:
+        _log("FATAL: %s — install with: pip install psycopg2-binary", e)
+        raise
+    conn = psycopg2.connect(
+        DATABASE_URL,
+        application_name=PG_APPLICATION_NAME,
+    )
+    conn.set_isolation_level(
+        psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
+    )
+    return conn
+
+
+def _pg_connection_dead(exc: BaseException) -> bool:
+    """True when exc means the cascade.events poll connection cannot be reused."""
+    if isinstance(exc, (OSError, ValueError)):
+        return True
+    if type(exc).__module__.split(".")[0] == "psycopg2":
+        if type(exc).__name__ in ("InterfaceError", "OperationalError"):
+            return getattr(exc, "pgcode", None) is None
+    return False
+
+
+class _CascadeEventPoller:
+    """Polls cascade.events for duality.session.* wakeups and dispatches them.
+
+    The cursor is the persisted cascade.events sequence number. When the
+    connection dies mid-stream it is replaced and polling resumes from that
+    cursor, so wakeups inserted during the outage are still dispatched.
+    """
+
+    def __init__(
+        self,
+        pg_conn: Any,
+        nc: Any,
+        dispatch: Callable[[Any, Any, str, int], Awaitable[None]],
+        *,
+        last_sequence: int = 0,
+        processed_ids: list[str] | set[str] | None = None,
+        connect: Callable[[], Any] | None = None,
+    ) -> None:
+        self.conn = pg_conn
+        self.nc = nc
+        self.dispatch = dispatch
+        self.last_sequence = int(last_sequence)
+        self.processed_set = set(processed_ids or ())
+        self.connect = connect or _connect_pg_poll
+        self.processed_count = 0
+        self.reconnect_count = 0
+
+    def close(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 — closing a dead socket must not raise
+                pass
+
+    def _fetch(self) -> list[dict[str, Any]]:
+        import psycopg2.extras
+        assert self.conn is not None, "poller connection is closed"
+        with self.conn.cursor(
+            cursor_factory=psycopg2.extras.RealDictCursor
+        ) as cur:
+            cur.execute(
+                """
+                SELECT event_id, payload, sequence_number
+                  FROM cascade.events
+                 WHERE sequence_number > %s
+                   AND event_type LIKE %s
+                 ORDER BY sequence_number
+                 LIMIT %s
+                """,
+                (self.last_sequence, EVENT_TYPE_PREFIX + "%", BATCH_SIZE),
+            )
+            return list(cur.fetchall())
+
+    def _reconnect(self) -> None:
+        self.close()
+        self.conn = self.connect()
+        self.reconnect_count += 1
+
+    async def run(self) -> None:  # noqa: C901
+        backoff = _POLL_RECONNECT_BASE_S
+        while not _shutdown.is_set():
+            try:
+                rows = self._fetch()
+                backoff = _POLL_RECONNECT_BASE_S
+                if not rows:
+                    await asyncio.sleep(POLL_INTERVAL)
+                    continue
+                for row in rows:
+                    event_id = str(row["event_id"])
+                    try:
+                        if event_id not in self.processed_set:
+                            payload = row["payload"]
+                            if isinstance(payload, str):
+                                payload = json.loads(payload)
+                            payload = payload or {}
+                            thread_id = payload.get("thread_id")
+                            seq = payload.get("seq")
+                            if thread_id and seq is not None:
+                                _log(
+                                    "cascade.events: session-event (thread=%s seq=%s)",
+                                    str(thread_id)[:8], seq,
+                                )
+                                await self.dispatch(
+                                    self.nc, self.conn, str(thread_id), int(seq),
+                                )
+                                self.processed_count += 1
+                            self.processed_set.add(event_id)
+                    except Exception as e:
+                        _log("Error processing cascade.events row %s: %s", event_id, e)
+                        import traceback
+                        _log(traceback.format_exc())
+                    self.last_sequence = int(row["sequence_number"])
+                write_offset(self.last_sequence, list(self.processed_set))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if _pg_connection_dead(e):
+                    _log("cascade.events connection lost (%s) — reconnecting", e)
+                    try:
+                        self._reconnect()
+                        _log("cascade.events reconnected (reconnect #%d)",
+                             self.reconnect_count)
+                        backoff = _POLL_RECONNECT_BASE_S
+                        continue
+                    except Exception as re:  # noqa: BLE001
+                        _log("cascade.events reconnect failed: %s", re)
+                else:
+                    _log("cascade.events poll error: %s", e)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _POLL_RECONNECT_MAX_S)
 
 
 # Author-of-record fallback for Assembly projections when the acting role
@@ -1661,7 +1807,7 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     _log("Connecting to PostgreSQL...")
     pg_conn = psycopg2.connect(
         DATABASE_URL,
-        application_name="cascade-interactive-turn",
+        application_name=PG_APPLICATION_NAME,
     )
     pg_conn.set_isolation_level(
         psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
@@ -1692,65 +1838,17 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     nc = await nats.connect(NATS_URL, name="interactive_turn_subscriber")
     _log("NATS connected (publish-only)")
 
-    processed_count = 0
     _log("Forum: %s | Harness: %s", FORUM_SLUG, HARNESS_SRV_URL)
 
     # ── cascade.events polling loop ──
-
-    async def poll_session_events() -> None:
-        """Background task: poll cascade.events for session-event wakeups."""
-        nonlocal processed_count, last_sequence
-        while not _shutdown.is_set():
-            try:
-                with pg_conn.cursor(
-                    cursor_factory=psycopg2.extras.RealDictCursor
-                ) as cur:
-                    cur.execute(
-                        """
-                        SELECT event_id, payload, sequence_number
-                          FROM cascade.events
-                         WHERE sequence_number > %s
-                           AND event_type LIKE %s
-                         ORDER BY sequence_number
-                         LIMIT %s
-                        """,
-                        (last_sequence, EVENT_TYPE_PREFIX + "%", BATCH_SIZE),
-                    )
-                    rows = cur.fetchall()
-                if not rows:
-                    await asyncio.sleep(POLL_INTERVAL)
-                    continue
-                for row in rows:
-                    event_id = str(row["event_id"])
-                    try:
-                        if event_id not in processed_set:
-                            payload = row["payload"]
-                            if isinstance(payload, str):
-                                payload = json.loads(payload)
-                            payload = payload or {}
-                            thread_id = payload.get("thread_id")
-                            seq = payload.get("seq")
-                            if thread_id and seq is not None:
-                                _log(
-                                    "cascade.events: session-event (thread=%s seq=%s)",
-                                    str(thread_id)[:8], seq,
-                                )
-                                await _handle_session_event(
-                                    nc, pg_conn, str(thread_id), int(seq),
-                                )
-                                processed_count += 1
-                            processed_set.add(event_id)
-                    except Exception as e:
-                        _log("Error processing cascade.events row %s: %s", event_id, e)
-                        import traceback
-                        _log(traceback.format_exc())
-                    last_sequence = int(row["sequence_number"])
-                write_offset(last_sequence, list(processed_set))
-            except Exception as e:
-                _log("cascade.events poll error: %s", e)
-                await asyncio.sleep(1)
-
-    pg_task = asyncio.create_task(poll_session_events())
+    poller = _CascadeEventPoller(
+        pg_conn,
+        nc,
+        _handle_session_event,
+        last_sequence=last_sequence,
+        processed_ids=processed_set,
+    )
+    pg_task = asyncio.create_task(poller.run())
 
     # ── Wait for shutdown ──
     try:
@@ -1758,14 +1856,14 @@ async def run_interactive_turn_subscriber() -> None:  # noqa: C901
     except asyncio.CancelledError:
         pass
     finally:
-        _log("Shutting down — %d events processed", processed_count)
+        _log("Shutting down — %d events processed", poller.processed_count)
         pg_task.cancel()
         try:
             await pg_task
         except asyncio.CancelledError:
             pass
         await nc.drain()
-        pg_conn.close()
+        poller.close()
         _log("Connections closed")
 
 
