@@ -771,9 +771,8 @@ class SingletonAndConnectTest(unittest.TestCase):
         self.assertTrue(its._acquire_poller_singleton_lock(self._Conn(True)))
         self.assertFalse(its._acquire_poller_singleton_lock(self._Conn(False)))
 
+    @unittest.skipUnless(psycopg2 is not None, "needs psycopg2 (Python package)")
     def test_connect_pg_poll_sets_timeouts_and_keepalives(self):
-        if psycopg2 is None:
-            self.skipTest("psycopg2 unavailable")
         captured: dict = {}
         orig = psycopg2.connect
 
