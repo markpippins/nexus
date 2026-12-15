@@ -511,5 +511,97 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.poller.conn.closed)
 
 
+class OrderedCapTest(unittest.TestCase):
+    """Test that processed event ids are ordered and capped to SEEN_CAP."""
+
+    def test_ordered_cap_drops_oldest_keeps_newest_in_order(self):
+        """With SEEN_CAP=3, writing ["a","b","c","d"] caps to newest 3 in order [b,c,d]."""
+        saved_file, saved_cap = its.OFFSET_FILE, its.SEEN_CAP
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                its.OFFSET_FILE = os.path.join(tmp, "offset.json")
+                its.SEEN_CAP = 3
+                its.write_offset(0, ["a", "b", "c", "d"])
+                _, ids = its.read_offset()
+                self.assertEqual(ids, ["b", "c", "d"])
+            finally:
+                its.OFFSET_FILE, its.SEEN_CAP = saved_file, saved_cap
+
+    def test_ordered_cap_with_SEEN_CAP_5_keeps_newest_5(self):
+        """With SEEN_CAP=5, writing ["a","b","c","d","e","f"] caps to newest 5 [b,c,d,e,f]."""
+        saved_file, saved_cap = its.OFFSET_FILE, its.SEEN_CAP
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                its.OFFSET_FILE = os.path.join(tmp, "offset.json")
+                its.SEEN_CAP = 5
+                its.write_offset(0, ["a", "b", "c", "d", "e", "f"])
+                _, ids = its.read_offset()
+                self.assertEqual(ids, ["b", "c", "d", "e", "f"])
+            finally:
+                its.OFFSET_FILE, its.SEEN_CAP = saved_file, saved_cap
+
+
+class CrashSafeCursorTest(HermeticPollerLoopTest):
+    """Test that cursor is persisted after each row."""
+
+    async def test_cursor_persisted_after_row1_before_row2(self):
+        conn = _FakeConn(rows=[
+            {"event_id": "evt-1", "payload": json.dumps({"thread_id": "thread-1", "seq": 7}), "sequence_number": 11},
+            {"event_id": "evt-2", "payload": json.dumps({"thread_id": "thread-2", "seq": 8}), "sequence_number": 12},
+        ])
+        dispatched: list[tuple[str, int]] = []
+        observed_during_row2: list[tuple[int, list[str]]] = []
+
+        async def dispatch(nc, c, thread_id, seq):
+            dispatched.append((str(thread_id), int(seq)))
+            if thread_id == "thread-2":
+                observed_during_row2.append(its.read_offset())
+
+        poller = its._CascadeEventPoller(conn, object(), dispatch, last_sequence=3)
+        fetch_calls = 0
+        original_fetch = poller._fetch
+
+        def fetch_then_idle():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                return original_fetch()
+            return []
+
+        poller._fetch = fetch_then_idle  # type: ignore[method-assign]
+        task = asyncio.create_task(poller.run())
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if len(dispatched) >= 2 and os.path.exists(its.OFFSET_FILE):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(dispatched, [("thread-1", 7), ("thread-2", 8)])
+            self.assertTrue(observed_during_row2, "row 2 dispatch did not run")
+            self.assertEqual(
+                observed_during_row2[0], (11, ["evt-1"]),
+                "row 1 cursor must be on disk before row 2 is dispatched",
+            )
+            self.assertEqual(its.read_offset()[0], 12)
+        finally:
+            await self._stop(task)
+
+    def test_in_memory_cap_drops_oldest_and_bounds_membership(self):
+        saved_cap = its.SEEN_CAP
+        try:
+            its.SEEN_CAP = 3
+            poller = its._CascadeEventPoller(
+                _FakeConn(), object(), lambda *a: None,
+                processed_ids=["a", "b"],
+            )
+            poller._remember_processed("c")
+            poller._remember_processed("d")
+            self.assertEqual(poller._processed_ids(), ["b", "c", "d"])
+            self.assertNotIn("a", poller.processed_set)
+            self.assertIn("d", poller.processed_set)
+        finally:
+            its.SEEN_CAP = saved_cap
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

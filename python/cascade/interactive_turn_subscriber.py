@@ -45,6 +45,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
 from typing import Any, Awaitable, Callable
 
 # ── Path setup ──────────────────────────────────────────────────────
@@ -97,25 +98,45 @@ _POLL_RECONNECT_MAX_S = 30.0
 
 
 def read_offset() -> tuple[int, list[str]]:
-    """Return (last_sequence, processed_event_ids) from the offset file."""
+    """Return (last_sequence, processed_event_ids oldest-to-newest) from the offset file."""
     try:
         with open(OFFSET_FILE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-            return int(data.get("last_sequence", 0)), list(
-                data.get("processed_ids", [])
-            )
+            ids = data.get("processed_ids", [])
+            if not isinstance(ids, list):
+                ids = list(ids)
+            # normalize/cap defensively while preserving order
+            seen: set[str] = set()
+            ordered: list[str] = []
+            for raw in ids:
+                event_id = str(raw)
+                if event_id in seen:
+                    continue
+                seen.add(event_id)
+                ordered.append(event_id)
+            return int(data.get("last_sequence", 0)), ordered[-SEEN_CAP:]
     except (FileNotFoundError, json.JSONDecodeError, ValueError):
         return 0, []
 
 
 def write_offset(last_sequence: int, processed_ids: list[str]) -> None:
-    """Persist the cascade.events cursor and processed event ids."""
+    """Persist the cascade.events cursor and processed event ids (oldest-to-newest)."""
+    # Preserve oldest-to-newest order, drop duplicates, cap to newest SEEN_CAP.
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for raw in processed_ids:
+        event_id = str(raw)
+        if event_id in seen:
+            continue
+        seen.add(event_id)
+        ordered.append(event_id)
+    capped = ordered[-SEEN_CAP:]
     tmp = f"{OFFSET_FILE}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(
             {
                 "last_sequence": int(last_sequence),
-                "processed_ids": processed_ids[-SEEN_CAP:],
+                "processed_ids": capped,
             },
             fh,
         )
@@ -172,10 +193,58 @@ class _CascadeEventPoller:
         self.nc = nc
         self.dispatch = dispatch
         self.last_sequence = int(last_sequence)
-        self.processed_set = set(processed_ids or ())
+        self._processed_order: deque[str] = deque()
+        self._processed_members: set[str] = set()
         self.connect = connect or _connect_pg_poll
         self.processed_count = 0
         self.reconnect_count = 0
+        if processed_ids:
+            # Preserve order when given an ordered list/tuple; cap to newest SEEN_CAP.
+            if isinstance(processed_ids, set):
+                initial = list(processed_ids)
+            else:
+                initial = list(processed_ids)
+            for raw in initial[-SEEN_CAP:]:
+                event_id = str(raw)
+                if event_id in self._processed_members:
+                    continue
+                self._processed_order.append(event_id)
+                self._processed_members.add(event_id)
+
+    @property
+    def processed_set(self) -> set[str]:
+        """Membership view (compat with existing callers/tests)."""
+        return self._processed_members
+
+    @processed_set.setter
+    def processed_set(self, value: set[str] | list[str]) -> None:
+        self._processed_order.clear()
+        self._processed_members.clear()
+        initial = list(value) if value else []
+        for raw in initial[-SEEN_CAP:]:
+            event_id = str(raw)
+            if event_id in self._processed_members:
+                continue
+            self._processed_order.append(event_id)
+            self._processed_members.add(event_id)
+
+    def _remember_processed(self, event_id: str) -> bool:
+        """Record event_id as processed (oldest-to-newest), capping to SEEN_CAP.
+
+        Returns True when newly added, False when already present.
+        """
+        if event_id in self._processed_members:
+            return False
+        self._processed_order.append(event_id)
+        self._processed_members.add(event_id)
+        while len(self._processed_order) > SEEN_CAP:
+            oldest = self._processed_order.popleft()
+            self._processed_members.discard(oldest)
+        return True
+
+    def _processed_ids(self) -> list[str]:
+        """Processed event ids in oldest-to-newest order."""
+        return list(self._processed_order)
 
     def close(self) -> None:
         conn, self.conn = self.conn, None
@@ -237,7 +306,7 @@ class _CascadeEventPoller:
                 for row in rows:
                     event_id = str(row["event_id"])
                     try:
-                        if event_id not in self.processed_set:
+                        if event_id not in self._processed_members:
                             payload = row["payload"]
                             if isinstance(payload, str):
                                 payload = json.loads(payload)
@@ -253,13 +322,15 @@ class _CascadeEventPoller:
                                     self.nc, self.conn, str(thread_id), int(seq),
                                 )
                                 self.processed_count += 1
-                            self.processed_set.add(event_id)
                     except Exception as e:
                         _log("Error processing cascade.events row %s: %s", event_id, e)
                         import traceback
                         _log(traceback.format_exc())
+                    self._remember_processed(event_id)
                     self.last_sequence = int(row["sequence_number"])
-                write_offset(self.last_sequence, list(self.processed_set))
+                    # Persist cursor after EACH row so a crash mid-batch does not
+                    # replay already-handled rows on restart.
+                    write_offset(self.last_sequence, self._processed_ids())
             except asyncio.CancelledError:
                 raise
             except Exception as e:
