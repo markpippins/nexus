@@ -109,6 +109,14 @@ def test_build_prompt_names_request_claim_acceptance_and_outcome_command():
     assert "Do not edit nebula.implementation_plans" in prompt
 
 
+def test_build_prompt_requires_a_different_role_for_followup_suggestion():
+    prompt = lane.build_prompt("reviewer", claim_row(role="reviewer"))
+
+    assert "--suggested-role <other-role>" in prompt
+    assert "Never suggest the same role" in prompt
+    assert "--suggested-role <role>" not in prompt
+
+
 def test_build_prompt_accepts_dict_context():
     prompt = lane.build_prompt("devops", claim_row(context={"objective": "dict objective"}))
     assert "Objective: dict objective" in prompt
