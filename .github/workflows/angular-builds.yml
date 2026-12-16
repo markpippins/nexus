@@ -74,5 +74,8 @@ jobs:
         # Before the build: a 7.x regression should be named directly, not
         # surface as a cryptic build failure.
         run: node ../tools/check-tar-floor.mjs .
+      - name: Run unit tests
+        if: matrix.ui == 'conduit-ui-legacy'
+        run: npm test
       - name: Production build
         run: npm run build
