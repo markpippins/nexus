@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live canary diff — moleculer/draft (:4170) vs incumbent draft-srv (:3170).
+"""Live canary diff — moleculer/draft vs incumbent draft-srv (base URL from DRAFT_URL).
 
 Fires identical requests at both implementations and byte-compares
 status line + body. The X-Nexus-Internal fleet secret is attached to every
@@ -15,7 +15,10 @@ bad-credential refusals) — no DDL, no writes, matching the C-cutover
 latency fields (genuinely per-process values); those are shape-compared.
 
 Usage:
-    python3 tools/canary-diff.py [--port-a 3170] [--port-b 4170]
+    DRAFT_URL=http://<host>:<port> python3 tools/canary-diff.py [--port-a N] [--port-b 4170]
+
+DRAFT_URL is required. It sets the incumbent host and port; the canary exits 2
+when it is absent or not an http:// URL. --port-a overrides only the port.
 """
 import argparse
 import http.client
@@ -23,6 +26,7 @@ import json
 import os
 import re
 import sys
+from urllib.parse import urlparse
 
 RANDOM_ENGINE = "___no_such_engine___"
 
@@ -43,9 +47,28 @@ def load_secret():
 
 SECRET = load_secret()
 
+def resolve_incumbent():
+    """Read the incumbent base URL from DRAFT_URL. No fallback host or port."""
+    raw = os.environ.get("DRAFT_URL", "").strip()
+    if not raw:
+        print("FATAL: DRAFT_URL is not set (source /home/codex/.config/nexus/moleculer.env)", file=sys.stderr)
+        sys.exit(2)
+    parsed = urlparse(raw)
+    if parsed.scheme != "http" or not parsed.hostname:
+        print(f"FATAL: DRAFT_URL must be an http:// URL with a host, got {raw!r}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        port = parsed.port
+    except ValueError:
+        print(f"FATAL: DRAFT_URL has an invalid port: {raw!r}", file=sys.stderr)
+        sys.exit(2)
+    if port is None:
+        port = 80
+    return parsed.hostname, port
 
-def request(port, method, path, body=None, timeout=30, auth=True):
-    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+
+def request(port, method, path, body=None, timeout=30, auth=True, host="localhost"):
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         headers = {}
         payload = None
@@ -125,9 +148,12 @@ CASES = [
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port-a", type=int, default=3170)
+    ap.add_argument("--port-a", type=int, default=None, help="override the DRAFT_URL port")
     ap.add_argument("--port-b", type=int, default=4170)
     args = ap.parse_args()
+
+    inc_host, inc_port = resolve_incumbent()
+    port_a = args.port_a if args.port_a is not None else inc_port
 
     if not SECRET:
         print("FATAL: NEXUS_INTERNAL_SECRET not set and etc/fleet-internal.env not found", file=sys.stderr)
@@ -138,7 +164,7 @@ def main():
 
     for label, method, path, body, auth, do_norm in CASES:
         try:
-            ra = request(args.port_a, method, path, body, auth=auth)
+            ra = request(port_a, method, path, body, auth=auth, host=inc_host)
         except Exception as e:
             ra = ("ERR", f"{type(e).__name__}: {e}")
         try:

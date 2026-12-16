@@ -60,6 +60,21 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 
+// FastAPI/uvicorn sends `application/json` without a charset parameter, while
+// Express appends `; charset=utf-8` on every res.json()/res.send(). Rewrite the
+// header just before the response flushes so JSON responses match byte-for-byte.
+app.use((_req, res, next) => {
+  const end = res.end.bind(res);
+  (res as any).end = (...args: any[]) => {
+    const ct = res.getHeader("Content-Type");
+    if (typeof ct === "string" && ct.toLowerCase() === "application/json; charset=utf-8") {
+      res.setHeader("Content-Type", "application/json");
+    }
+    return (end as any)(...args);
+  };
+  next();
+});
+
 app.use(
   rateLimit({
     windowMs: 60 * 1000,
@@ -78,6 +93,11 @@ app.get("/healthz", (_req, res) => {
 // segment-sets carries its prefix; the domain-links router is mounted at root.
 app.use("/segment-sets", segmentSetsRouter);
 app.use("/", linksRouter);
+
+// FastAPI's unmatched-route response: 404 {"detail":"Not Found"} as JSON.
+app.use((_req, res) => {
+  res.status(404).json({ detail: "Not Found" });
+});
 
 app.use(errorHandler());
 

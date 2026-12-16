@@ -36,18 +36,45 @@ export interface ValidationErrorItem {
   loc: (string | number)[];
   msg: string;
   type: string;
+  input: unknown;
+  ctx?: Record<string, unknown>;
 }
 
 export type Valid<T> = { ok: true; value: T };
 export type Invalid = { ok: false; errors: ValidationErrorItem[] };
 export type ParseResult<T> = Valid<T> | Invalid;
 
+/** Prefix a field location with "body" unless it already names a request part. */
+function bodyLoc(loc: (string | number)[]): (string | number)[] {
+  return loc[0] === "body" || loc[0] === "path" ? loc : ["body", ...loc];
+}
+
+/** Pydantic's model_attributes_type error for a non-object request model. */
+function bodyTypeError(loc: (string | number)[], input: unknown): ValidationErrorItem {
+  return {
+    loc: bodyLoc(loc),
+    msg: "Input should be a valid dictionary or object to extract fields from",
+    type: "model_attributes_type",
+    input,
+  };
+}
+
 /** A collector so a whole body is validated once and all errors reported. */
 export class ErrorBag {
   readonly errors: ValidationErrorItem[] = [];
 
-  add(loc: (string | number)[], msg: string, type: string): void {
-    this.errors.push({ loc, msg, type });
+  add(
+    loc: (string | number)[],
+    msg: string,
+    type: string,
+    input: unknown,
+    ctx?: Record<string, unknown>,
+  ): void {
+    const item: ValidationErrorItem = { loc: bodyLoc(loc), msg, type, input };
+    if (ctx !== undefined) {
+      item.ctx = ctx;
+    }
+    this.errors.push(item);
   }
 
   get ok(): boolean {
@@ -61,11 +88,12 @@ export class ErrorBag {
 const UUID_CANONICAL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_HEX32 = /^[0-9a-f]{32}$/i;
 const URN_PREFIX = /^urn:uuid:/i;
+const UUID_GROUPS = [8, 4, 4, 4, 12];
 
 /**
  * Strip the urn:uuid: prefix and a surrounding pair of braces, leaving the hex.
  * The braces are peeled one character at a time on purpose: a regex like
- * /^\{.*\}$/ would match the whole braced literal and delete the UUID with it.
+ * /\^\{.*\}$/ would match the whole braced literal and delete the UUID with it.
  */
 function stripDecorations(value: string): string {
   const withoutUrn = value.replace(URN_PREFIX, "");
@@ -98,6 +126,61 @@ export function normalizeUuid(value: string): string {
   return stripped;
 }
 
+/**
+ * Pydantic-core's UUID error, or null when `value` is a valid UUID input.
+ * Mirrors pydantic-core's message text (`invalid character`, `invalid length`,
+ * `invalid group ...`) because the canary compares the whole 422 body.
+ */
+export function uuidValidationError(
+  value: unknown,
+): { msg: string; type: string; input: unknown; ctx?: Record<string, unknown> } | null {
+  if (typeof value !== "string") {
+    return {
+      type: "uuid_type",
+      msg: "UUID input should be a string, bytes or UUID object",
+      input: value,
+    };
+  }
+  if (isUuid(value)) {
+    return null;
+  }
+  const stripped = stripDecorations(value);
+  let error: string | null = null;
+  // pydantic-core scans for invalid characters first, then checks structure.
+  let pos = 0;
+  for (const ch of stripped) {
+    pos += 1;
+    if (ch !== "-" && !/[0-9a-fA-F]/.test(ch)) {
+      error = `invalid character: found \`${ch}\` at ${pos}`;
+      break;
+    }
+  }
+  if (error === null) {
+    if (stripped.includes("-")) {
+      const groups = stripped.split("-");
+      if (groups.length !== 5) {
+        error = `invalid group count: expected 5, found ${groups.length}`;
+      } else {
+        for (let i = 0; i < UUID_GROUPS.length; i += 1) {
+          if (groups[i].length !== UUID_GROUPS[i]) {
+            error = `invalid group length in group ${i}: expected ${UUID_GROUPS[i]}, found ${groups[i].length}`;
+            break;
+          }
+        }
+      }
+    } else if (stripped.length !== 32) {
+      error = `invalid length: expected length 32 for simple format, found ${stripped.length}`;
+    }
+  }
+  error = error ?? "invalid UUID";
+  return {
+    type: "uuid_parsing",
+    msg: `Input should be a valid UUID, ${error}`,
+    input: value,
+    ctx: { error },
+  };
+}
+
 /** A plain JSON object — pydantic's `dict`. Arrays and null are not dicts. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -122,12 +205,18 @@ function requiredUuid(
   value: unknown,
   loc: (string | number)[],
   bag: ErrorBag,
+  container: unknown,
 ): string | undefined {
-  if (isUuid(value)) {
-    return normalizeUuid(value);
+  if (value === undefined) {
+    bag.add(loc, "Field required", "missing", container);
+    return undefined;
   }
-  bag.add(loc, "Input should be a valid UUID", "uuid_parsing");
-  return undefined;
+  const err = uuidValidationError(value);
+  if (err !== null) {
+    bag.add(loc, err.msg, err.type, err.input, err.ctx);
+    return undefined;
+  }
+  return normalizeUuid(value as string);
 }
 
 function optionalUuid(
@@ -138,11 +227,12 @@ function optionalUuid(
   if (value === undefined || value === null) {
     return null;
   }
-  if (isUuid(value)) {
-    return normalizeUuid(value);
+  const err = uuidValidationError(value);
+  if (err !== null) {
+    bag.add(loc, err.msg, err.type, err.input, err.ctx);
+    return null;
   }
-  bag.add(loc, "Input should be a valid UUID", "uuid_parsing");
-  return null;
+  return normalizeUuid(value as string);
 }
 
 function optionalStr(
@@ -156,7 +246,7 @@ function optionalStr(
   if (typeof value === "string") {
     return value;
   }
-  bag.add(loc, "Input should be a valid string", "string_type");
+  bag.add(loc, "Input should be a valid string", "string_type", value);
   return null;
 }
 
@@ -164,14 +254,19 @@ function requiredInt(
   value: unknown,
   loc: (string | number)[],
   bag: ErrorBag,
+  container: unknown,
 ): number | undefined {
-  if (value === undefined || value === null) {
-    bag.add(loc, "Field required", "missing");
+  if (value === undefined) {
+    bag.add(loc, "Field required", "missing", container);
     return undefined;
   }
   const coerced = coerceInt(value);
   if (coerced === undefined) {
-    bag.add(loc, "Input should be a valid integer", "int_parsing");
+    const msg =
+      typeof value === "string"
+        ? "Input should be a valid integer, unable to parse string as an integer"
+        : "Input should be a valid integer";
+    bag.add(loc, msg, "int_parsing", value);
     return undefined;
   }
   return coerced;
@@ -187,7 +282,11 @@ function optionalInt(
   }
   const coerced = coerceInt(value);
   if (coerced === undefined) {
-    bag.add(loc, "Input should be a valid integer", "int_parsing");
+    const msg =
+      typeof value === "string"
+        ? "Input should be a valid integer, unable to parse string as an integer"
+        : "Input should be a valid integer";
+    bag.add(loc, msg, "int_parsing", value);
     return null;
   }
   return coerced;
@@ -199,13 +298,13 @@ function optionalDict(
   bag: ErrorBag,
   dflt: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
-  if (value === undefined || value === null) {
+  if (value === undefined) {
     return dflt;
   }
   if (isPlainObject(value)) {
     return value;
   }
-  bag.add(loc, "Input should be a valid dictionary", "dict_type");
+  bag.add(loc, "Input should be a valid dictionary", "dict_type", value);
   return dflt;
 }
 
@@ -216,7 +315,7 @@ function literal<T extends string>(
   bag: ErrorBag,
   dflt: T | null,
 ): T | null {
-  if (value === undefined || value === null) {
+  if (value === undefined) {
     return dflt;
   }
   if (typeof value === "string" && (allowed as readonly string[]).includes(value)) {
@@ -226,6 +325,7 @@ function literal<T extends string>(
     loc,
     `Input should be ${allowed.map((a) => `'${a}'`).join(" or ")}`,
     "literal_error",
+    value,
   );
   return dflt;
 }
@@ -245,11 +345,16 @@ export function parseSegmentMemberIn(
   bag = new ErrorBag(),
 ): SegmentMemberIn | null {
   if (!isPlainObject(raw)) {
-    bag.add(loc, "Input should be a valid dictionary", "dict_type");
+    bag.add(
+      loc,
+      "Input should be a valid dictionary or object to extract fields from",
+      "model_attributes_type",
+      raw,
+    );
     return null;
   }
-  const segmentId = requiredUuid(raw.segment_id, [...loc, "segment_id"], bag);
-  const ordinal = requiredInt(raw.ordinal, [...loc, "ordinal"], bag);
+  const segmentId = requiredUuid(raw.segment_id, [...loc, "segment_id"], bag, raw);
+  const ordinal = requiredInt(raw.ordinal, [...loc, "ordinal"], bag, raw);
   const note = optionalStr(raw.note, [...loc, "note"], bag);
   if (segmentId === undefined || ordinal === undefined) {
     return null;
@@ -263,7 +368,7 @@ function parseMemberList(
   bag: ErrorBag,
 ): SegmentMemberIn[] | null {
   if (!Array.isArray(raw)) {
-    bag.add(loc, "Input should be a valid list", "list_type");
+    bag.add(loc, "Input should be a valid list", "list_type", raw);
     return null;
   }
   const out: SegmentMemberIn[] = [];
@@ -289,15 +394,15 @@ export interface SegmentSetCreate {
 export function parseSegmentSetCreate(raw: unknown): ParseResult<SegmentSetCreate> {
   const bag = new ErrorBag();
   if (!isPlainObject(raw)) {
-    return { ok: false, errors: [{ loc: ["body"], msg: "Input should be a valid dictionary", type: "dict_type" }] };
+    return { ok: false, errors: [bodyTypeError(["body"], raw)] };
   }
   const name = optionalStr(raw.name, ["name"], bag);
   const description = optionalStr(raw.description, ["description"], bag);
   const metadata = optionalDict(raw.metadata, ["metadata"], bag, {});
   const members =
-    raw.members === undefined || raw.members === null
+    raw.members === undefined
       ? []
-      : parseMemberList(raw.members, ["members"], bag);
+      : parseMemberList(raw.members, ["members"], bag) ?? [];
   if (!bag.ok) {
     return { ok: false, errors: bag.errors };
   }
@@ -331,10 +436,7 @@ export const SEGMENT_SET_UPDATE_COLUMNS = [
 export function parseSegmentSetUpdate(raw: unknown): ParseResult<SegmentSetUpdateFields> {
   const bag = new ErrorBag();
   if (!isPlainObject(raw)) {
-    return {
-      ok: false,
-      errors: [{ loc: ["body"], msg: "Input should be a valid dictionary", type: "dict_type" }],
-    };
+    return { ok: false, errors: [bodyTypeError(["body"], raw)] };
   }
   const fields: SegmentSetUpdateFields = {};
   // A key present with an explicit `null` is a real instruction ("clear this
@@ -370,17 +472,15 @@ export interface MembersAddIn {
 export function parseMembersAddIn(raw: unknown): ParseResult<MembersAddIn> {
   const bag = new ErrorBag();
   if (!isPlainObject(raw)) {
-    return { ok: false, errors: [{ loc: ["body"], msg: "Input should be a valid dictionary", type: "dict_type" }] };
+    return { ok: false, errors: [bodyTypeError(["body"], raw)] };
   }
-  if (raw.segments === undefined || raw.segments === null) {
-    return {
-      ok: false,
-      errors: [{ loc: ["segments"], msg: "Field required", type: "missing" }],
-    };
+  if (raw.segments === undefined) {
+    bag.add(["segments"], "Field required", "missing", raw);
+    return { ok: false, errors: bag.errors };
   }
   const segments = parseMemberList(raw.segments, ["segments"], bag);
   if (segments === null || !bag.ok) {
-    return { ok: false, errors: bag.errors.length > 0 ? bag.errors : [{ loc: ["segments"], msg: "Input should be a valid list", type: "list_type" }] };
+    return { ok: false, errors: bag.errors };
   }
   return { ok: true, value: { segments } };
 }
@@ -393,14 +493,11 @@ export interface DomainLinkIn {
 export function parseDomainLinkIn(raw: unknown): ParseResult<DomainLinkIn> {
   const bag = new ErrorBag();
   if (!isPlainObject(raw)) {
-    return { ok: false, errors: [{ loc: ["body"], msg: "Input should be a valid dictionary", type: "dict_type" }] };
+    return { ok: false, errors: [bodyTypeError(["body"], raw)] };
   }
-  const segmentSetId = requiredUuid(raw.segment_set_id, ["segment_set_id"], bag);
+  const segmentSetId = requiredUuid(raw.segment_set_id, ["segment_set_id"], bag, raw);
   const role = literal(raw.role, ROLES, ["role"], bag, "primary") ?? "primary";
-  if (segmentSetId === undefined) {
-    return { ok: false, errors: bag.errors.length > 0 ? bag.errors : [{ loc: ["segment_set_id"], msg: "Field required", type: "missing" }] };
-  }
-  if (!bag.ok) {
+  if (segmentSetId === undefined || !bag.ok) {
     return { ok: false, errors: bag.errors };
   }
   return { ok: true, value: { segment_set_id: segmentSetId, role } };
@@ -424,13 +521,18 @@ export function parseSegmentFromArcs(
   bag = new ErrorBag(),
 ): SegmentFromArcs | null {
   if (!isPlainObject(raw)) {
-    bag.add(loc, "Input should be a valid dictionary", "dict_type");
+    bag.add(
+      loc,
+      "Input should be a valid dictionary or object to extract fields from",
+      "model_attributes_type",
+      raw,
+    );
     return null;
   }
-  const startBlockId = requiredUuid(raw.start_block_id, [...loc, "start_block_id"], bag);
-  const endBlockId = requiredUuid(raw.end_block_id, [...loc, "end_block_id"], bag);
-  const startBlockIndex = requiredInt(raw.start_block_index, [...loc, "start_block_index"], bag);
-  const endBlockIndex = requiredInt(raw.end_block_index, [...loc, "end_block_index"], bag);
+  const startBlockId = requiredUuid(raw.start_block_id, [...loc, "start_block_id"], bag, raw);
+  const endBlockId = requiredUuid(raw.end_block_id, [...loc, "end_block_id"], bag, raw);
+  const startBlockIndex = requiredInt(raw.start_block_index, [...loc, "start_block_index"], bag, raw);
+  const endBlockIndex = requiredInt(raw.end_block_index, [...loc, "end_block_index"], bag, raw);
   const segmentType = optionalStr(raw.segment_type, [...loc, "segment_type"], bag);
   const title = optionalStr(raw.title, [...loc, "title"], bag);
   const notesMd = optionalStr(raw.notes_md, [...loc, "notes_md"], bag);
@@ -467,19 +569,19 @@ export function parseSegmentSetFromSegmentsCreate(
 ): ParseResult<SegmentSetFromSegmentsCreate> {
   const bag = new ErrorBag();
   if (!isPlainObject(raw)) {
-    return { ok: false, errors: [{ loc: ["body"], msg: "Input should be a valid dictionary", type: "dict_type" }] };
+    return { ok: false, errors: [bodyTypeError(["body"], raw)] };
   }
   const name = optionalStr(raw.name, ["name"], bag);
   const description = optionalStr(raw.description, ["description"], bag);
   const metadata = optionalDict(raw.metadata, ["metadata"], bag, {});
-  const conversationId = requiredUuid(raw.conversation_id, ["conversation_id"], bag);
-  const snapshotId = requiredUuid(raw.snapshot_id, ["snapshot_id"], bag);
+  const conversationId = requiredUuid(raw.conversation_id, ["conversation_id"], bag, raw);
+  const snapshotId = requiredUuid(raw.snapshot_id, ["snapshot_id"], bag, raw);
 
   let segments: SegmentFromArcs[] | null = null;
-  if (raw.segments === undefined || raw.segments === null) {
-    bag.add(["segments"], "Field required", "missing");
+  if (raw.segments === undefined) {
+    bag.add(["segments"], "Field required", "missing", raw);
   } else if (!Array.isArray(raw.segments)) {
-    bag.add(["segments"], "Input should be a valid list", "list_type");
+    bag.add(["segments"], "Input should be a valid list", "list_type", raw.segments);
   } else {
     segments = [];
     raw.segments.forEach((item, index) => {

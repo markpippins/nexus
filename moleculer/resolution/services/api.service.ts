@@ -167,7 +167,7 @@ export default class ApiService extends Service {
               // tables/paths). `(.*)` = path-to-regexp 3.x catch-all; bare
               // `/api` is a separate alias. See the CATCH-ALL note above.
               "* /api": "resolution.dispatch",
-              "* /api/(.*)": "resolution.dispatch",
+              "* /api/{*splat}": "resolution.dispatch",
             },
           },
         ],

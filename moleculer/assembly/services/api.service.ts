@@ -146,7 +146,7 @@ export default class ApiService extends Service {
               // GET-only routes hit with other methods). `(.*)` =
               // path-to-regexp 3.x catch-all; bare `/` is a separate alias.
               "* /": "assembly.dispatch",
-              "* /(.*)": "assembly.dispatch",
+              "* /*splat": "assembly.dispatch",
             },
           },
         ],
