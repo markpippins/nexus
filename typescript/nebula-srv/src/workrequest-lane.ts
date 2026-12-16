@@ -3,8 +3,9 @@
  * WorkRequest CLI lane (planner plan c85fe1ea, architect ruling 5c2f1432).
  *
  * The SQL authority owns every state transition:
- *   resolution.work_request_outcome_record(...)
- *   resolution.work_request_followup_create(...)
+ *   resolution.work_request_outcome_record_with_followup(...) — one atomic
+ *     operation for the outcome, settlement, and completed-outcome follow-up.
+ *   resolution.work_request_followup_create(...) — standalone follow-up route.
  *
  * This module only validates the HTTP shape, calls the function, and maps the
  * typed SQL error suffix to an HTTP status. It never writes the existing plan
@@ -16,7 +17,7 @@ export interface Queryable {
 }
 
 export const OUTCOME_SQL =
-  "SELECT resolution.work_request_outcome_record($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8) AS outcome_id";
+  "SELECT outcome_id, followup_id FROM resolution.work_request_outcome_record_with_followup($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8)";
 
 export const FOLLOWUP_SQL =
   "SELECT resolution.work_request_followup_create($1::uuid, $2, $3, $4, $5, $6::jsonb, $7) AS followup_id";
@@ -47,6 +48,11 @@ const FOLLOWUP_STATUS: Record<string, number> = {
   request_kind_unknown: 422,
   invalid_acceptance_criteria: 422,
   invalid_created_by: 422,
+};
+
+const ATOMIC_OUTCOME_STATUS: Record<string, number> = {
+  ...OUTCOME_STATUS,
+  ...FOLLOWUP_STATUS,
 };
 
 export interface OutcomeInput {
@@ -135,6 +141,22 @@ export function normalizeAcceptanceCriteria(value: unknown): { ok: boolean; valu
   return { ok: false, error: "acceptance_criteria must be a JSON array" };
 }
 
+function atomicSqlFailure(message: string): LaneResult {
+  let code = errorCode(message, "work_request_outcome_record");
+  if (code === "unknown_error") {
+    code = errorCode(message, "work_request_followup_create");
+  }
+  const status = ATOMIC_OUTCOME_STATUS[code] ?? 500;
+  return {
+    status,
+    body: {
+      error: status === 500 ? "work_request_lane_failed" : code,
+      code,
+      detail: message,
+    },
+  };
+}
+
 export async function recordWorkRequestOutcome(
   db: Queryable,
   input: OutcomeInput
@@ -173,10 +195,14 @@ export async function recordWorkRequestOutcome(
       evidence.value,
       input.suggestedRole ? String(input.suggestedRole).trim() : null,
     ]);
-    const outcomeId = result.rows?.[0]?.outcome_id;
-    return { status: 201, body: { outcome_id: outcomeId ?? null } };
+    const row = result.rows?.[0] ?? {};
+    const body: Record<string, any> = { outcome_id: row.outcome_id ?? null };
+    if (row.followup_id) {
+      body.followup_id = row.followup_id;
+    }
+    return { status: 201, body };
   } catch (err: any) {
-    return sqlFailure(String(err?.message ?? err), "work_request_outcome_record", OUTCOME_STATUS);
+    return atomicSqlFailure(String(err?.message ?? err));
   }
 }
 
