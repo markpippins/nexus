@@ -136,6 +136,10 @@ test('server.js proxies each route class to its configured upstream', async () =
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers['access-control-allow-origin'], '*');
 
+    const traversal = await request(proxyPort, '/%2e%2e/server.js');
+    assert.equal(traversal.status, 400);
+    assert.ok(!traversal.body.includes('conduit-ui-legacy'));
+
     assert.equal(hits.find((h) => h.url === '/plans?limit=1').name, 'mcp');
     assert.equal(hits.find((h) => h.url === '/workflows').name, 'srv');
     assert.equal(hits.find((h) => h.url === '/roles').name, 'tackle');

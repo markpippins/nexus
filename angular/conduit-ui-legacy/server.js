@@ -69,11 +69,31 @@ function isTacklePath(urlPath) {
   return TACKLE_PREFIXES.some(prefix => urlPath === prefix || urlPath.startsWith(prefix + '/'));
 }
 
-function serveStatic(res, filePath) {
-  const ext = path.extname(filePath).toLowerCase();
+function serveStatic(res, urlPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad request');
+    return;
+  }
+
+  const relativePath = decoded === '/' || decoded === ''
+    ? 'index.html'
+    : decoded.replace(/^\/+/, '');
+  const resolvedPath = path.resolve(DIST_DIR, relativePath);
+  const rel = path.relative(DIST_DIR, resolvedPath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad request');
+    return;
+  }
+
+  const ext = path.extname(resolvedPath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
-  fs.readFile(filePath, (err, data) => {
+  fs.readFile(resolvedPath, (err, data) => {
     if (err) {
       // File not found — serve index.html as SPA fallback
       const indexPath = path.join(DIST_DIR, 'index.html');
@@ -113,7 +133,7 @@ function proxyTo(req, res, target) {
   });
 
   proxyReq.on('error', (err) => {
-    console.error(`[conduit-ui-legacy] Proxy error for ${req.url}:`, err.message);
+    console.error('[conduit-ui-legacy] Proxy error for %s: %s', req.url, err.message);
     res.writeHead(502, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Bad gateway', message: err.message }));
   });
@@ -151,12 +171,8 @@ function createProxyServer(targets = resolveTargets()) {
       return proxyTo(req, res, targets.mcp);
     }
 
-    // Serve static files from dist
-    const filePath = urlPath === '/'
-      ? path.join(DIST_DIR, 'index.html')
-      : path.join(DIST_DIR, urlPath);
-
-    serveStatic(res, filePath);
+    // Serve static files from dist (serveStatic rejects path traversal)
+    serveStatic(res, urlPath);
   });
 }
 
