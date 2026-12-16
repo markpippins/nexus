@@ -1,0 +1,19 @@
+[Unit]
+# WorkRequest scheduled CLI lane — one tick per minute.
+# Claims role-targeted WorkRequests through resolution.work_request_claim_next,
+# dispatches them through harness-srv /run-direct with a job-bound claim, and
+# recovers expired/failed claims. Existing plan/ticket pipeline is untouched.
+# Plan record c85fe1ea; architect ruling 5c2f1432.
+Description=Nexus WorkRequest CLI lane (tackle.workrequest_lane)
+After=network.target postgresql.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/codex/dev/nexus/python
+Environment=PYTHONPATH=/home/codex/dev/nexus/python
+Environment=CONDUIT_PG_DSN=postgresql://pguser:pgpass@localhost:5432/nexus
+Environment=HARNESS_SRV_URL=http://localhost:3420
+ExecStart=/home/codex/opt/anaconda3/bin/python3 -m tackle.workrequest_lane tick
+StandardOutput=append:/tmp/workrequest-lane.log
+StandardError=append:/tmp/workrequest-lane.log

@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""workrequest_lane.py — scheduled CLI lane for job-bound WorkRequest claims.
+
+Implements planner plan c85fe1ea (architect ruling 5c2f1432, APPROVE):
+one scheduled lane claims a role-targeted WorkRequest through the SQL
+authority (resolution.work_request_claim_next), dispatches it through
+harness-srv /run-direct with the claim id so harness-srv binds the durable
+harness job before the child starts, and lets the completing agent write a
+typed outcome through the nebula-srv work-request outcome route.
+
+The lane does not read or write nebula.implementation_plans, vision.tickets,
+or execution.requests. Existing plan and ticket pipeline checks are untouched.
+
+Invocation (systemd user timer, once per minute):
+
+    cd /home/codex/dev/nexus/python && \
+    PYTHONPATH=/home/codex/dev/nexus/python \
+    CONDUIT_PG_DSN=postgresql://pguser:pgpass@localhost:5432/nexus \
+    python3 -m tackle.workrequest_lane tick
+
+psycopg2 is imported lazily in connect() so the pure helpers and hermetic tests
+also run on interpreters without psycopg2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+_log = logging.getLogger("workrequest-lane")
+
+DEFAULT_PROJECT_DIR = "/home/codex/dev/nexus"
+DEFAULT_TIMEOUT_MS = 600_000
+DEFAULT_LEASE_SECONDS = 900
+DEFAULT_HARNESS_URL = os.environ.get("HARNESS_SRV_URL", "http://localhost:3420")
+DEFAULT_OUTCOME_TYPES = ("completed", "blocked", "failed")
+
+LOAD_LANES_SQL = """
+    SELECT id, role, enabled, project_dir, timeout_ms, lease_seconds
+      FROM tackle.workrequest_lane
+     WHERE enabled = true
+     ORDER BY id ASC
+"""
+
+EXPIRED_CLAIMS_SQL = """
+    SELECT id AS claim_id, request_id,
+           'lease_expired'::text AS reason
+      FROM resolution.work_request_claim
+     WHERE state = 'ACTIVE'
+       AND lease_expires_at <= %s::timestamptz
+     ORDER BY claimed_at ASC, id ASC
+"""
+
+TERMINAL_JOB_CLAIMS_SQL = """
+    SELECT c.id AS claim_id,
+           c.request_id,
+           CASE j.state
+             WHEN 'failed'    THEN 'job_failed'
+             WHEN 'timed_out' THEN 'job_timed_out'
+             WHEN 'cancelled' THEN 'job_cancelled'
+             ELSE 'no_outcome'
+           END AS reason
+      FROM resolution.work_request_claim c
+      JOIN nebula.harness_jobs j ON j.job_id = c.harness_job_id
+     WHERE c.state = 'ACTIVE'
+       AND j.state IN ('completed', 'failed', 'timed_out', 'cancelled')
+     ORDER BY c.claimed_at ASC, c.id ASC
+"""
+
+CLAIM_NEXT_SQL = """
+    SELECT claim_id, request_id, role, title, description, context,
+           constraints, request_kind, prior_business_status, lease_expires_at
+      FROM resolution.work_request_claim_next(%s, %s)
+"""
+
+RELEASE_CLAIM_SQL = """
+    SELECT resolution.work_request_claim_release(%s::uuid, %s)
+"""
+
+
+def connect(dsn: str | None = None):
+    """Open a PostgreSQL connection with the scheduler DSN convention."""
+    resolved = dsn or os.environ.get("CONDUIT_PG_DSN")
+    if not resolved:
+        raise RuntimeError("CONDUIT_PG_DSN must be set")
+    import psycopg2  # lazy: hermetic imports must not require psycopg2
+
+    conn = psycopg2.connect(resolved)
+    conn.autocommit = True
+    return conn
+
+
+# ── Small DB helpers (cursor semantics match psycopg2) ─────────────────────
+
+def _names(cur) -> list[str]:
+    out: list[str] = []
+    for desc in cur.description or []:
+        if hasattr(desc, "name"):
+            out.append(desc.name)
+        elif isinstance(desc, (tuple, list)) and desc:
+            out.append(str(desc[0]))
+        else:
+            out.append(str(desc))
+    return out
+
+
+def _query_dicts(conn, sql: str, params: tuple | list = ()) -> list[dict[str, Any]]:
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params)
+        if not getattr(cur, "description", None):
+            return []
+        names = _names(cur)
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+
+
+# ── Prompt and dispatch ────────────────────────────────────────────────────
+
+def _context_of(claim: dict) -> dict:
+    raw = claim.get("context")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def build_prompt(role: str, claim: dict) -> str:
+    """Build the compact role prompt for one claimed WorkRequest."""
+    request_id = str(claim.get("request_id") or "")
+    claim_id = str(claim.get("claim_id") or "")
+    title = str(claim.get("title") or "").strip()
+    description = str(claim.get("description") or "").strip()
+    ctx = _context_of(claim)
+    objective = str(ctx.get("objective") or description or title).strip()
+    acceptance = ctx.get("acceptance_criteria")
+    acceptance_text = (
+        json.dumps(acceptance, indent=2, sort_keys=True)
+        if acceptance is not None
+        else "(no explicit acceptance criteria; follow the description)"
+    )
+
+    lines = [
+        f"You are running as the {role} role for one WorkRequest.",
+        "",
+        f"WorkRequest id: {request_id}",
+        f"Claim id: {claim_id}",
+        f"Title: {title}",
+        f"Objective: {objective}",
+        "Acceptance criteria:",
+        acceptance_text,
+    ]
+    if description:
+        lines.extend(["", "Description:", description])
+    lines.extend([
+        "",
+        "Rules:",
+        "- Complete the objective and gather evidence. Do not change code outside what this request needs.",
+        "- Do not edit nebula.implementation_plans, vision.tickets, execution.requests, or the existing plan/ticket pipeline.",
+        "- Record the typed outcome with this exact command (HARNESS_JOB_ID and HARNESS_ROLE are read from the environment):",
+        (
+            f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
+            f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
+            "--summary \"<short result>\" --evidence-json '<json object>' "
+            "--suggested-role <role>"
+        ),
+        "- Use completed when the objective was reached, blocked when a decision or dependency is needed, failed when the attempt failed.",
+        "- The command must succeed before you finish. If it fails, report the error; do not claim success.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def post_harness_run(url: str, payload: dict, timeout: float = 15.0) -> tuple[int, Any]:
+    """POST /run-direct to harness-srv. Returns (status_code, parsed_body)."""
+    target = url.rstrip("/") + "/run-direct"
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        target,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            try:
+                body = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                body = {"raw": raw}
+            return getattr(resp, "status", 200), body
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            body = {"error": raw[:500]}
+        return exc.code, body
+
+
+# ── Claim lifecycle ────────────────────────────────────────────────────────
+
+def load_enabled_lanes(conn) -> list[dict[str, Any]]:
+    return _query_dicts(conn, LOAD_LANES_SQL)
+
+
+def release_claim(conn, claim_id: str, reason: str) -> bool:
+    """Release one ACTIVE claim through the SQL authority.
+
+    A claim already completed/released (e.g. outcome raced recovery) is not an
+    error for the caller; the release simply reports False.
+    """
+    try:
+        _query_dicts(conn, RELEASE_CLAIM_SQL, (str(claim_id), reason))
+        return True
+    except Exception as exc:  # noqa: BLE001 — recovery must not kill the tick
+        msg = str(exc).lower()
+        if "claim_not_active" in msg or "claim_not_found" in msg:
+            _log.info("claim %s already settled before release (%s)", claim_id, reason)
+            return False
+        _log.warning("claim release failed for %s (%s): %s", claim_id, reason, exc)
+        return False
+
+
+def recover_claims(conn, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Release expired leases and claims whose bound harness job is terminal."""
+    when = now or datetime.now(timezone.utc)
+    recovered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for row in _query_dicts(conn, EXPIRED_CLAIMS_SQL, (when,)):
+        claim_id = str(row["claim_id"])
+        if claim_id in seen:
+            continue
+        seen.add(claim_id)
+        if release_claim(conn, claim_id, str(row["reason"])):
+            recovered.append({
+                "claim_id": claim_id,
+                "request_id": str(row.get("request_id") or ""),
+                "reason": str(row["reason"]),
+            })
+
+    for row in _query_dicts(conn, TERMINAL_JOB_CLAIMS_SQL):
+        claim_id = str(row["claim_id"])
+        if claim_id in seen:
+            continue
+        seen.add(claim_id)
+        reason = str(row["reason"])
+        if reason not in (
+            "launch_failed", "job_failed", "job_timed_out",
+            "job_cancelled", "no_outcome", "lease_expired",
+        ):
+            reason = "no_outcome"
+        if release_claim(conn, claim_id, reason):
+            recovered.append({
+                "claim_id": claim_id,
+                "request_id": str(row.get("request_id") or ""),
+                "reason": reason,
+            })
+
+    return recovered
+
+
+def claim_next(conn, role: str, lease_seconds: int) -> dict[str, Any] | None:
+    rows = _query_dicts(conn, CLAIM_NEXT_SQL, (role, int(lease_seconds)))
+    if not rows:
+        return None
+    row = dict(rows[0])
+    row["claim_id"] = str(row["claim_id"])
+    row["request_id"] = str(row["request_id"])
+    return row
+
+
+def dispatch_claim(
+    conn,
+    lane: dict[str, Any],
+    claim: dict[str, Any],
+    *,
+    http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
+    harness_url: str | None = None,
+) -> dict[str, Any]:
+    role = str(lane["role"])
+    claim_id = str(claim["claim_id"])
+    payload = {
+        "role": role,
+        "prompt": build_prompt(role, claim),
+        "work_dir": lane.get("project_dir") or DEFAULT_PROJECT_DIR,
+        "timeout_ms": int(lane.get("timeout_ms") or DEFAULT_TIMEOUT_MS),
+        "channel": "workrequest",
+        "async": True,
+        "work_request_claim_id": claim_id,
+    }
+    url = harness_url or DEFAULT_HARNESS_URL
+    try:
+        status, body = http_post(url, payload)
+    except Exception as exc:  # noqa: BLE001 — a failed launch must release the claim
+        release_claim(conn, claim_id, "launch_failed")
+        return {"status": "error", "claim_id": claim_id, "error": str(exc)}
+
+    if status not in (200, 202) or not isinstance(body, dict) or not body.get("job_id"):
+        detail = body.get("error") if isinstance(body, dict) else str(body)
+        release_claim(conn, claim_id, "launch_failed")
+        return {
+            "status": "error",
+            "claim_id": claim_id,
+            "http_status": status,
+            "error": str(detail or f"harness-srv returned HTTP {status}"),
+        }
+
+    return {
+        "status": "dispatched",
+        "claim_id": claim_id,
+        "request_id": str(claim.get("request_id") or ""),
+        "job_id": str(body["job_id"]),
+    }
+
+
+def tick(
+    conn,
+    *,
+    lanes: list[dict[str, Any]] | None = None,
+    http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
+    now: datetime | None = None,
+    harness_url: str | None = None,
+) -> dict[str, Any]:
+    """One scheduled lane tick: recover stale claims, claim, and dispatch."""
+    summary: dict[str, Any] = {
+        "recovered": 0,
+        "claimed": 0,
+        "dispatched": 0,
+        "errors": 0,
+        "items": [],
+    }
+
+    recovered = recover_claims(conn, now=now)
+    summary["recovered"] = len(recovered)
+    if recovered:
+        summary["items"].extend({"action": "recovered", **r} for r in recovered)
+
+    lane_rows = load_enabled_lanes(conn) if lanes is None else lanes
+    for lane in lane_rows or []:
+        if not lane.get("enabled", True):
+            continue
+        role = str(lane.get("role") or "").strip()
+        if not role:
+            summary["errors"] += 1
+            summary["items"].append({"action": "error", "error": "lane has empty role"})
+            continue
+        lease_seconds = int(lane.get("lease_seconds") or DEFAULT_LEASE_SECONDS)
+        try:
+            claim = claim_next(conn, role, lease_seconds)
+        except Exception as exc:  # noqa: BLE001 — one lane error must not kill the tick
+            summary["errors"] += 1
+            summary["items"].append({"action": "error", "role": role, "error": str(exc)})
+            _log.warning("claim_next failed for lane role=%s: %s", role, exc)
+            continue
+        if not claim:
+            continue
+        summary["claimed"] += 1
+        result = dispatch_claim(
+            conn, lane, claim, http_post=http_post, harness_url=harness_url
+        )
+        if result.get("status") == "dispatched":
+            summary["dispatched"] += 1
+            summary["items"].append({"action": "dispatched", "role": role, **result})
+        else:
+            summary["errors"] += 1
+            summary["items"].append({"action": "error", "role": role, **result})
+
+    return summary
+
+
+def _setup_logging() -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    ))
+    _log.addHandler(handler)
+    _log.setLevel(logging.INFO)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="WorkRequest scheduled CLI lane")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("tick", help="run one lane tick (recover, claim, dispatch)")
+    args = parser.parse_args(argv)
+    if args.command != "tick":
+        parser.error(f"unknown command: {args.command}")
+
+    _setup_logging()
+    conn = connect()
+    try:
+        summary = tick(conn)
+    finally:
+        conn.close()
+    _log.info(
+        "WorkRequest lane tick — recovered=%d claimed=%d dispatched=%d errors=%d",
+        summary["recovered"], summary["claimed"], summary["dispatched"], summary["errors"],
+    )
+    print(json.dumps(summary, default=str))
+    return 1 if summary["errors"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
