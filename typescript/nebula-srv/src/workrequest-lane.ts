@@ -217,7 +217,9 @@ export async function createWorkRequestFollowup(
       input.description.trim(),
       input.role.trim(),
       input.requestKind.trim(),
-      acceptance.value,
+      // node-postgres serializes JS arrays as PostgreSQL arrays, not JSON;
+      // stringify so the $6::jsonb cast receives valid JSON text.
+      JSON.stringify(acceptance.value ?? []),
       input.createdBy.trim(),
     ]);
     const followupId = result.rows?.[0]?.followup_id;

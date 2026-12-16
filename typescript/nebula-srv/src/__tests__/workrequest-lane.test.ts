@@ -176,7 +176,7 @@ describe('POST /api/work-requests/follow-ups', () => {
       'Investigate the one mismatched payload.',
       'devops',
       'attestation',
-      ['Name the mismatch', 'Record evidence'],
+      JSON.stringify(['Name the mismatch', 'Record evidence']),
       'workrequest-lane',
     ]);
   });
