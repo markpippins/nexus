@@ -246,3 +246,71 @@ def test_disabled_lane_is_skipped():
 
     assert summary["claimed"] == 0
     assert calls == []
+
+
+def test_build_prompt_carries_request_kind_and_constraints():
+    prompt = lane.build_prompt(
+        "devops",
+        claim_row(
+            request_kind="attestation",
+            constraints=json.dumps({"safety_constraints": ["Do not edit the plan pipeline."]}),
+        ),
+    )
+
+    assert "Request kind: attestation" in prompt
+    assert "Constraints:" in prompt
+    assert "Do not edit the plan pipeline." in prompt
+
+
+def test_build_prompt_omits_empty_request_kind_and_constraints():
+    prompt = lane.build_prompt(
+        "devops",
+        claim_row(request_kind="", constraints={}),
+    )
+
+    assert "Request kind:" not in prompt
+    assert "Constraints:" not in prompt
+
+
+def test_scheduler_runner_drives_lane_tick_outside_shadow(monkeypatch):
+    from tackle import agent_scheduler_runner as asr
+
+    calls = []
+
+    def fake_tick(conn):
+        calls.append(conn)
+        return {"recovered": 0, "claimed": 1, "dispatched": 1, "errors": 0, "items": []}
+
+    monkeypatch.setattr(lane, "tick", fake_tick)
+    sentinel_conn = object()
+
+    summary = asr.run_workrequest_lane_tick(sentinel_conn, shadow=False)
+
+    assert calls == [sentinel_conn]
+    assert summary["claimed"] == 1
+    assert summary["dispatched"] == 1
+
+
+def test_scheduler_runner_skips_lane_tick_in_shadow(monkeypatch):
+    from tackle import agent_scheduler_runner as asr
+
+    calls = []
+    monkeypatch.setattr(lane, "tick", lambda conn: calls.append(conn))
+
+    assert asr.run_workrequest_lane_tick(object(), shadow=True) is None
+    assert asr.run_workrequest_lane_tick(None, shadow=False) is None
+    assert calls == []
+
+
+def test_scheduler_runner_isolates_lane_tick_failure(monkeypatch):
+    from tackle import agent_scheduler_runner as asr
+
+    def boom(_conn):
+        raise RuntimeError("lane unavailable")
+
+    monkeypatch.setattr(lane, "tick", boom)
+
+    summary = asr.run_workrequest_lane_tick(object(), shadow=False)
+
+    assert summary["errors"] == 1
+    assert "lane unavailable" in summary["items"][0]["error"]

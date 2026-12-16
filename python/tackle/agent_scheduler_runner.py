@@ -1487,6 +1487,35 @@ class Runner:
             self._conn.close()
 
 
+def run_workrequest_lane_tick(conn, *, shadow: bool = False) -> dict | None:
+    """Drive one WorkRequest CLI lane tick on the scheduler's connection.
+
+    The agent scheduler tick runs once per minute (nexus-agent-scheduler.timer),
+    so invoking the lane tick here is what gives the scheduled lane its
+    1-minute cadence without touching the plan/ticket pipeline or the existing
+    per-role scheduler checks. Shadow mode evaluates only and never claims or
+    dispatches a WorkRequest.
+    """
+    if shadow or conn is None:
+        return None
+    from tackle import workrequest_lane
+
+    try:
+        summary = workrequest_lane.tick(conn)
+    except Exception as exc:  # noqa: BLE001 — a lane fault must not kill the tick
+        _log.warning("WorkRequest lane tick failed: %s", exc)
+        return {
+            "recovered": 0, "claimed": 0, "dispatched": 0, "errors": 1,
+            "items": [{"action": "error", "error": str(exc)}],
+        }
+    _log.info(
+        "WorkRequest lane tick — recovered=%d claimed=%d dispatched=%d errors=%d",
+        summary.get("recovered", 0), summary.get("claimed", 0),
+        summary.get("dispatched", 0), summary.get("errors", 0),
+    )
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description="Tackle agent scheduler runner (single tick)")
     parser.add_argument("--shadow", action="store_true",
@@ -1524,6 +1553,7 @@ def main():
     try:
         runner.connect()
         summary = runner.evaluate_tick(shadow=args.shadow)
+        run_workrequest_lane_tick(runner._conn, shadow=args.shadow)
     finally:
         runner.close()
     _log.info("Tick complete — evaluated=%d launched=%d events_consumed=%d "

@@ -154,6 +154,13 @@ def build_prompt(role: str, claim: dict) -> str:
         if acceptance is not None
         else "(no explicit acceptance criteria; follow the description)"
     )
+    request_kind = str(claim.get("request_kind") or "").strip()
+    raw_constraints = claim.get("constraints")
+    if isinstance(raw_constraints, str) and raw_constraints.strip():
+        try:
+            raw_constraints = json.loads(raw_constraints)
+        except json.JSONDecodeError:
+            pass
 
     lines = [
         f"You are running as the {role} role for one WorkRequest.",
@@ -162,9 +169,18 @@ def build_prompt(role: str, claim: dict) -> str:
         f"Claim id: {claim_id}",
         f"Title: {title}",
         f"Objective: {objective}",
+    ]
+    if request_kind:
+        lines.append(f"Request kind: {request_kind}")
+    if raw_constraints:
+        lines.extend([
+            "Constraints:",
+            json.dumps(raw_constraints, indent=2, sort_keys=True),
+        ])
+    lines.extend([
         "Acceptance criteria:",
         acceptance_text,
-    ]
+    ])
     if description:
         lines.extend(["", "Description:", description])
     lines.extend([
@@ -371,15 +387,27 @@ def tick(
         if not claim:
             continue
         summary["claimed"] += 1
+        _log.info(
+            "claimed WorkRequest %s for role=%s (claim=%s)",
+            claim.get("request_id"), role, claim.get("claim_id"),
+        )
         result = dispatch_claim(
             conn, lane, claim, http_post=http_post, harness_url=harness_url
         )
         if result.get("status") == "dispatched":
             summary["dispatched"] += 1
             summary["items"].append({"action": "dispatched", "role": role, **result})
+            _log.info(
+                "dispatched WorkRequest %s to harness job %s (claim=%s)",
+                claim.get("request_id"), result.get("job_id"), claim.get("claim_id"),
+            )
         else:
             summary["errors"] += 1
             summary["items"].append({"action": "error", "role": role, **result})
+            _log.warning(
+                "WorkRequest %s dispatch failed for role=%s: %s",
+                claim.get("request_id"), role, result.get("error"),
+            )
 
     return summary
 
