@@ -65,11 +65,20 @@
     },
     {
       "hostname": "iridium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
+      "description": "pi4 — active dev node; Docker (portainer, omni-tools, super-productivity), Ollama, code-server, Cockpit, VNC/RDP; legacy nexus pipeline watchers via cron",
+      "status": "ACTIVE",
       "ip_address": "192.168.1.208",
       "environment": "Development",
-      "services": [],
+      "services": [
+        "cockpit",
+        "code-server",
+        "ollama",
+        "omni-tools",
+        "portainer",
+        "super-productivity",
+        "wayvnc",
+        "xrdp"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
