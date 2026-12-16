@@ -17,7 +17,7 @@ const FOLLOWUP_ID = '44444444-4444-4444-8444-444444444444';
 
 class FakeDb {
   calls: { sql: string; values: any[] }[] = [];
-  outcomeResult: any = { rows: [{ outcome_id: OUTCOME_ID }] };
+  outcomeResult: any = { rows: [{ outcome_id: OUTCOME_ID, followup_id: FOLLOWUP_ID }] };
   followupResult: any = { rows: [{ followup_id: FOLLOWUP_ID }] };
   outcomeError: string | null = null;
   followupError: string | null = null;
@@ -25,7 +25,7 @@ class FakeDb {
   async query(sql: string, values: any[] = []): Promise<any> {
     const s = sql.replace(/\s+/g, ' ').trim();
     this.calls.push({ sql: s, values });
-    if (s.includes('work_request_outcome_record')) {
+    if (s.includes('work_request_outcome_record_with_followup')) {
       if (this.outcomeError) throw new Error(this.outcomeError);
       return this.outcomeResult;
     }
@@ -81,9 +81,9 @@ describe('POST /api/work-requests/:id/outcome', () => {
     });
 
     expect(response.status).toBe(201);
-    expect(body).toEqual({ outcome_id: OUTCOME_ID });
+    expect(body).toEqual({ outcome_id: OUTCOME_ID, followup_id: FOLLOWUP_ID });
     expect(db.calls).toHaveLength(1);
-    expect(db.calls[0].sql).toContain('resolution.work_request_outcome_record');
+    expect(db.calls[0].sql).toContain('resolution.work_request_outcome_record_with_followup');
     expect(db.calls[0].values).toEqual([
       REQUEST_ID,
       CLAIM_ID,
@@ -94,6 +94,60 @@ describe('POST /api/work-requests/:id/outcome', () => {
       { matched: 12, mismatched: 0 },
       'devops',
     ]);
+  });
+
+  it('passes suggested_role to the single atomic SQL operation', async () => {
+    const { response, body } = await post(`/work-requests/${REQUEST_ID}/outcome`, {
+      claim_id: CLAIM_ID,
+      harness_job_id: 'job-abc',
+      role: 'builder',
+      outcome_type: 'completed',
+      summary: 'Builder work finished.',
+      suggested_role: 'reviewer',
+    });
+
+    expect(response.status).toBe(201);
+    expect(body).toEqual({ outcome_id: OUTCOME_ID, followup_id: FOLLOWUP_ID });
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0].sql).toContain('resolution.work_request_outcome_record_with_followup');
+    expect(db.calls[0].values[3]).toBe('builder');
+    expect(db.calls[0].values[7]).toBe('reviewer');
+  });
+
+  it('does not return a follow-up for a blocked outcome', async () => {
+    db.outcomeResult = { rows: [{ outcome_id: OUTCOME_ID, followup_id: null }] };
+
+    const { response, body } = await post(`/work-requests/${REQUEST_ID}/outcome`, {
+      claim_id: CLAIM_ID,
+      harness_job_id: 'job-abc',
+      role: 'devops',
+      outcome_type: 'blocked',
+      summary: 'Waiting for a decision.',
+      suggested_role: 'architect',
+    });
+
+    expect(response.status).toBe(201);
+    expect(body).toEqual({ outcome_id: OUTCOME_ID });
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0].sql).toContain('resolution.work_request_outcome_record_with_followup');
+    expect(db.calls[0].values[4]).toBe('blocked');
+  });
+
+  it('does not return a follow-up for a failed outcome', async () => {
+    db.outcomeResult = { rows: [{ outcome_id: OUTCOME_ID, followup_id: null }] };
+
+    const { response, body } = await post(`/work-requests/${REQUEST_ID}/outcome`, {
+      claim_id: CLAIM_ID,
+      harness_job_id: 'job-abc',
+      role: 'devops',
+      outcome_type: 'failed',
+      summary: 'Attempt failed.',
+    });
+
+    expect(response.status).toBe(201);
+    expect(body).toEqual({ outcome_id: OUTCOME_ID });
+    expect(db.calls).toHaveLength(1);
+    expect(db.calls[0].values[4]).toBe('failed');
   });
 
   it('maps outcome_exists to 409', async () => {
@@ -109,6 +163,22 @@ describe('POST /api/work-requests/:id/outcome', () => {
 
     expect(response.status).toBe(409);
     expect(body.code).toBe('outcome_exists');
+  });
+
+  it('maps a follow-up validation error from the atomic SQL operation to 422', async () => {
+    db.outcomeError = 'work_request_followup_create: role_unknown';
+
+    const { response, body } = await post(`/work-requests/${REQUEST_ID}/outcome`, {
+      claim_id: CLAIM_ID,
+      harness_job_id: 'job-abc',
+      role: 'devops',
+      outcome_type: 'completed',
+      summary: 'done',
+      suggested_role: 'not-a-role',
+    });
+
+    expect(response.status).toBe(422);
+    expect(body.code).toBe('role_unknown');
   });
 
   it('maps a claim/job mismatch to 409', async () => {

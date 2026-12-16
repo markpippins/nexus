@@ -4495,7 +4495,7 @@ export function createRoutes(pool: Pool): Router {
 
   // POST /api/work-requests/:id/outcome — record the typed outcome for a
   // claimed WorkRequest. The SQL authority checks claim/job/role binding and
-  // settles the request COMPLETED exactly once.
+  // atomically settles a completed request with its linked follow-up.
   router.post('/work-requests/:id/outcome', async (req: Request, res: Response) => {
     const body = req.body ?? {};
     const result = await recordWorkRequestOutcome(pool, {

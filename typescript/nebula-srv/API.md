@@ -238,7 +238,7 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/v1/capabilities/requirement-compile/receipts/:receiptId` |  |
 | GET | `/api/work-requests` | WORK REQUESTS (scoped via requirements OR specifications → agenda items → harvest_candidates) GET /api/work-requests — list ALL work requests with pagination |
 | GET | `/api/work-requests/:id` | GET /api/work-requests/:id — single work request |
-| POST | `/api/work-requests/:id/outcome` | POST /api/work-requests/:id/outcome — record the typed outcome for a claimed WorkRequest. The SQL authority checks claim/job/role binding and settles the request COMPLETED exactly once. |
+| POST | `/api/work-requests/:id/outcome` | POST /api/work-requests/:id/outcome — record the typed outcome for a claimed WorkRequest. The SQL authority checks claim/job/role binding and atomically settles a completed request with its linked follow-up. |
 | POST | `/api/work-requests/follow-ups` | POST /api/work-requests/follow-ups — create exactly one linked follow-up from a settled outcome. The unique partial edge index enforces one per outcome; a duplicate is a 409 followup_exists. |
 | GET | `/api/workspaces` | WORKSPACES GET /api/workspaces — list all workspace paths with pagination |
 | POST | `/api/workspaces` | POST /api/workspaces |

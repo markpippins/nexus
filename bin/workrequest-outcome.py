@@ -11,9 +11,11 @@ HARNESS_JOB_ID and HARNESS_ROLE into the child, so the normal invocation is:
       --evidence-json '{"matched": 12, "mismatched": 0}' \
       --suggested-role devops
 
-The nebula-srv route calls resolution.work_request_outcome_record(...), which
-checks the claim, job, role, and lease before it writes anything. Standard
-library only; no psycopg2 or gh dependency.
+The nebula-srv route calls
+resolution.work_request_outcome_record_with_followup(...), which checks the
+claim, job, role, and lease and atomically records a completed outcome with
+its linked follow-up. A failure rolls back the outcome so a retry can run.
+Standard library only; no psycopg2 or gh dependency.
 """
 
 from __future__ import annotations
