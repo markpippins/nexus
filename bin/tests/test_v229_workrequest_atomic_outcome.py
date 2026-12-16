@@ -36,6 +36,7 @@ pytestmark = skip_unless_host_tools(
 
 V228 = REPO_ROOT / "sql" / "V228__workrequest_lane_claim_outcome.sql"
 V229 = REPO_ROOT / "sql" / "V229__workrequest_outcome_atomic_followup.sql"
+V230 = REPO_ROOT / "sql" / "V230__workrequest_no_self_followup.sql"
 
 ENV = {
     **os.environ,
@@ -130,6 +131,29 @@ def test_migration_is_v229_additive_and_defines_atomic_function():
     assert "EXCEPTION" not in code.upper(), "follow-up errors must propagate and roll back"
 
 
+def test_v230_migration_is_additive_and_keeps_loop_guard():
+    assert V230.is_file(), f"missing {V230}"
+    code = code_of(V230.read_text(encoding="utf-8"))
+    assert not re.search(r"\b(DROP|TRUNCATE)\b", code, re.IGNORECASE)
+    assert not re.search(r"(?im)^\s*DELETE\b|\bDELETE\s+FROM\b", code)
+    assert "CREATE OR REPLACE FUNCTION resolution.work_request_outcome_record_with_followup" in code
+    assert "resolution.work_request_outcome_record(" in code
+    assert "resolution.work_request_followup_create(" in code
+    assert "lower(btrim(v_role)) = lower(btrim(COALESCE(p_role, '')))" in code
+    assert "v_followup_id := NULL" in code
+    assert "EXCEPTION" not in code.upper(), "follow-up errors must propagate and roll back"
+
+
+def test_v230_does_not_touch_pipeline_surfaces():
+    code = code_of(V230.read_text(encoding="utf-8"))
+    for surface in (
+        "nebula.implementation_plans",
+        "vision.tickets",
+        "execution.requests",
+    ):
+        assert surface not in code, f"migration touches protected surface: {surface}"
+
+
 def test_pipeline_surfaces_are_untouched():
     code = code_of(V229.read_text(encoding="utf-8"))
     for surface in (
@@ -208,7 +232,7 @@ def db():
 
 @pytest.fixture
 def migrated(db):
-    for path in (V228, V229):
+    for path in (V228, V229, V230):
         result = apply_script(db, path.read_text(encoding="utf-8"))
         assert result.returncode == 0, f"apply {path.name} failed: {result.stderr}"
     return db
@@ -297,7 +321,8 @@ def test_completed_outcome_creates_one_outcome_and_one_linked_followup(migrated)
     c = claim(migrated, role="devops")
     bind(migrated, c["claim_id"], role="devops")
     outcome_id, followup_id = record_atomic_outcome(
-        migrated, c, summary="Parity check completed: 0 mismatches."
+        migrated, c, summary="Parity check completed: 0 mismatches.",
+        suggested_role="builder",
     )
     assert outcome_id and followup_id
 
@@ -341,7 +366,7 @@ def test_completed_outcome_creates_one_outcome_and_one_linked_followup(migrated)
     assert psql(migrated, f"""
         select role from resolution.request_role_eligibility
          where request_id='{followup_id}'
-    """) == "devops"
+    """) == "builder"
     assert psql(migrated, f"""
         select parent_work_request_id || '|' || child_work_request_id || '|'
                || edge_type || '|' || (metadata->>'outcome_id') || '|'
@@ -353,6 +378,63 @@ def test_completed_outcome_creates_one_outcome_and_one_linked_followup(migrated)
         select count(*) from resolution.work_request_edge
          where metadata->>'outcome_id' = '{outcome_id}'
     """) == "1"
+
+
+def test_self_role_followup_is_suppressed_for_completed_attestation(migrated):
+    for index, suggested in enumerate((None, "reviewer", "Reviewer")):
+        request_id = insert_request(
+            migrated, role="reviewer", title=f"Attestation work {index}"
+        )
+        job_id = f"job-reviewer-{index}"
+        c = claim(migrated, role="reviewer")
+        bind(migrated, c["claim_id"], job_id=job_id, role="reviewer")
+        outcome_id, followup_id = record_atomic_outcome(
+            migrated, c, job_id=job_id,
+            summary=f"Attestation verified {index}", suggested_role=suggested,
+        )
+        assert outcome_id
+        assert followup_id == "", "self-role follow-up must not be created"
+
+        assert psql(migrated, f"""
+            select state from resolution.work_request_claim
+             where id='{c["claim_id"]}'
+        """) == "COMPLETED"
+        assert psql(migrated, f"""
+            select business_status || '|' || (consumed_at is not null)
+              from resolution.work_request where id='{request_id}'
+        """) == "COMPLETED|true"
+        assert psql(migrated, f"""
+            select count(*) from resolution.work_request
+             where context->>'source_outcome_id' = '{outcome_id}'
+        """) == "0"
+        assert psql(migrated, f"""
+            select count(*) from resolution.work_request_edge
+             where metadata->>'outcome_id' = '{outcome_id}'
+        """) == "0"
+
+
+def test_reviewer_completed_outcome_can_still_route_to_a_different_role(migrated):
+    request_id = insert_request(migrated, role="reviewer", title="Review failed")
+    c = claim(migrated, role="reviewer")
+    bind(migrated, c["claim_id"], job_id="job-reviewer-builder", role="reviewer")
+    outcome_id, followup_id = record_atomic_outcome(
+        migrated, c, job_id="job-reviewer-builder",
+        summary="Found a regression to fix", suggested_role="builder",
+    )
+    assert outcome_id and followup_id
+    assert psql(migrated, f"""
+        select business_status || '|' || request_kind || '|' || created_by
+          from resolution.work_request where id='{followup_id}'
+    """) == "APPROVED|build|reviewer"
+    assert psql(migrated, f"""
+        select role from resolution.request_role_eligibility
+         where request_id='{followup_id}'
+    """) == "builder"
+    assert psql(migrated, f"""
+        select parent_work_request_id || '|' || child_work_request_id
+          from resolution.work_request_edge
+         where metadata->>'outcome_id' = '{outcome_id}'
+    """) == f"{request_id}|{followup_id}"
 
 
 def test_role_mapping_uses_attestation_for_reviewer_and_decision_for_architect(migrated):

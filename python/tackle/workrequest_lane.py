@@ -192,9 +192,9 @@ def build_prompt(role: str, claim: dict) -> str:
         (
             f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
             f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
-            "--summary \"<short result>\" --evidence-json '<json object>' "
-            "--suggested-role <role>"
+            "--summary \"<short result>\" --evidence-json '<json object>'"
         ),
+        "- Add `--suggested-role <other-role>` only when a follow-up must go to a DIFFERENT role. Never suggest the same role. With no suggestion, a completed outcome settles with no follow-up so the lane stays idle.",
         "- Use completed when the objective was reached, blocked when a decision or dependency is needed, failed when the attempt failed.",
         "- The command must succeed before you finish. If it fails, report the error; do not claim success.",
     ])
