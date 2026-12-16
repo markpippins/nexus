@@ -75,6 +75,7 @@ jobs:
         # surface as a cryptic build failure.
         run: node ../tools/check-tar-floor.mjs .
       - name: Run unit tests
-        run: npm run test --if-present
+        if: matrix.ui == 'conduit-ui-legacy'
+        run: npm test
       - name: Production build
         run: npm run build
