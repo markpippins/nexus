@@ -197,6 +197,7 @@ process.env.SERVICE_PORT = "0"; // must precede the dynamic imports below
 describe("live gateway (real broker + moleculer-web on ephemeral port)", () => {
   const UNMATCHED = "/definitely/not/a/gateway/route";
   let base = "";
+  let routeSettings: any;
   let stop = async () => {};
 
   beforeAll(async () => {
@@ -212,6 +213,7 @@ describe("live gateway (real broker + moleculer-web on ephemeral port)", () => {
     broker.createService(TwinService);
     await broker.start();
     const gw = broker.getLocalService("api") as any;
+    routeSettings = gw.settings.routes[0];
     base = `http://127.0.0.1:${gw.server.address().port}`;
     stop = async () => {
       await broker.stop();
@@ -236,5 +238,44 @@ describe("live gateway (real broker + moleculer-web on ephemeral port)", () => {
   it("wrong-method request 404 — GET-only aliases never 405/500", async () => {
     const res = await fetch(`${base}/health`, { method: "POST" });
     expect(res.status).toBe(404);
+  });
+
+  it("declares wildcard CORS on the gateway route", () => {
+    expect(routeSettings.cors).toBeDefined();
+    expect(routeSettings.cors.origin).toBe("*");
+    expect(routeSettings.cors.methods).toContain("PATCH");
+  });
+
+  it("attaches CORS headers to gateway-generated 404 (unmatched path)", async () => {
+    const res = await fetch(`${base}${UNMATCHED}`, {
+      headers: { Origin: "http://localhost:4206" },
+    });
+    expect(res.status).toBe(404);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("attaches CORS headers to a gateway JSON parse error (400)", async () => {
+    const res = await fetch(`${base}/api/peb/decisions`, {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost:4206",
+        "Content-Type": "application/json",
+      },
+      body: "{bad",
+    });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("answers a CORS preflight for a matched route", async () => {
+    const res = await fetch(`${base}/api/peb/events`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "http://localhost:4206",
+        "Access-Control-Request-Method": "GET",
+      },
+    });
+    expect([200, 204]).toContain(res.status);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
   });
 });

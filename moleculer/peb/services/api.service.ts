@@ -36,6 +36,19 @@ export default class ApiService extends Service<ApiSettingsSchema> {
             // match or oversized writes 413 here before the verbatim stack
             // ever sees them.
             bodyParsers: { json: { limit: "2mb" } },
+            // Gateway-level CORS. The dispatched Express stack sets ACAO on
+            // matched routes through its own cors() middleware, but
+            // moleculer-web answers unmatched routes (404) and malformed JSON
+            // bodies (400) itself, before dispatch — those responses carried
+            // no CORS headers. Route cors makes the gateway answer preflight
+            // and attach ACAO on both dispatched and gateway-generated replies.
+            cors: {
+              origin: "*",
+              methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+              allowedHeaders: "*",
+              credentials: false,
+              maxAge: 3600,
+            },
             aliases: {
               "GET /health": "peb.dispatch",
               "GET /api/peb/health/circuit-breakers": "peb.dispatch",
@@ -68,6 +81,11 @@ export default class ApiService extends Service<ApiSettingsSchema> {
               ctx.meta.$res = res;
             },
             onError(req: any, res: any, err: any) {
+              // Gateway parse errors (malformed JSON) are answered before the
+              // route cors middleware runs; attach ACAO here too so the
+              // browser can read the 400 envelope instead of seeing a CORS
+              // failure.
+              res.setHeader("Access-Control-Allow-Origin", "*");
               const status =
                 Number.isInteger((err as any)?.code) &&
                 (err as any).code >= 400 &&
