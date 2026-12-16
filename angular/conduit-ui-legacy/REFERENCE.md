@@ -10,9 +10,11 @@
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| API_URL | http://localhost:3101 | Backend API endpoint |
-| WS_URL | ws://localhost:3101 | WebSocket endpoint |
-| NODE_ENV | development | Runtime environment |
+| PORT | 4015 | Production server listen port |
+| CONDUIT_MCP_TARGET | http://localhost:3100 | conduit-mcp upstream (MCP/SSE routes) |
+| CONDUIT_SRV_TARGET | http://localhost:3104 | conduit-srv upstream (REST routes) |
+| TACKLE_SRV_TARGET | http://localhost:3410 | tackle-srv upstream (AI config and roles) |
+| NODE_ENV | production | Runtime environment |
 
 ## Commands
 

@@ -35,7 +35,9 @@ Navigate to `http://localhost:4400/`. The application automatically reloads
 when source files change.
 
 The dev server proxies `/state`, `/tools`, `/events`, `/health`, `/sessions`,
-and `/plans/sync` to `http://localhost:3100` (configured in `proxy.conf.json`).
+and `/plans/sync` to `http://localhost:3100` (configured in `proxy.conf.js`;
+targets can be overridden with `CONDUIT_MCP_TARGET`, `CONDUIT_SRV_TARGET` and
+`TACKLE_SRV_TARGET`).
 
 ## Building
 
