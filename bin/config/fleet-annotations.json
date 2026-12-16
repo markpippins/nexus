@@ -66,10 +66,20 @@
     {
       "hostname": "iridium",
       "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "description": "pi4 \u2014 active dev node; Docker (portainer, omni-tools, super-productivity), Ollama, code-server, Cockpit, VNC/RDP; legacy nexus pipeline watchers via cron",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "cockpit",
+        "code-server",
+        "ollama",
+        "omni-tools",
+        "portainer",
+        "super-productivity",
+        "wayvnc",
+        "xrdp"
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "barium",
