@@ -187,6 +187,13 @@ KNOWN_UNVERIFIABLE = {
     # the dump vintage is regenerated; until then the tier cannot see it.
     ("sql/V219__work_request_request_kind_and_backlog_eligibility.sql",
      "resolution.request_kind_registry"),
+    # V228 is staged and DBA-gated (plan c85fe1ea); the ci-bootstrap dump
+    # predates it and the live database has not applied it. The seed's
+    # ON CONFLICT target is the table's primary key, so the clause is correct
+    # against the DDL that creates it. Retire this pin when V228 is applied
+    # anywhere the guard audits.
+    ("sql/V228__workrequest_lane_claim_outcome.sql",
+     "resolution.work_request_outcome_type"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}

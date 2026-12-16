@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: nebula-srv — Nebula Knowledge-Graph API
-  version: 1.0.cfd392fd
+  version: 1.0.2228f35c
   description: 'Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge
     graph, and cross-references.
 
@@ -7990,6 +7990,76 @@ paths:
         required: true
         schema:
           type: string
+  /api/work-requests/{id}/outcome:
+    post:
+      tags:
+      - work-requests
+      operationId: post_work_requests_id_outcome
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/work-requests/:id/outcome — record the typed outcome for a claimed WorkRequest. The SQL authority
+        checks claim/job/role binding an
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/work-requests/follow-ups:
+    post:
+      tags:
+      - work-requests
+      operationId: post_work_requests_follow_ups
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: 'POST /api/work-requests/follow-ups — create exactly one linked follow-up from a settled outcome. The unique
+        partial edge index enforces one '
   /api/workspaces:
     get:
       tags:

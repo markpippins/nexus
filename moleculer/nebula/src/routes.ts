@@ -22,6 +22,10 @@ import {
   requirementDeleteSuccess,
   requirementIdsInScope,
 } from './requirement-delete';
+import {
+  createWorkRequestFollowup,
+  recordWorkRequestOutcome,
+} from './workrequest-lane';
 
 export {
   camelCaseRow,
@@ -3932,6 +3936,41 @@ export function createRoutes(pool: Pool): Router {
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
+  });
+
+  // POST /api/work-requests/:id/outcome — record the typed outcome for a
+  // claimed WorkRequest. The SQL authority checks claim/job/role binding and
+  // settles the request COMPLETED exactly once.
+  router.post('/work-requests/:id/outcome', async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const result = await recordWorkRequestOutcome(pool, {
+      requestId: String(req.params.id),
+      claimId: body.claim_id,
+      jobId: body.harness_job_id ?? body.job_id,
+      role: body.role,
+      outcomeType: body.outcome_type,
+      summary: body.summary,
+      evidence: body.evidence,
+      suggestedRole: body.suggested_role,
+    });
+    res.status(result.status).json(result.body);
+  });
+
+  // POST /api/work-requests/follow-ups — create exactly one linked follow-up
+  // from a settled outcome. The unique partial edge index enforces one per
+  // outcome; a duplicate is a 409 followup_exists.
+  router.post('/work-requests/follow-ups', async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const result = await createWorkRequestFollowup(pool, {
+      outcomeId: body.outcome_id,
+      title: body.title,
+      description: body.description,
+      role: body.role,
+      requestKind: body.request_kind,
+      acceptanceCriteria: body.acceptance_criteria,
+      createdBy: body.created_by,
+    });
+    res.status(result.status).json(result.body);
   });
 
   // GET /api/systems/:id/work-requests — list work requests scoped to a system
