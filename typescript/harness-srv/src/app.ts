@@ -91,6 +91,7 @@ import {
   safeRecordJobFinish,
   safeRecordJobStart,
 } from "./job-registry";
+import { bindWorkRequestClaim } from "./workrequest-claims";
 
 const execFileAsync = promisify(execFile);
 
@@ -1169,6 +1170,7 @@ app.post("/run-direct", async (req, res) => {
       timeout_ms: raw_timeout_ms = 600_000,
       channel = "duality",
       async: asyncMode = false,
+      work_request_claim_id,
     } = req.body;
     // Clamp the user-controlled duration into [1s, 2h] before it reaches any
     // timer (CodeQL js/resource-exhaustion remediation; lower bound per
@@ -1328,6 +1330,38 @@ app.post("/run-direct", async (req, res) => {
     }
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
+
+    // Optional WorkRequest claim binding. Validate and bind the durable claim
+    // to this job BEFORE writing a prompt file, registering a job, or spawning
+    // a child. A rejected claim returns 409 and nothing is launched; the lane
+    // then releases the claim as launch_failed.
+    if (
+      work_request_claim_id !== undefined &&
+      work_request_claim_id !== null &&
+      String(work_request_claim_id).trim() !== ""
+    ) {
+      const binding = await bindWorkRequestClaim({
+        claimId: String(work_request_claim_id).trim(),
+        jobId,
+        role,
+      });
+      if (!binding.ok) {
+        await log(
+          "warn",
+          `run-direct job=${jobId} role=${role} — WorkRequest claim rejected: ${binding.code}: ${binding.error}`
+        );
+        return res.status(binding.status).json({
+          job_id: jobId,
+          error: "claim_validation_failed",
+          code: binding.code,
+          detail: binding.error,
+        });
+      }
+      await log(
+        "info",
+        `run-direct job=${jobId} role=${role} — WorkRequest claim ${String(work_request_claim_id).trim()} bound to job`
+      );
+    }
 
     await log("info", `run-direct job=${jobId} role=${role} model=${effectiveModel ?? "(harness default)"} channel=${channel}`);
 

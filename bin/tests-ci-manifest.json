@@ -19,6 +19,7 @@
       "test_v223_plan_status_reconcile.py",
       "test_v224_plan_status_drift_time.py",
       "test_v225_plan_status_probe_filter.py",
+      "test_v228_workrequest_lane_schema.py",
       "test_roles_registry_parity.py",
       "test_verify_roles_transitional.py"
     ],
