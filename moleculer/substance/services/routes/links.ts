@@ -94,6 +94,6 @@ linksRouter.delete(
     );
     await repo.unlinkDomain(domainType, domainId, segmentSetId);
     await cache.invalidateDomainIndexBestEffort(domainType, domainId);
-    res.status(204).end();
+    res.status(204).set("Content-Type", "application/json").end();
   }),
 );

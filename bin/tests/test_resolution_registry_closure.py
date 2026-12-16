@@ -35,7 +35,7 @@ TWIN = os.path.join(ROOT, "moleculer", "resolution")
 INCUMBENT = os.path.join(ROOT, "typescript", "resolution-srv")
 
 FIXED_LITERALS = ['"GET /health"', '"GET /api/meta"']
-CATCH_ALLS = ['"* /api"', '"* /api/(.*)"']
+CATCH_ALLS = ['"* /api"', '"* /api/{*splat}"']
 
 
 def read(rel):

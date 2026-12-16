@@ -55,7 +55,13 @@ export default class ApiService extends Service {
 
               "GET /:domain_type/:domain_id/segment-sets": "substance.dispatch",
               "POST /:domain_type/:domain_id/segment-sets": "substance.dispatch",
-              "DELETE /:domain_type/:domain_id/segment-sets/:segment_set_id": "substance.dispatch"
+              "DELETE /:domain_type/:domain_id/segment-sets/:segment_set_id": "substance.dispatch",
+
+              // Catch-alls into the verbatim Express app for unmatched paths and
+              // wrong-method requests, so FastAPI's 404 envelope is preserved
+              // instead of moleculer-web's built-in NotFoundError JSON.
+              "* /": "substance.dispatch",
+              "* /*splat": "substance.dispatch"
             },
           },
         ],

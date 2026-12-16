@@ -72,6 +72,7 @@ describe("GET /healthz", () => {
   it("mirrors the incumbent static envelope (no DB probe)", async () => {
     const res = await request(app).get("/healthz");
     expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/json");
     expect(res.body).toEqual({ status: "ok" });
   });
 });
@@ -80,6 +81,8 @@ describe("FastAPI lineage: error envelope law", () => {
   it("returns {detail} JSON 404 for an unknown route — but substance routes unknown paths through its own middleware", async () => {
     const res = await request(app).get("/api/definitely-not-a-route");
     expect(res.status).toBe(404);
+    expect(res.headers["content-type"]).toBe("application/json");
+    expect(res.body).toEqual({ detail: "Not Found" });
   });
 
   it("422s a non-UUID segment_set_id (FastAPI uuid_parsing shape)", async () => {

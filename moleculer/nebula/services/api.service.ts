@@ -303,7 +303,7 @@ export default class ApiService extends Service {
               // path-to-regexp 3.x catch-all; bare `/` is a separate alias.
               // See the CATCH-ALL note above.
               "* /": "nebula.dispatch",
-              "* /(.*)": "nebula.dispatch",
+              "* /*splat": "nebula.dispatch",
             },
           },
         ],

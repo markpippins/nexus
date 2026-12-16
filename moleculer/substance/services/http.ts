@@ -9,6 +9,7 @@
 
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
+import { normalizeUuid, uuidValidationError } from "./schemas";
 import type { ValidationErrorItem } from "./schemas";
 
 export class HttpError extends Error {
@@ -79,15 +80,21 @@ export function errorHandler() {
  * the status code is the same one clients already handle.
  */
 export function requireUuidParam(raw: string | undefined, name: string): string {
-  const value = (raw ?? "").trim();
-  const CANONICAL =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!CANONICAL.test(value)) {
-    throw unprocessable([
-      { loc: ["path", name], msg: "Input should be a valid UUID", type: "uuid_parsing" },
-    ]);
+  const value = raw ?? "";
+  const err = uuidValidationError(value);
+  if (err !== null) {
+    const item: ValidationErrorItem = {
+      loc: ["path", name],
+      msg: err.msg,
+      type: err.type,
+      input: err.input,
+    };
+    if (err.ctx !== undefined) {
+      item.ctx = err.ctx;
+    }
+    throw unprocessable([item]);
   }
-  return value.toLowerCase();
+  return normalizeUuid(value);
 }
 
 /** Parse an integer query parameter, falling back when absent or unparseable. */
