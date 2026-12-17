@@ -159,6 +159,9 @@ KNOWN_UNVERIFIABLE = {
     # unverifiable is the relation's existence here, not the ON CONFLICT target.
     # Retire this pin the moment the migration is applied anywhere we audit.
     ("typescript/lilac-srv/src/repository.ts", "resolution.mutation_provenance"),
+    # verbatim twin copy of the same repository (moleculer/lilac_port); same
+    # staged-inert relation, same pin — retire together when the migration lands.
+    ("moleculer/lilac/services/repository.ts", "resolution.mutation_provenance"),
     # unqualified: no table named `history` in ANY schema of `nexus`
     ("typescript/tackle-seeds/index.ts", "history"),
     # `shrapnel.stereotype_instance_storage` is absent from every database on

@@ -75,6 +75,10 @@ MOLECULER_MIRRORS = {
     "moleculer/resolution": "typescript/resolution-srv",
     "moleculer/nebula": "typescript/nebula-srv",
     "moleculer/assembly": "typescript/assembly-srv",
+    "moleculer/shrapnel": "typescript/shrapnel",
+    "moleculer/lilac": "typescript/lilac-srv",
+    "moleculer/timeclock": "python/timeclock",
+    "moleculer/peb-kernel": "python/peb-kernel",
 }
 
 

@@ -111,6 +111,28 @@ canary:
     map_registry_status: "CANARY — submitted with this row (PR for the port), canary-diffed reads + validation negatives (write routes 400-before-DB only), **not cut over / not deployed**"
     ratified: 2026-09-30
     ratification: "RATIFIED nunc pro tunc by architect Decision 25 (record 2e71530f, 2026-09-30) — governed canary twin; clause issued retroactively after the port arrived with merged PR #579 (operator merge 2026-09-26) ahead of the prose ratification pass. Cutover preconditions per Decision 25 §3: fresh tester attestation at the then-current head (outstanding for #579 — flagged for cutover time, not a current blocker; canary = no production exposure), canary re-diff at then-current main, Ruling 2 titanium-PG promotion gate. Cutover itself requires a separate future binding decision."
+  - port: 4112
+    name: "timeclock"
+    namespace: "timeclock"
+    incumbent: "python/timeclock"
+    incumbent_port: 3600
+    port_derivation: "3600+1000=4600 lies outside the reserved twin band 4100-4599; re-banded to 4112, the lowest free port in the band. First Python-incumbent moleculer twin."
+    description: "Agent timeclock FastAPI surface: clock-in/clock-out/heartbeat, active sessions, session log, stats, timeout cleanup; table tackle.agent_timeclock; FastAPI envelopes (422 validation, {detail} 404) reproduced; contract pinned via python/timeclock/openapi.yaml (typespec/v1/timeclock/python, 9 routes)"
+    readme_status: "port complete, dispatch-through-Express (FastAPI-equivalent Express app behind timeclock.dispatch); day-one 300 req/min limiter; canary is reads + validation negatives only — writes mutate tackle.agent_timeclock; not cut over"
+    map_registry_status: "CANARY — submitted with this row (PR for the port), FastAPI-parity Express gateway, reads + validation negatives canary ONLY, **not cut over / not deployed**; re-banded to 4112 (4600 outside twin band)"
+    ratified: 2026-12-17
+    ratification: "RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4112 approved, re-banded from 4600 into twin band)"
+  - port: 4113
+    name: "peb-kernel"
+    namespace: "peb-kernel"
+    incumbent: "python/peb-kernel"
+    incumbent_port: 8098
+    port_derivation: "8098+1000=9098 lies outside the reserved twin band 4100-4599; re-banded to 4113, the next free port in the band. Second Python-incumbent moleculer twin."
+    description: "PEB governance kernel FastAPI surface: transaction admission, actuator health, Merkle state hash, capability register/list; Python engine (validation, admission routing, audit lifecycle, hashing, in-memory + PostgreSQL stores) reimplemented in TypeScript; FastAPI envelopes reproduced; contract pinned via python/peb-kernel/openapi.yaml (typespec/v1/peb-kernel/python, 5 routes)"
+    readme_status: "port complete, dispatch-through-Express (FastAPI-equivalent Express app behind kernel.dispatch); day-one 300 req/min limiter; canary is reads + boundary validation negatives only; not cut over"
+    map_registry_status: "CANARY — submitted with this row (PR for the port), FastAPI-parity Express gateway, reads + validation negatives canary ONLY, **not cut over / not deployed**; re-banded to 4113 (9098 outside twin band)"
+    ratified: 2026-12-17
+    ratification: "RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4113 approved, re-banded from 9098 into twin band)"
   - port: 4114
     name: "voyager"
     namespace: "voyager"
@@ -182,6 +204,17 @@ canary:
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**; re-banded 4300→4118 pre-merge (port collision with nebula-operations-ui on :4300, deviation in port_derivation)"
     ratified: null
     ratification: "follows the reserved twin band (4100–4199); initial +1000 derivation (3300+1000=4300) deviated pre-merge — :4300 is occupied by nebula-operations-ui, deviation recorded in port_derivation; submitted with the wind port PR"
+  - port: 4119
+    name: "shrapnel"
+    namespace: "shrapnel"
+    incumbent: "typescript/shrapnel"
+    incumbent_port: 3118
+    port_derivation: "3118+1000=4118 is occupied by wind (the reserved twin band 4100-4599); re-banded to 4119, the next free port in the band."
+    description: "shrapnel Relational Object Store / EAV system REST API: field types + fields, objects (values/conformance/classify), EAV encode, stereotypes revisions/chain/contract, and sheet views; rate limiters copied verbatim from incumbent; contract pinned via typescript/shrapnel/openapi.yaml (typespec/v1/shrapnel generated contract plus the incumbent's /health and /api/sheets surface)"
+    readme_status: "port complete, dispatch-through-Express (verbatim incumbent app behind one shrapnel.dispatch action); canary is reads + validation negatives only (writes mutate shrapnel.* EAV rows); not cut over"
+    map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**; re-banded 4118→4119 (wind occupies 4118)"
+    ratified: 2026-12-17
+    ratification: "RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4119 approved; 4118 occupied by wind)"
   - port: 4171
     name: "resolution"
     namespace: "resolution"
@@ -193,6 +226,16 @@ canary:
     ratified: null
     ratification: "PENDING — ratified with this port PR per Decision 32 Ruling 5 (Ruling-4 clause convention; 4171 confirmed by Decision 32 Ruling 2)"
 
+  - port: 4172
+    name: "lilac"
+    namespace: "lilac"
+    incumbent: "typescript/lilac-srv"
+    incumbent_port: 3172
+    description: "typed Lilac Resolution persistence surface: health, /v1/meta, receipt issuance, ticket issuance/transition/fanout, ticket timeline, parity diagnostics; mutations require provenance; incumbent 600/min rate limiter kept verbatim; contract pinned to incumbent openapi.yaml (8 routes)"
+    readme_status: "port complete, dispatch-through-Express (verbatim Lilac route stack, repository and contract); canary is reads + validation negatives only — writes mutate canonical resolution.* rows; not cut over"
+    map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**"
+    ratified: 2026-12-17
+    ratification: "RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4172 approved, +1000 band)"
   - port: 4410
     name: "tackle"
     namespace: "tackle"
