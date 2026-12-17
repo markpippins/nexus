@@ -634,8 +634,50 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Preview without DB writes or events")
     parser.add_argument("--questions-only", action="store_true", help="Generate questions only, no promotion")
     parser.add_argument("--no-questions", action="store_true", help="Skip question generation")
+    parser.add_argument("--emit-build-plan", action="store_true",
+                        help="Emit an inspectable structured build plan from steering input")
+    parser.add_argument("--steering-record", type=str,
+                        help="Steering agent-record UUID for --emit-build-plan")
+    parser.add_argument("--steering-file", type=str,
+                        help="Steering JSON/text file for --emit-build-plan")
+    parser.add_argument("--steering-text", type=str,
+                        help="Inline steering text for --emit-build-plan")
+    parser.add_argument("--build-plan-output", type=str,
+                        help="Output JSON path for --emit-build-plan")
+    parser.add_argument("--target-role", type=str,
+                        help="Override the targeted role for --emit-build-plan")
+    parser.add_argument("--follow-up-role", type=str,
+                        help="Override the follow-up role for --emit-build-plan")
     args = parser.parse_args()
-    
+
+    emit_only_args = (
+        args.steering_record,
+        args.steering_file,
+        args.steering_text,
+        args.build_plan_output,
+        args.target_role,
+        args.follow_up_role,
+    )
+    if args.emit_build_plan:
+        forwarded: list[str] = []
+        for flag, value in (
+            ("--steering-record", args.steering_record),
+            ("--steering-file", args.steering_file),
+            ("--steering-text", args.steering_text),
+            ("--output", args.build_plan_output),
+            ("--target-role", args.target_role),
+            ("--follow-up-role", args.follow_up_role),
+        ):
+            if value is not None:
+                forwarded.extend([flag, value])
+        try:
+            from planner_build_plan import build_plan_main
+        except ImportError:
+            from .planner_build_plan import build_plan_main
+        return build_plan_main(forwarded)
+    if any(value is not None for value in emit_only_args):
+        parser.error("--steering-*, --build-plan-output, --target-role and --follow-up-role require --emit-build-plan")
+
     run_grooming_cycle(args)
     return 0
 
