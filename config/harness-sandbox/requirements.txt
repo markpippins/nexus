@@ -1,0 +1,7 @@
+# Python packages provisioned into every bubblewrap harness sandbox.
+# bin/harness-sandbox-opencode installs this file into the sandbox-owned
+# site-packages directory and mounts it at the system dist-packages path.
+# Keep these pins aligned with requirements-dev.txt.
+pytest==9.0.3
+PyYAML>=6.0,<7.0
+psycopg2-binary>=2.9,<3.0
