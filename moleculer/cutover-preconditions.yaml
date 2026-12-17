@@ -1,0 +1,184 @@
+# moleculer/cutover-preconditions.yaml — per-twin cutover checklist data.
+# Guarded by bin/tests/test_moleculer_followup_guards.py: every canary row in
+# moleculer/ports.yaml must appear here, with an owner for every excluded
+# background subsystem and the standard preconditions acknowledged.
+#
+# State values: canary-only (default, no traffic), cutover-planned,
+# cutover-in-progress, cutover. No twin is past canary-only at the time of
+# this file's creation; a cutover requires a separate binding architect
+# decision (Decision 25 §3 pattern).
+
+standard_preconditions:
+  - id: binding-cutover-decision
+    owner: architect
+    description: Separate binding decision names the twin, the traffic slice, and the rollback window.
+  - id: fresh-tester-attestation
+    owner: tester
+    description: Independent tester attestation at the then-current head (harness job id recorded).
+  - id: canary-rediff-at-main
+    owner: engineer
+    description: Canary re-diff run against then-current main; report stored with the cutover record.
+  - id: db-promotion-gate
+    owner: DBA
+    description: Ruling 2 titanium-PG promotion gate satisfied (schema/migrations stay incumbent-owned otherwise).
+  - id: rollback-rehearsal
+    owner: engineer
+    description: Rollback to incumbent rehearsed and timed; unit/port revert path documented.
+  - id: background-subsystem-owner
+    owner: engineer
+    description: Every excluded background subsystem (heartbeat, scheduler, listener, migrations) has an owner and a live plan at cutover.
+
+twins:
+  - name: kernel
+    incumbent: typescript/kernel-srv
+    state: canary-only
+    excluded: []
+    notes: Canary-diffed 25/25; process lifecycle owned by broker; standard gates apply.
+  - name: nebula
+    incumbent: typescript/nebula-srv
+    state: canary-only
+    excluded:
+      - item: runMigrations fail-closed migrate gate (twin never mutates schema)
+        owner: DBA
+      - item: 10-minute sweepRoleLeases self-call (state mutation)
+        owner: engineer
+    notes: Reads and pre-DB validation negatives canaried only; Redis inbox-pointer/cache tier parity included.
+  - name: conduit
+    incumbent: typescript/conduit-srv
+    state: canary-only
+    excluded:
+      - item: incumbent heartbeat and process-level signal/exception handlers
+        owner: engineer
+    notes: Dispatch-through-Express; four state-mutating routes stay incumbent-owned until write cutover.
+  - name: cascade
+    incumbent: typescript/cascade-srv
+    state: canary-only
+    excluded: []
+    notes: Canary-diffed 24/24; first ported write path (PATCH subscriber toggle) is cutover-gated.
+  - name: assembly
+    incumbent: typescript/assembly-srv
+    state: canary-only
+    excluded:
+      - item: runMigration (twin never mutates schema)
+        owner: DBA
+      - item: registry startHeartbeat (:8085, serviceId 110)
+        owner: engineer
+    notes: Reads + validation negatives only; bridges router limiter backfilled to incumbent (PR #694).
+  - name: knowledge
+    incumbent: typescript/knowledge-srv
+    state: canary-only
+    excluded:
+      - item: service-registry heartbeat (incumbent heartbeat-client, serviceId 109)
+        owner: engineer
+    notes: Canary-diffed 28/28; heartbeat re-registration is a cutover step.
+  - name: execution
+    incumbent: typescript/execution-srv
+    state: canary-only
+    excluded:
+      - item: incumbent heartbeat and process-level handlers
+        owner: engineer
+    notes: Incumbent is read-only; twin mirrors full legacy REST surface.
+  - name: peb
+    incumbent: typescript/peb-srv
+    state: canary-only
+    excluded:
+      - item: incumbent heartbeat and process-level handlers
+        owner: engineer
+    notes: Day-one rate limiter; write routes (decisions/supersede/replay) need write-compare before cutover.
+  - name: timeclock
+    incumbent: python/timeclock
+    state: canary-only
+    excluded: []
+    notes: Wave-1 twin (:4112); canary reads + validation negatives; standard gates apply.
+  - name: peb-kernel
+    incumbent: python/peb-kernel
+    state: canary-only
+    excluded: []
+    notes: Wave-1 twin (:4113); reads + boundary negatives only; single-writer postgres kernel stays incumbent-owned until cutover.
+  - name: voyager
+    incumbent: typescript/voyager-srv
+    state: canary-only
+    excluded: []
+    notes: Read-only service; canary-diffed.
+  - name: substance
+    incumbent: typescript/substance-srv
+    state: canary-only
+    excluded:
+      - item: registry heartbeat (:8085, service id 117)
+        owner: engineer
+      - item: segment_expired pg-notify cache-invalidation listener
+        owner: engineer
+    notes: Reads + validation negatives only; CORS allowlist backfilled to incumbent (PR #708); Redis TTL is staleness safety net.
+  - name: aegis
+    incumbent: typescript/aegis-srv
+    state: canary-only
+    excluded: []
+    notes: Day-one rate limiter + TLC timeout clamp; incumbent spec-gap fix included.
+  - name: role-memory
+    incumbent: typescript/role-memory-srv
+    state: canary-only
+    excluded: []
+    notes: Shared Redis/PG parity; canary-diffed 30/30; no heartbeat on incumbent.
+  - name: semantics
+    incumbent: typescript/semantics-srv
+    state: canary-only
+    excluded: []
+    notes: Table-driven CRUD via stored procs; canary-diffed 12/12 + live-data envelopes.
+  - name: draft
+    incumbent: typescript/draft-srv
+    state: canary-only
+    excluded: []
+    notes: Fail-closed X-Nexus-Internal gate replicated; canary-diffed 15/15.
+  - name: wind
+    incumbent: typescript/wind-srv
+    state: canary-only
+    excluded:
+      - item: rover scheduler
+        owner: engineer
+      - item: events processor
+        owner: engineer
+      - item: NATS / pg-notify listeners
+        owner: engineer
+    notes: Background subsystems deliberately not started in twin so a canary cannot double-publish events; they stay incumbent-owned at cutover.
+  - name: shrapnel
+    incumbent: typescript/shrapnel
+    state: canary-only
+    excluded:
+      - item: heartbeat-client and process-level handlers
+        owner: engineer
+    notes: Wave-1 twin (:4119); keeps incumbent limiters verbatim; standard gates apply.
+  - name: resolution
+    incumbent: typescript/resolution-srv
+    state: canary-only
+    excluded:
+      - item: env-gated registry heartbeat
+        owner: engineer
+    notes: Read-only surface; non-GET 405 boundary canaried; table enumeration pinned by registry-closure test.
+  - name: lilac
+    incumbent: typescript/lilac-srv
+    state: canary-only
+    excluded:
+      - item: incumbent heartbeat and process handlers
+        owner: engineer
+    notes: Wave-1 twin (:4172); canary reads + validation negatives; standard gates apply.
+  - name: tackle
+    incumbent: typescript/tackle-srv
+    state: canary-only
+    excluded:
+      - item: incumbent heartbeat and process handlers
+        owner: engineer
+    notes: Dispatch-through-Express with 86 aliases; real writes (session kill, projection render, config mutations) stay incumbent-owned.
+  - name: harness
+    incumbent: typescript/harness-srv
+    state: canary-only
+    excluded:
+      - item: incumbent listen/error handling, process uncaughtException handler (moved to broker), watchdog owned by twin started()
+        owner: engineer
+    notes: Execute routes spawn agents and write receipts/events — write cutover requires the staged ladder.
+  - name: prompt-sync
+    incumbent: typescript/tackle-prompt-sync-srv
+    state: canary-only
+    excluded:
+      - item: registry heartbeat (startHeartbeat, serviceId 118)
+        owner: engineer
+    notes: PG→Redis sync; shared-cache convergence canaried 44/44 incl. POST /refresh.

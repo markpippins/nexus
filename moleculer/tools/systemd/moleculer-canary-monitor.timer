@@ -1,0 +1,14 @@
+# moleculer-canary-monitor.timer — template timer (NOT installed by this PR).
+# Runs the synthetic canary monitor every 6 hours after boot.
+
+[Unit]
+Description=Run moleculer twin canary monitor every 6h
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+Persistent=true
+Unit=moleculer-canary-monitor.service
+
+[Install]
+WantedBy=timers.target
