@@ -93,6 +93,10 @@ MOLECULER_SERVICES = {
     "moleculer/resolution": "moleculer/resolution",
     "moleculer/nebula": "moleculer/nebula",
     "moleculer/assembly": "moleculer/assembly",
+    "moleculer/shrapnel": "moleculer/shrapnel",
+    "moleculer/lilac": "moleculer/lilac",
+    "moleculer/timeclock": "moleculer/timeclock",
+    "moleculer/peb-kernel": "moleculer/peb-kernel",
 }
 
 # moleculer-web alias entries: "GET /path": "svc.action" (single-quoted forms
