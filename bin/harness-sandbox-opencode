@@ -1,0 +1,69 @@
+#!/bin/bash
+# Runs the OpenCode CLI inside a bubblewrap sandbox.
+# Visible: sandbox HOME, one worktree (rw), the canonical .git (rw), read-only /home/codex/dev,
+# the opencode binary and agent definitions, node, and system libraries.
+# Hidden: the real home, SSH keys, cloud credentials, the Docker socket, and the systemd bus.
+#
+# Python packages for sandbox test runs (pytest, PyYAML, psycopg2-binary) are
+# provisioned from config/harness-sandbox/requirements.txt into a sandbox-owned
+# directory and mounted at the system dist-packages path. They never depend on
+# host-local pip installs or /usr/local package state.
+set -euo pipefail
+
+SB="${NEXUS_HARNESS_SANDBOX_DIR:-$HOME/.local/share/nexus-harness-sandbox}"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+REQUIREMENTS_FILE="$REPO_ROOT/config/harness-sandbox/requirements.txt"
+PYTHON="${NEXUS_SANDBOX_PYTHON:-/usr/bin/python3}"
+SITE_PATH="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+
+mkdir -p "$SB" "$SB/home" "$SB/bin"
+
+# Provision the sandbox Python package directory from the committed definition.
+# Serialize across concurrent jobs that share this sandbox root.
+SITE="$SB/python-site-packages"
+REQ_HASH="$(sha256sum "$REQUIREMENTS_FILE" | awk '{print $1}')"
+exec 9>"$SB/.python-site-packages.lock"
+flock 9
+if [ ! -f "$SITE/.requirements.sha256" ] || [ "$(cat "$SITE/.requirements.sha256")" != "$REQ_HASH" ] \
+  || [ ! -f "$SITE/psycopg2/__init__.py" ] || [ ! -f "$SITE/yaml/__init__.py" ] \
+  || [ ! -f "$SITE/pytest/__init__.py" ]; then
+  echo "harness-sandbox: provisioning Python packages from $REQUIREMENTS_FILE" >&2
+  TMP_SITE="$SB/.python-site-packages.tmp.$$"
+  rm -rf "$TMP_SITE"
+  mkdir -p "$TMP_SITE"
+  "$PYTHON" -m pip install --quiet --no-cache-dir --disable-pip-version-check \
+    --target "$TMP_SITE" -r "$REQUIREMENTS_FILE"
+  printf '%s\n' "$REQ_HASH" > "$TMP_SITE/.requirements.sha256"
+  rm -rf "$SITE"
+  mv "$TMP_SITE" "$SITE"
+fi
+flock -u 9
+exec 9>&-
+
+work=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [ "${args[i]}" = "--dir" ] && [ $((i + 1)) -lt ${#args[@]} ]; then work="${args[i + 1]}"; fi
+done
+[ -n "$work" ] || work=/home/codex/dev
+case "$work" in /home/codex/dev/*) ;; *) work=/home/codex/dev ;; esac
+
+NVM=/home/codex/.nvm/versions/node/v24.15.0
+exec bwrap --unshare-all --share-net --die-with-parent --new-session \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --ro-bind "$SITE" "$SITE_PATH" \
+  --ro-bind /bin /bin --ro-bind /sbin /sbin --ro-bind /etc /etc \
+  --proc /proc --dev /dev --tmpfs /tmp \
+  --bind "$SB/home" /home/codex \
+  --ro-bind /home/codex/dev /home/codex/dev \
+  $( [ "$work" = /home/codex/dev ] || printf '%s\n' "--bind" "$work" "$work" ) \
+  --ro-bind "$SB/bin" /home/codex/.sandbox-bin \
+  --ro-bind /home/codex/.opencode /home/codex/.opencode \
+  --ro-bind "$NVM" "$NVM" \
+  --chdir "$work" \
+  --setenv HOME /home/codex \
+  --setenv PATH "/opt/agent/bin:$NVM/bin:/usr/local/bin:/usr/bin:/bin" \
+  --setenv GIT_TERMINAL_PROMPT 0 \
+  --setenv GIT_CONFIG_GLOBAL /home/codex/.gitconfig \
+  /home/codex/.opencode/bin/opencode "${args[@]}" --auto
