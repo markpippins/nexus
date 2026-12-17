@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# topology-inventory: ignore-file - planner build-plan emitter; protected table
+# names are plan metadata only, never SQL reads or writes.
 """Planner-side structured build-plan compiler.
 
 Turns a steering record into an inspectable, deterministic build plan. The
