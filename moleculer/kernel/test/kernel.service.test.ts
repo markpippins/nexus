@@ -124,45 +124,41 @@ describe("notify module (verbatim-port state machine, no DB)", () => {
     expect(n.isNotifyAlive()).toBe(false);
   });
 
-  it("starts and stops the listener against a stubbed pool client", async () => {
-    const listeners: Array<(msg: unknown) => void> = [];
-    const stubClient = {
-      on: jest.fn((ev: string, fn: (msg: unknown) => void) => {
-        if (ev === "notification") listeners.push(fn);
-      }),
-      query: jest.fn().mockResolvedValue({ rows: [] }),
-      release: jest.fn(),
-    };
-    const stubPool = {
-      connect: jest.fn().mockResolvedValue(stubClient),
-      query: jest.fn(),
-      end: jest.fn(),
-    };
-
-    (Pool as unknown as jest.Mock).mockImplementation(() => stubPool);
-
-    const n = require("../services/notify");
-    n.startNotifyListener(stubPool);
-    // Poll for the async .then chain instead of a fixed 20ms sleep: a loaded
-    // CI runner can take longer, which made this test flaky once it ran in CI.
-    const deadline = Date.now() + 2000;
-    while (!n.isNotifyAlive() && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    expect(n.isNotifyAlive()).toBe(true);
-
-    // A notification payload re-emits to subscribers as a parsed KernelEvent.
-    const seen: unknown[] = [];
-    const unsub = n.subscribe((evt: unknown) => seen.push(evt));
-    const payload = JSON.stringify({
+  it("starts and stops the polling listener against a stubbed pool", async () => {
+    // W1 (plan 8261677): the listener now polls cascade.events for
+    // kernel.transition.committed rows instead of LISTEN/NOTIFY on a client.
+    const payload = {
       event_id: "e1",
-      event_type: "t",
+      event_type: "kernel.transition.committed",
       aggregate_type: "a",
       aggregate_id: "g",
       actor: "me",
       timestamp: "now",
-    });
-    for (const fn of listeners) fn({ payload });
+    };
+    const stubPool = {
+      query: jest
+        .fn()
+        // 1st query: seed at head (MAX(sequence_number)).
+        .mockResolvedValueOnce({ rows: [{ seq: 0 }] })
+        // 2nd query: the poll batch returns one matching event.
+        .mockResolvedValue({
+          rows: [{ event_id: "e1", payload: JSON.stringify(payload), sequence_number: 5 }],
+        }),
+      end: jest.fn(),
+    };
+
+    const n = require("../services/notify");
+    const seen: unknown[] = [];
+    const unsub = n.subscribe((evt: unknown) => seen.push(evt));
+    n.startNotifyListener(stubPool as any);
+
+    // Poll for the async tick instead of a fixed sleep: a loaded CI runner can
+    // take longer to settle the promise chain.
+    const deadline = Date.now() + 2000;
+    while ((!n.isNotifyAlive() || seen.length === 0) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(n.isNotifyAlive()).toBe(true);
     expect(seen).toHaveLength(1);
     expect((seen[0] as any).event_id).toBe("e1");
     unsub();
@@ -170,7 +166,6 @@ describe("notify module (verbatim-port state machine, no DB)", () => {
 
     await n.stopNotifyListener();
     expect(n.isNotifyAlive()).toBe(false);
-    expect(stubClient.release).toHaveBeenCalled();
   });
 
   it("counting helpers agree (health envelope parity)", () => {

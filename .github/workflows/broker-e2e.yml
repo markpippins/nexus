@@ -602,31 +602,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - aegis
-          - assembly
-          - cascade
-          - conduit
-          - draft
-          - execution
-          - harness
-          - kernel
-          - knowledge
-          - lilac
-          - nebula
-          - peb
-          - peb-kernel
-          - prompt-sync
-          - resolution
-          - role-memory
-          - semantics
-          - shrapnel
-          - solscript
-          - substance
-          - tackle
-          - timeclock
-          - voyager
-          - wind
+        service: [aegis, assembly, cascade, conduit, draft, execution, harness, kernel, knowledge, lilac, nebula, peb, peb-kernel, prompt-sync, resolution, role-memory, semantics, shrapnel, solscript, substance, tackle, timeclock, voyager, wind]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

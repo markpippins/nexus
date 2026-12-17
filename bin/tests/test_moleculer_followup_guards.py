@@ -33,9 +33,9 @@ class TestCiTwinMatrix(unittest.TestCase):
     def test_matrix_covers_all_jest_twins_except_documented_search(self):
         workflow = (REPO / ".github" / "workflows" / "broker-e2e.yml").read_text()
         section = workflow.split("moleculer-twins:", 1)[1]
-        match = re.search(r"service:\s*\n((?:\s+-\s+\S+\s*\n)+)", section)
+        match = re.search(r"service:\s*\[([^\]]+)\]", section)
         self.assertIsNotNone(match, "moleculer-twins service matrix not found")
-        matrix = set(re.findall(r"-\s+(\S+)", match.group(1)))
+        matrix = {s.strip() for s in match.group(1).split(",") if s.strip()}
         expected = set()
         for pkg in MOL.glob("*/package.json"):
             name = pkg.parent.name
