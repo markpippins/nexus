@@ -180,6 +180,28 @@ def build_prompt(role: str, claim: dict) -> str:
     )
     request_kind = str(claim.get("request_kind") or "").strip()
     raw_constraints = _json_value(claim.get("constraints"))
+    suggested_role = ""
+    for key in ("suggested_role", "suggested_followup_role", "followup_role"):
+        candidate = ctx.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            if candidate.strip().lower() != role.strip().lower():
+                suggested_role = candidate.strip()
+                break
+    list_url = str(ctx.get("list_url") or "").strip()
+    detail_url = str(ctx.get("detail_url") or "").strip()
+    evidence_sample: dict[str, Any] = {}
+    if list_url:
+        evidence_sample["list_url"] = list_url
+    if detail_url:
+        evidence_sample["detail_url"] = detail_url
+    if list_url or detail_url:
+        evidence_sample.update({
+            "list_status": "<HTTP status int>",
+            "detail_status": "<HTTP status int>",
+            "matched": "<int>",
+            "mismatched": "<int>",
+            "unreadable": "<int>",
+        })
 
     lines = [
         f"You are running as the {role} role for one WorkRequest.",
@@ -191,6 +213,8 @@ def build_prompt(role: str, claim: dict) -> str:
     ]
     if request_kind:
         lines.append(f"Request kind: {request_kind}")
+    if suggested_role:
+        lines.append(f"Requested follow-up role: {suggested_role}")
     if source_outcome_id or source_outcome_summary or has_source_evidence or live_urls:
         lines.append("")
         if source_outcome_id:
@@ -219,18 +243,35 @@ def build_prompt(role: str, claim: dict) -> str:
     ])
     if description:
         lines.extend(["", "Description:", description])
+    outcome_command = (
+        f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
+        f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
+        "--summary \"<short result>\" --evidence-json '<json object>'"
+    )
+    if suggested_role:
+        outcome_command += f" --suggested-role {suggested_role}"
+
     lines.extend([
         "",
         "Rules:",
         "- Complete the objective and gather evidence. Do not change code outside what this request needs.",
         "- Do not edit nebula.implementation_plans, vision.tickets, execution.requests, or the existing plan/ticket pipeline.",
         "- Record the typed outcome with this exact command (HARNESS_JOB_ID and HARNESS_ROLE are read from the environment):",
-        (
-            f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
-            f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
-            "--summary \"<short result>\" --evidence-json '<json object>'"
-        ),
+        outcome_command,
         "- Add `--suggested-role <other-role>` only when a follow-up must go to a DIFFERENT role. Never suggest the same role. With no suggestion, a completed outcome settles with no follow-up so the lane stays idle.",
+    ])
+    if suggested_role:
+        lines.append(
+            f"- This request asks for a follow-up to `{suggested_role}`. "
+            f"The outcome command above already includes `--suggested-role {suggested_role}`; do not omit it."
+        )
+    if evidence_sample:
+        lines.extend([
+            "- Evidence JSON MUST be one JSON object with these exact keys and actual values (replace angle-bracket placeholders):",
+            "  " + json.dumps(evidence_sample, sort_keys=True),
+            "- Keep `list_url` and `detail_url` as full http(s) URLs from the Live URLs above so the follow-up inherits populated live_urls.",
+        ])
+    lines.extend([
         "- Use completed when the objective was reached, blocked when a decision or dependency is needed, failed when the attempt failed.",
         "- The command must succeed before you finish. If it fails, report the error; do not claim success.",
     ])
