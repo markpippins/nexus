@@ -11,7 +11,8 @@
 set -euo pipefail
 
 SB="${NEXUS_HARNESS_SANDBOX_DIR:-$HOME/.local/share/nexus-harness-sandbox}"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 REQUIREMENTS_FILE="$REPO_ROOT/config/harness-sandbox/requirements.txt"
 PYTHON="${NEXUS_SANDBOX_PYTHON:-/usr/bin/python3}"
 SITE_PATH="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
@@ -19,8 +20,11 @@ SITE_PATH="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib")
 mkdir -p "$SB" "$SB/home" "$SB/bin"
 
 # Provision the sandbox Python package directory from the committed definition.
+# Serialize across concurrent jobs that share this sandbox root.
 SITE="$SB/python-site-packages"
 REQ_HASH="$(sha256sum "$REQUIREMENTS_FILE" | awk '{print $1}')"
+exec 9>"$SB/.python-site-packages.lock"
+flock 9
 if [ ! -f "$SITE/.requirements.sha256" ] || [ "$(cat "$SITE/.requirements.sha256")" != "$REQ_HASH" ] \
   || [ ! -f "$SITE/psycopg2/__init__.py" ] || [ ! -f "$SITE/yaml/__init__.py" ] \
   || [ ! -f "$SITE/pytest/__init__.py" ]; then
@@ -34,6 +38,8 @@ if [ ! -f "$SITE/.requirements.sha256" ] || [ "$(cat "$SITE/.requirements.sha256
   rm -rf "$SITE"
   mv "$TMP_SITE" "$SITE"
 fi
+flock -u 9
+exec 9>&-
 
 work=""
 args=("$@")
