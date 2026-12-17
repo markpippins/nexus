@@ -15,8 +15,8 @@ RUNNER="${MOLECULER_RUNNER:-$DIR/node_modules/.bin/moleculer-runner}"
 
 cd "$DIR"
 
-if [ ! -f dist/services/api.service.js ] || [ ! -f dist/services/kernel.service.js ]; then
-  echo "dist/services/{api,kernel}.service.js missing — run: npm run build" >&2
+if [ ! -f dist/services/api.service.js ] || [ ! -f dist/services/peb-kernel.service.js ]; then
+  echo "dist/services/{api,peb-kernel}.service.js missing — run: npm run build" >&2
   exit 1
 fi
 
@@ -24,7 +24,7 @@ LOG="${CANARY_LOG:-/tmp/moleculer-peb-kernel-canary.log}"
 
 echo "[canary] booting peb-kernel twin on :$PORT (standalone broker)"
 SERVICE_PORT="$PORT" "$RUNNER" --config moleculer.config.standalone.js \
-  dist/services/api.service.js dist/services/kernel.service.js > "$LOG" 2>&1 &
+  dist/services/api.service.js dist/services/peb-kernel.service.js > "$LOG" 2>&1 &
 TWIN_PID=$!
 
 cleanup() {

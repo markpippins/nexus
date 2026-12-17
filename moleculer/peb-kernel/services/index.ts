@@ -4,7 +4,7 @@
 // sequence star-slash, which terminates a block comment early.)
 import { Service, ServiceBroker } from "moleculer";
 import ApiService from "./api.service.js";
-import KernelService from "./kernel.service.js";
+import KernelService from "./peb-kernel.service.js";
 
 export function makeServices(broker: ServiceBroker): Service[] {
   return [

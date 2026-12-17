@@ -52,7 +52,7 @@ Deliberate deviations (documented, additive):
 | `services/adapters.ts` | Port of `ResolutionExecutionClaimAdapter` in `adapters.py` |
 | `services/keychains.ts`, `services/doctrine.ts` | Port of `keychains.py` / `doctrine.py` outbox provenance |
 | `services/express-app.ts` | Twin FastAPI-parity Express surface |
-| `services/api.service.ts`, `services/kernel.service.ts`, `services/{dispatch,index}.ts` | Standard moundeles fleet infrastructure |
+| `services/api.service.ts`, `services/peb-kernel.service.ts`, `services/{dispatch,index}.ts` | Standard moundeles fleet infrastructure |
 | `test/peb-kernel.test.ts` | Hermetic jest suite (in-memory store, no live DB) |
 | `tools/canary-diff.py`, `tools/canary-run.sh` | Canary parity harness (19 cases: reads + boundary validation negatives) |
 
