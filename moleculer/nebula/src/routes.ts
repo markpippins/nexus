@@ -5476,7 +5476,7 @@ export function createRoutes(pool: Pool): Router {
       const role = req.params.role as string;
       const { getInboxPointer } = await import('./services/block-segmentation-redis.service');
       const pointer = await getInboxPointer(role);
-      res.json({ role, pointer });
+      res.json({ role, pointer, pointerMissing: pointer === null });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 import path from "path";
 import { seedMemoryProcedures, loadCanonicalRoleMemoryShape } from "../vendor/tackle-seeds/index.js";
 import { withoutPrimaryBundle } from "./resolved-fallbacks.js";
+import { validateAIConfigSnapshot } from "./ai-config-validation.js";
 
 // ── Keep timestamps as ISO strings ─────────────────────────────────
 // pg parses TIMESTAMPTZ into Date objects by default. Override to keep
@@ -1150,32 +1151,44 @@ export interface ConfigValidationWarning {
   role: string;
   field: string;
   message: string;
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "info";
 }
 
 // ── Providers ─────────────────────────────────────────────────────
 
+export const MASKED_API_KEY = "***REDACTED***";
+
+function maskApiKey<T extends { api_key?: string | null }>(row: T): T {
+  if (!row || !row.api_key) return row;
+  return { ...row, api_key: MASKED_API_KEY };
+}
+
 export async function getAIProviders(): Promise<AIProviderRow[]> {
-  return qAll("SELECT * FROM providers ORDER BY name");
+  return (await qAll("SELECT * FROM providers ORDER BY name")).map(maskApiKey);
 }
 
 export async function getAIProvider(id: string): Promise<AIProviderRow | undefined> {
-  return qOne("SELECT * FROM providers WHERE id = @id", { id });
+  const row = await qOne("SELECT * FROM providers WHERE id = @id", { id });
+  return row ? maskApiKey(row) : undefined;
 }
 
 export async function upsertAIProvider(
   p: Partial<AIProviderRow> & { id: string; name: string; type: string },
 ): Promise<void> {
   const now = new Date().toISOString();
+  const masked = p.api_key === MASKED_API_KEY;
   await qRun(
     `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
      VALUES (@id, @name, @type, @endpoint_url, @api_key, @config_json, @created_at, @updated_at)
      ON CONFLICT(id) DO UPDATE SET
        name = EXCLUDED.name, type = EXCLUDED.type,
-       endpoint_url = EXCLUDED.endpoint_url, api_key = EXCLUDED.api_key,
+       endpoint_url = EXCLUDED.endpoint_url,
+       api_key = CASE WHEN @masked THEN providers.api_key ELSE EXCLUDED.api_key END,
        config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at`,
     {
-      ...p, endpoint_url: p.endpoint_url ?? null, api_key: p.api_key ?? null,
+      ...p, endpoint_url: p.endpoint_url ?? null,
+      api_key: masked ? null : p.api_key ?? null,
+      masked,
       config_json: p.config_json ?? "{}",
       created_at: p.created_at ?? now, updated_at: now,
     }
@@ -2639,6 +2652,12 @@ export async function importAIConfig(
   const now = new Date().toISOString();
 
   await withTransaction(async (client) => {
+    // The snapshot comes from GET /config/ai, so provider keys are masked.
+    // Keep the stored values and reinstate them on import.
+    const storedKeys = new Map<string, string | null>();
+    const prior = await client.query("SELECT id, api_key FROM providers");
+    for (const r of prior.rows) storedKeys.set(r.id, r.api_key ?? null);
+
     await tRun(client, "DELETE FROM config_bundle");
     await tRun(client, "DELETE FROM models");
     await tRun(client, "DELETE FROM harnesses");
@@ -2649,7 +2668,10 @@ export async function importAIConfig(
         `INSERT INTO providers (id, name, type, endpoint_url, api_key, config_json, created_at, updated_at)
          VALUES (@id, @name, @type, @endpoint_url, @api_key, @config_json, @created_at, @updated_at)`,
         { id: p.id, name: p.name, type: p.type, endpoint_url: p.endpoint_url ?? null,
-          api_key: p.api_key ?? null, config_json: p.config_json ?? "{}",
+          api_key: p.api_key === MASKED_API_KEY
+            ? storedKeys.get(p.id) ?? null
+            : p.api_key ?? null,
+          config_json: p.config_json ?? "{}",
           created_at: p.created_at || now, updated_at: now }
       );
       pCount++;
@@ -2725,103 +2747,7 @@ export async function importAIConfig(
 }
 
 export async function validateAIConfig(): Promise<ConfigValidationWarning[]> {
-  const cfg = await getAIConfigSnapshot();
-  const warnings: ConfigValidationWarning[] = [];
-
-  const harnessMap = new Map(cfg.harnesses.map(h => [h.id, h]));
-  const modelMap = new Map(cfg.models.map(m => [m.id, m]));
-  const providerMap = new Map(cfg.providers.map(p => [p.id, p]));
-  const bundleMap = new Map<string, ConfigBundleRow[]>();
-  for (const b of cfg.bundles) {
-    const list = bundleMap.get(b.role) || [];
-    list.push(b);
-    bundleMap.set(b.role, list);
-  }
-
-  for (const rc of cfg.roles) {
-    if (!modelMap.has(rc.model_id)) {
-      warnings.push({
-        role: rc.role, field: "model_id",
-        message: `Primary model '${rc.model_id}' not found in models table.`,
-        severity: "error",
-      });
-    } else {
-      const model = modelMap.get(rc.model_id)!;
-      const harness = harnessMap.get(model.harness_id);
-      if (!harness) {
-        warnings.push({
-          role: rc.role, field: "harness_id",
-          message: `Primary model '${rc.model_id}' references harness '${model.harness_id}' which does not exist.`,
-          severity: "error",
-        });
-      } else {
-        const sem = parseJsonSafe(harness.invocation_semantics, {});
-        if (!sem?.binary) {
-          warnings.push({
-            role: rc.role, field: "invocation_semantics.binary",
-            message: `Harness '${harness.name}' for primary model '${model.name}' has no 'binary' in invocation_semantics.`,
-            severity: "error",
-          });
-        }
-      }
-      if (model.provider_id && !providerMap.has(model.provider_id)) {
-        warnings.push({
-          role: rc.role, field: "provider_id",
-          message: `Primary model '${rc.model_id}' references provider '${model.provider_id}' which does not exist.`,
-          severity: "warning",
-        });
-      }
-    }
-
-    const bundles = bundleMap.get(rc.role) || [];
-    for (const b of bundles) {
-      if (!modelMap.has(b.model_id)) {
-        warnings.push({
-          role: rc.role, field: "model_id",
-          message: `Bundle model '${b.model_id}' not found in models table.`,
-          severity: "error",
-        });
-        continue;
-      }
-      const model = modelMap.get(b.model_id)!;
-      const harnessId = b.harness_id || model.harness_id;
-      const harness = harnessMap.get(harnessId);
-      if (!harness) {
-        warnings.push({
-          role: rc.role, field: "harness_id",
-          message: `Bundle model '${b.model_id}' references harness '${harnessId}' which does not exist.`,
-          severity: "error",
-        });
-      } else {
-        const sem = parseJsonSafe(harness.invocation_semantics, {});
-        if (!sem?.binary) {
-          warnings.push({
-            role: rc.role, field: "invocation_semantics.binary",
-            message: `Harness '${harness.name}' for bundle model '${model.name}' has no 'binary' in invocation_semantics.`,
-            severity: "warning",
-          });
-        }
-      }
-      const providerId = b.provider_id || model.provider_id;
-      if (providerId && !providerMap.has(providerId)) {
-        warnings.push({
-          role: rc.role, field: "provider_id",
-          message: `Bundle model '${b.model_id}' references provider '${providerId}' which does not exist.`,
-          severity: "warning",
-        });
-      }
-    }
-
-    if (bundles.length === 0) {
-      warnings.push({
-        role: rc.role, field: "bundles",
-        message: `Role '${rc.role}' has no config bundles configured. If the primary model fails, execution will halt.`,
-        severity: "warning",
-      });
-    }
-  }
-
-  return warnings;
+  return validateAIConfigSnapshot(await getAIConfigSnapshot());
 }
 
 function parseJsonSafe(text: string, fallback: any): any {

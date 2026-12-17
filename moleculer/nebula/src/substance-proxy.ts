@@ -50,14 +50,23 @@ export async function fetchSubstance(path: string): Promise<any> {
   return res.json();
 }
 
+const TS_KEYS = new Set(["createdAt", "updatedAt"]);
+
+function normalizeTimestamp(value: any): any {
+  return typeof value === "string"
+    ? value.replace(/\.(\d{3})\d+Z$/, ".$1Z")
+    : value;
+}
+
 /** snake_case → camelCase, recursive, for substance response shapes. */
 export function substanceToCamel(obj: any): any {
   if (Array.isArray(obj)) return obj.map(substanceToCamel);
   if (obj && typeof obj === 'object') {
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(obj)) {
-      out[k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] =
-        v && typeof v === 'object' ? substanceToCamel(v) : v;
+      const camel = k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+      const value = v && typeof v === 'object' ? substanceToCamel(v) : v;
+      out[camel] = TS_KEYS.has(camel) ? normalizeTimestamp(value) : value;
     }
     return out;
   }

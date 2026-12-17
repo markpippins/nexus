@@ -163,24 +163,32 @@ projectionsRouter.get("/drift", async (_req, res) => {
           const diskSha = sha256(content);
           entry.disk_sha256 = diskSha;
           entry.stored_sha256 = p.last_sha256;
-          // Untracked (never rendered) files with differing content are
-          // drifted by definition — the old `diskSha !== (lastSha || diskSha)`
-          // masked them as clean, hiding the first-render clobber hazard.
-          entry.drift = p.last_sha256 ? diskSha !== p.last_sha256 : true;
-          entry.untracked = !p.last_sha256;
+          if (!p.last_sha256) {
+            // Never rendered: no baseline exists, so keep the first-render
+            // clobber hazard visible under its own class.
+            entry.unrendered = true;
+            entry.untracked = true;
+            entry.drift = false;
+          } else {
+            entry.drift = diskSha !== p.last_sha256;
+          }
         } else {
           entry.missing = true;
-          entry.drift = true;
+          entry.drift = false;
         }
         driftReport.push(entry);
       }
     }
 
-    const drifted = driftReport.filter((d) => d.drift);
+    const drifted = driftReport.filter((d) => d.drift).length;
+    const unrendered = driftReport.filter((d) => d.unrendered).length;
+    const missing = driftReport.filter((d) => d.missing).length;
     res.json({
       total: driftReport.length,
-      drifted: drifted.length,
-      clean: driftReport.length - drifted.length,
+      drifted,
+      unrendered,
+      missing,
+      clean: driftReport.length - drifted - unrendered - missing,
       entries: driftReport,
     });
   } catch (e: any) {
