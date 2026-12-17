@@ -1,0 +1,593 @@
+{
+  "artifact_path": "docs/workrequest-first-proof-build-plan.json",
+  "artifact_type": "planner_build_plan",
+  "generated_by": {
+    "planner_code": "python/tackle/planner_build_plan.py",
+    "planner_entrypoint": "python3 python/tackle/planner.py --emit-build-plan --steering-record <record-id> --build-plan-output <path>"
+  },
+  "pipeline_boundary": {
+    "baseline_digest_sql": "select 'plans' t, count(*), md5(coalesce(string_agg(x::text,'|' order by x::text),'')) from nebula.implementation_plans x union all select 'tickets' t, count(*), md5(coalesce(string_agg(x::text,'|' order by x::text),'')) from vision.tickets x union all select 'requests' t, count(*), md5(coalesce(string_agg(x::text,'|' order by x::text),'')) from execution.requests x;",
+    "baseline_digests": [
+      {
+        "label": "plans",
+        "md5": "f03b446f9cd23242fa3e4913c41a23d3",
+        "rows": 58,
+        "table": "nebula.implementation_plans"
+      },
+      {
+        "label": "tickets",
+        "md5": "0465a83567dfed73936aa8148d2382d1",
+        "rows": 868,
+        "table": "vision.tickets"
+      },
+      {
+        "label": "requests",
+        "md5": "bbf34589325fc5fc2d882e151fa0bbf8",
+        "rows": 449,
+        "table": "execution.requests"
+      }
+    ],
+    "existing_pipeline_changed": false,
+    "protected_paths": [
+      "typescript/conduit-mcp",
+      "python/conduit/execution_worker.py",
+      "python/conduit/db_adapter.py",
+      "python/cascade/admission_subscriber.py"
+    ],
+    "protected_scheduler_symbols": [
+      "python/tackle/agent_scheduler_runner.py:_is_interactive_hosted",
+      "python/tackle/agent_scheduler_runner.py:_has_eligible_work"
+    ],
+    "protected_tables": [
+      "nebula.implementation_plans",
+      "vision.tickets",
+      "execution.requests"
+    ],
+    "verification": [
+      "git diff --exit-code -- typescript/conduit-mcp python/conduit/execution_worker.py python/conduit/db_adapter.py python/cascade/admission_subscriber.py python/tackle/agent_scheduler_runner.py",
+      "run the baseline digest SQL before and after the proof; digests must equal the baseline_digests entries",
+      "run python3 -m pytest bin/tests/test_v228_workrequest_lane_schema.py bin/tests/test_v229_workrequest_atomic_outcome.py python/tackle/tests/test_scheduler_runner.py -q"
+    ]
+  },
+  "proof_contract": {
+    "durable_outcomes": 1,
+    "follow_up_role": "builder",
+    "harness_job_bindings": 1,
+    "lane_inputs": [
+      "role_targeted_parity_check"
+    ],
+    "linked_followups": 1,
+    "max_followups_per_outcome": 1,
+    "parity_check_inputs": 1,
+    "scheduled_cli_lanes": 1,
+    "target_role": "devops"
+  },
+  "schema": "nexus.planner.build_plan.v1",
+  "source_steering": {
+    "content": "Owner steering to pass to Luna before she builds the scheduled WorkRequest pickup lane.\n\nCore correction: do not make Slice 2 a workflow engine inside each WorkRequest. Each role gets its own WorkRequest with its own objective, acceptance criteria and outcome. Link the requests. The next step can emerge from what happened.\n\nExample (REST parity): a DevOps request completes successfully by establishing that helium and thallium return different payloads. That outcome can lead to a Builder request if the contract settles the expected behavior, or an Architect decision request if the contract is silent. That decision can authorize a Builder request, and a later parity run supplies verification. The initial DevOps request does not carry a predefined sequence of roles.\n\nThree pieces of steering:\n1. Keep the authority decision narrow. Ratify which state authorizes a scheduled WorkRequest claim. The plan and ticket pipeline keeps running under the existing ruling while one new lane proves the WorkRequest path. The proof does not need plans and tickets projected out of WorkRequests or the scheduler's existing checks retired.\n2. Make role targeting stable within a request. Let the completing agent report a typed outcome and suggest another role. An authorized Planner or a ratified rule creates the follow-up. Record the causal link to the outcome separately from any blocking dependency. A completed DevOps check can cause a follow-up without waiting on it. A blocked Builder request can wait for a decision and become eligible again when the decision lands.\n3. Bind the claim to the harness job. A WorkRequest ID in a prompt gives the agent context only. The durable claim binds the request, the job and the role authority, with a validity check at dispatch and at the outcome write. A failed launch or expired claim needs a recovery path. A stale job must lose the ability to settle the request after another job takes it. The agent record can show who held the claim and what they did.\n\nFirst proof requested: one scheduled CLI lane picks up a role-targeted parity check, binds it to a harness job, and records a durable outcome. Then the Planner uses that outcome to create one linked follow-up. This proves scheduled pickup and a request-driven handoff whose shape comes from the evidence.",
+    "content_chars": 2305,
+    "content_sha256": "9392f8ee097e40e25ed5bdce0ef00092038902554f206ade92c7087392648650",
+    "record_id": "f9ddc873-dc56-41c5-9ef6-7e54761c8da9",
+    "role": "planner",
+    "title": "Owner steering for role-targeted WorkRequest build (for Luna): separate requests, typed outcomes, job-bound claims"
+  },
+  "stages": [
+    {
+      "actor": "scheduled WorkRequest CLI lane for role devops",
+      "commands": [
+        "enable one tackle.workrequest_lane row for role devops (enabled=true, timeout_ms=600000, lease_seconds=900, max_attempts=3)",
+        "python3 bin/workrequest-create.py --role devops --request-kind attestation --title \"WorkRequest list/detail parity check\" --description \"Compare list and detail WorkRequest payloads after field normalization and report matched/mismatched/unreadable counts\" --acceptance-criteria-json '[\"Compare id, title, description, business_status\", \"Record both URLs and status codes\", \"Record matched/mismatched/unreadable counts\"]' --created-by planner",
+        "python3 -m tackle.workrequest_lane tick"
+      ],
+      "consumes": [],
+      "data_shapes": {
+        "resolution.request_role_eligibility": {
+          "count": 1,
+          "role": "devops"
+        },
+        "resolution.work_request": {
+          "count": 1,
+          "required": [
+            "business_status = 'APPROVED'",
+            "request_kind = 'attestation'",
+            "consumed_at is null"
+          ]
+        },
+        "resolution.work_request_edge": {
+          "blocked_by_edges": 0
+        }
+      },
+      "database_objects": [
+        "tackle.workrequest_lane",
+        "resolution.request_kind_registry",
+        "resolution.work_request",
+        "resolution.request_role_eligibility",
+        "resolution.work_request_claim"
+      ],
+      "depends_on": [],
+      "failure_recovery": [
+        "recover_claims releases expired leases and claims bound to terminal harness jobs via resolution.work_request_claim_release (launch_failed, job_failed, job_timed_out, job_cancelled, no_outcome, lease_expired)",
+        "dispatch failures release the claim with launch_failed so the next tick can reclaim the same request",
+        "repeated failure reaches resolution.work_request_dead_letter and resolution.work_request_requeue through bin/workrequest-dead-letter.py"
+      ],
+      "id": "scheduled_lane_pickup",
+      "idempotency": [
+        "resolution.work_request_claim_next filters by role eligibility and uses FOR UPDATE OF wr SKIP LOCKED plus the partial unique index uq_work_request_claim_active_request",
+        "one tick claims at most one request; a second tick or runner claims zero while the claim is ACTIVE",
+        "a released claim can be reclaimed without creating a duplicate ACTIVE claim"
+      ],
+      "inputs": [
+        {
+          "compared_fields": [
+            "id",
+            "title",
+            "description",
+            "business_status"
+          ],
+          "detail_url": "http://localhost:3101/api/work-requests/<target-work-request-id>",
+          "kind": "role_targeted_parity_check",
+          "list_url": "http://localhost:3101/api/work-requests?limit=100&offset=0",
+          "mode": "read-only",
+          "name": "WorkRequest execution-read list/detail REST payload parity check",
+          "normalization": "accept camelCase and snake_case aliases (businessStatus -> business_status) before comparison",
+          "request_kind": "attestation",
+          "result_fields": [
+            "matched",
+            "mismatched",
+            "unreadable",
+            "compared_fields",
+            "list_url",
+            "detail_url",
+            "list_status",
+            "detail_status",
+            "target_work_request_id"
+          ],
+          "target_role": "devops",
+          "test_file": "python/tackle/tests/test_execution_read_payload_parity.py"
+        }
+      ],
+      "integration_points": [
+        {
+          "path": "python/tackle/workrequest_lane.py",
+          "symbols": [
+            "tick",
+            "recover_claims",
+            "load_enabled_lanes",
+            "claim_next",
+            "dispatch_claim",
+            "build_prompt"
+          ],
+          "use": "single scheduled lane implementation; tick claims at most one request"
+        },
+        {
+          "path": "python/tackle/agent_scheduler_runner.py",
+          "symbols": [
+            "run_workrequest_lane_tick"
+          ],
+          "use": "secondary invocation path for the same lane tick"
+        },
+        {
+          "path": "systemd-user/nexus-workrequest-lane.service",
+          "symbols": [
+            "ExecStart"
+          ],
+          "use": "service unit that runs python3 -m tackle.workrequest_lane tick"
+        },
+        {
+          "path": "systemd-user/nexus-workrequest-lane.timer",
+          "symbols": [
+            "OnCalendar",
+            "OnUnitActiveSec"
+          ],
+          "use": "once-per-minute schedule for the lane service"
+        },
+        {
+          "path": "bin/workrequest-create.py",
+          "symbols": [
+            "create_work_request"
+          ],
+          "use": "seed the single role-targeted parity-check request via SQL authority"
+        },
+        {
+          "path": "python/tackle/tests/test_execution_read_payload_parity.py",
+          "symbols": [
+            "compare_list_vs_detail",
+            "assert_parity"
+          ],
+          "use": "existing read-only parity check logic and field contract"
+        },
+        {
+          "path": "sql/V232__work_request_create_role_targeted.sql",
+          "symbols": [
+            "resolution.work_request_create"
+          ],
+          "use": "atomic role-targeted request plus eligibility creation"
+        }
+      ],
+      "name": "One scheduled CLI lane picks up the role-targeted parity check",
+      "ordinal": 1,
+      "produces": [
+        "one open APPROVED resolution.work_request consumed by the lane",
+        "one resolution.request_role_eligibility row for the target role",
+        "one ACTIVE resolution.work_request_claim row"
+      ],
+      "repository_paths": [
+        "python/tackle/workrequest_lane.py",
+        "python/tackle/agent_scheduler_runner.py",
+        "systemd-user/nexus-workrequest-lane.service",
+        "systemd-user/nexus-workrequest-lane.timer",
+        "bin/workrequest-create.py",
+        "python/tackle/tests/test_execution_read_payload_parity.py",
+        "sql/V232__work_request_create_role_targeted.sql"
+      ],
+      "verification": [
+        "seed one request and run tick: exactly one ACTIVE claim exists for role devops; a second tick reports claimed=0",
+        "assert exactly one scheduled lane surface is configured and the claim carries the role-targeted parity check request id",
+        "run python3 -m pytest python/tackle/tests/test_workrequest_lane.py python/tackle/tests/test_execution_read_payload_parity.py bin/tests/test_v232_workrequest_create.py -q"
+      ]
+    },
+    {
+      "actor": "harness-srv dispatch with the claim id",
+      "commands": [
+        "POST http://localhost:3420/run-direct with work_request_claim_id and role=devops (issued by the lane)",
+        "SELECT resolution.work_request_claim_bind_job(claim_id, job_id, role);"
+      ],
+      "consumes": [
+        "ACTIVE resolution.work_request_claim id and role from stage 1"
+      ],
+      "data_shapes": {
+        "nebula.harness_jobs": {
+          "count": 1,
+          "key": "job_id",
+          "role": "devops"
+        },
+        "resolution.work_request_claim": {
+          "bound_at": "timestamptz set by bind_job",
+          "harness_job_id": "nullable text bound once before child spawn",
+          "state": "ACTIVE"
+        }
+      },
+      "database_objects": [
+        "resolution.work_request_claim",
+        "resolution.request_role_eligibility",
+        "nebula.harness_jobs"
+      ],
+      "depends_on": [
+        "scheduled_lane_pickup"
+      ],
+      "failure_recovery": [
+        "bind_job rejects missing, inactive, expired, unbound-mismatched, or already-bound claims and maps conflicts to HTTP 409 codes",
+        "failed dispatch releases the claim; expired lease or terminal job is recovered by the lane's recover_claims path",
+        "a stale job cannot settle the request after lease expiry or rebinding because outcome validation requires the active claim's bound harness_job_id"
+      ],
+      "id": "harness_job_binding",
+      "idempotency": [
+        "uq_work_request_claim_active_request enforces one ACTIVE claim per request",
+        "uq_work_request_claim_job enforces one bound job per claim and rejects a reused job id",
+        "repeated dispatch of an already-bound claim returns claim_already_bound (409) without spawning another child"
+      ],
+      "integration_points": [
+        {
+          "path": "typescript/harness-srv/src/workrequest-claims.ts",
+          "symbols": [
+            "bindWorkRequestClaim",
+            "claimErrorCode",
+            "classifyClaimError"
+          ],
+          "use": "dispatch-side validation that calls the SQL binding authority"
+        },
+        {
+          "path": "typescript/harness-srv/src/app.ts",
+          "symbols": [
+            "POST /run-direct",
+            "work_request_claim_id"
+          ],
+          "use": "run-direct accepts work_request_claim_id and binds before child spawn"
+        },
+        {
+          "path": "typescript/harness-srv/src/job-registry.ts",
+          "symbols": [
+            "recordJobStart",
+            "recordJobFinish"
+          ],
+          "use": "durable job registration in nebula.harness_jobs"
+        },
+        {
+          "path": "typescript/harness-srv/src/child-env.ts",
+          "symbols": [
+            "buildChildEnv",
+            "HARNESS_JOB_ID",
+            "HARNESS_ROLE"
+          ],
+          "use": "exports the bound job and role identity to the child"
+        },
+        {
+          "path": "sql/V228__workrequest_lane_claim_outcome.sql",
+          "symbols": [
+            "resolution.work_request_claim_bind_job",
+            "uq_work_request_claim_job"
+          ],
+          "use": "SQL authority for one-to-one claim/job/role binding"
+        }
+      ],
+      "name": "Bind the claimed request to exactly one harness job",
+      "ordinal": 2,
+      "produces": [
+        "resolution.work_request_claim.harness_job_id bound to one job",
+        "one durable nebula.harness_jobs row",
+        "child environment HARNESS_JOB_ID and HARNESS_ROLE"
+      ],
+      "repository_paths": [
+        "typescript/harness-srv/src/workrequest-claims.ts",
+        "typescript/harness-srv/src/app.ts",
+        "typescript/harness-srv/src/job-registry.ts",
+        "typescript/harness-srv/src/child-env.ts",
+        "sql/V228__workrequest_lane_claim_outcome.sql"
+      ],
+      "verification": [
+        "assert the claim's harness_job_id is non-null and matches exactly one nebula.harness_jobs row for the role",
+        "assert the child environment exposes HARNESS_JOB_ID and HARNESS_ROLE and rejects mismatched or expired claim dispatch",
+        "run the harness-srv claim tests typescript/harness-srv/src/__tests__/run-direct-workrequest-claim.test.ts and run-direct-claim-route.test.ts"
+      ]
+    },
+    {
+      "actor": "completing devops agent",
+      "commands": [
+        "python3 bin/workrequest-outcome.py --request-id <request-id> --claim-id <claim-id> --outcome-type completed --summary \"Parity check completed: <counts>\" --evidence-json '{\"matched\":N,\"mismatched\":0,\"unreadable\":0,\"list_url\":\"...\",\"detail_url\":\"...\",\"list_status\":200,\"detail_status\":200}' --suggested-role builder",
+        "POST http://localhost:3101/api/work-requests/<request-id>/outcome with request_id, claim_id, harness_job_id, role, outcome_type, summary, evidence, suggested_role"
+      ],
+      "consumes": [
+        "request id, claim id, HARNESS_JOB_ID, HARNESS_ROLE from stages 1-2",
+        "role-targeted parity check result fields"
+      ],
+      "data_shapes": {
+        "outcome_evidence": {
+          "compared_fields": [
+            "id",
+            "title",
+            "description",
+            "business_status"
+          ],
+          "detail_status": "integer HTTP status",
+          "detail_url": "string",
+          "list_status": "integer HTTP status",
+          "list_url": "string",
+          "matched": "integer count",
+          "mismatched": "integer count",
+          "target_work_request_id": "uuid",
+          "unreadable": "integer count"
+        },
+        "resolution.work_request_outcome": {
+          "columns": [
+            "id",
+            "request_id",
+            "claim_id",
+            "harness_job_id",
+            "role",
+            "outcome_type",
+            "summary",
+            "evidence",
+            "suggested_role",
+            "created_at"
+          ],
+          "outcome_types": [
+            "completed",
+            "blocked",
+            "failed"
+          ],
+          "unique": [
+            "claim_id"
+          ]
+        }
+      },
+      "database_objects": [
+        "resolution.work_request_outcome",
+        "resolution.work_request_outcome_type",
+        "resolution.work_request_claim",
+        "resolution.work_request"
+      ],
+      "depends_on": [
+        "harness_job_binding"
+      ],
+      "failure_recovery": [
+        "validation maps missing outcome to 404 outcome_not_found, unsettled source to 409 source_not_settled, duplicate follow-up to 409 followup_exists, and malformed input to 422",
+        "the outcome plus follow-up transaction rolls back on any error, so the request remains retryable and no partial outcome persists",
+        "failed or blocked outcomes do not create a completed follow-up; release/dead-letter/requeue paths recover the claim"
+      ],
+      "id": "durable_outcome",
+      "idempotency": [
+        "UNIQUE(claim_id) on resolution.work_request_outcome ensures one durable outcome per claim",
+        "a duplicate outcome write is rejected and rolls back without changing the settled request or claim",
+        "the supplied harness_job_id must equal the ACTIVE claim's bound job id and the claim must be unexpired, so a stale job loses settlement authority"
+      ],
+      "integration_points": [
+        {
+          "path": "bin/workrequest-outcome.py",
+          "symbols": [
+            "normalize_evidence_keys",
+            "main",
+            "_post_json"
+          ],
+          "use": "completing agent CLI with typed outcome and evidence JSON"
+        },
+        {
+          "path": "typescript/nebula-srv/src/routes.ts",
+          "symbols": [
+            "POST /api/work-requests/:id/outcome"
+          ],
+          "use": "outcome write route calling the atomic SQL function"
+        },
+        {
+          "path": "typescript/nebula-srv/src/workrequest-lane.ts",
+          "symbols": [
+            "recordWorkRequestOutcome"
+          ],
+          "use": "server-side request/response mapping for the outcome route"
+        },
+        {
+          "path": "moleculer/nebula/src/routes.ts",
+          "symbols": [
+            "POST /api/work-requests/:id/outcome"
+          ],
+          "use": "moleculer route parity for the same outcome surface"
+        },
+        {
+          "path": "moleculer/nebula/src/workrequest-lane.ts",
+          "symbols": [
+            "recordWorkRequestOutcome"
+          ],
+          "use": "moleculer outcome handler parity"
+        },
+        {
+          "path": "sql/V228__workrequest_lane_claim_outcome.sql",
+          "symbols": [
+            "resolution.work_request_outcome",
+            "resolution.work_request_outcome_type",
+            "resolution.work_request_outcome_record",
+            "resolution.work_request_outcome_record_with_followup"
+          ],
+          "use": "outcome table, registry, and atomic write authority"
+        }
+      ],
+      "name": "Record one durable typed outcome for the bound job",
+      "ordinal": 3,
+      "produces": [
+        "one resolution.work_request_outcome row keyed by claim_id",
+        "settled COMPLETED claim with released_at",
+        "settled COMPLETED source request with consumed_at"
+      ],
+      "repository_paths": [
+        "bin/workrequest-outcome.py",
+        "typescript/nebula-srv/src/routes.ts",
+        "typescript/nebula-srv/src/workrequest-lane.ts",
+        "moleculer/nebula/src/routes.ts",
+        "moleculer/nebula/src/workrequest-lane.ts",
+        "sql/V228__workrequest_lane_claim_outcome.sql"
+      ],
+      "verification": [
+        "read the outcome back by outcome_id, request_id, and claim_id and assert request_id, claim_id, harness_job_id, role, outcome_type, summary, evidence, and suggested_role match",
+        "assert claim state COMPLETED with released_at and source request business_status COMPLETED with consumed_at",
+        "run python3 -m pytest bin/tests/test_v229_workrequest_atomic_outcome.py python/tackle/tests/test_workrequest_lane.py -q"
+      ]
+    },
+    {
+      "actor": "resolution.work_request_outcome_record_with_followup / Planner",
+      "commands": [
+        "the POST /api/work-requests/<id>/outcome call atomically creates the follow-up; no separate follow-up command is required",
+        "SELECT parent_work_request_id, child_work_request_id, edge_type, metadata->>'outcome_id' FROM resolution.work_request_edge WHERE edge_type='caused_followup' AND metadata->>'outcome_id'='<outcome-id>';"
+      ],
+      "consumes": [
+        "one durable outcome id, summary, evidence, and suggested_role from stage 3"
+      ],
+      "data_shapes": {
+        "followup_context": [
+          "source_outcome_id",
+          "source_outcome_summary",
+          "source_outcome_evidence",
+          "live_urls"
+        ],
+        "resolution.request_role_eligibility": {
+          "count": 1,
+          "role": "builder"
+        },
+        "resolution.work_request": {
+          "business_status": "APPROVED",
+          "count": 1,
+          "request_kind": "build",
+          "role": "builder"
+        },
+        "resolution.work_request_edge": {
+          "child_work_request_id": "<follow-up request id>",
+          "edge_type": "caused_followup",
+          "max_per_outcome": 1,
+          "metadata": {
+            "created_by": "devops",
+            "outcome_id": "<outcome id>"
+          },
+          "parent_work_request_id": "<source request id>",
+          "unique_index": "uq_work_request_edge_caused_outcome"
+        }
+      },
+      "database_objects": [
+        "resolution.work_request",
+        "resolution.request_role_eligibility",
+        "resolution.work_request_edge",
+        "resolution.work_request_outcome"
+      ],
+      "depends_on": [
+        "durable_outcome"
+      ],
+      "failure_recovery": [
+        "no exception handler in V229/V230: any follow-up error propagates and rolls back the whole outcome plus follow-up transaction",
+        "same-role or omitted suggested_role is suppressed by the V230 loop guard so the lane does not create a self-loop",
+        "a repeat request returns 409 followup_exists and leaves the single outcome, request, and edge unchanged"
+      ],
+      "id": "linked_followup",
+      "idempotency": [
+        "uq_work_request_edge_caused_outcome is a unique partial index on metadata->>'outcome_id' WHERE edge_type='caused_followup'",
+        "exactly one linked follow-up is created per outcome; causal edge is separate from blocked_by and does not block the source request",
+        "blocked or failed outcomes never create a follow-up"
+      ],
+      "integration_points": [
+        {
+          "path": "sql/V229__workrequest_outcome_atomic_followup.sql",
+          "symbols": [
+            "resolution.work_request_outcome_record_with_followup"
+          ],
+          "use": "atomic outcome plus single follow-up transaction"
+        },
+        {
+          "path": "sql/V230__workrequest_no_self_followup.sql",
+          "symbols": [
+            "work_request_followup_create"
+          ],
+          "use": "suppresses same-role or omitted-suggestion self loops"
+        },
+        {
+          "path": "sql/V231__workrequest_followup_prompt_context.sql",
+          "symbols": [
+            "source_outcome_id",
+            "source_outcome_summary",
+            "source_outcome_evidence",
+            "live_urls"
+          ],
+          "use": "copies outcome context into the follow-up request prompt"
+        },
+        {
+          "path": "bin/workrequest-followup.py",
+          "symbols": [
+            "main"
+          ],
+          "use": "standalone follow-up helper; not required by the atomic outcome path"
+        },
+        {
+          "path": "python/tackle/workrequest_lane.py",
+          "symbols": [
+            "build_prompt"
+          ],
+          "use": "renders the source outcome evidence and live URLs for the next lane run"
+        }
+      ],
+      "name": "Create exactly one linked follow-up from the durable outcome",
+      "ordinal": 4,
+      "produces": [
+        "one APPROVED follow-up resolution.work_request for role builder",
+        "one resolution.request_role_eligibility row for the follow-up role",
+        "one resolution.work_request_edge row with edge_type='caused_followup'"
+      ],
+      "repository_paths": [
+        "sql/V229__workrequest_outcome_atomic_followup.sql",
+        "sql/V230__workrequest_no_self_followup.sql",
+        "sql/V231__workrequest_followup_prompt_context.sql",
+        "bin/workrequest-followup.py",
+        "python/tackle/workrequest_lane.py"
+      ],
+      "verification": [
+        "assert exactly one caused_followup edge references the outcome id, the child request is APPROVED for the follow-up role, and its eligibility row exists",
+        "assert zero blocked_by edges connect source and follow-up and a repeat outcome/follow-up attempt returns 409 with counts unchanged",
+        "run python3 -m pytest bin/tests/test_v229_workrequest_atomic_outcome.py bin/tests/test_v228_workrequest_lane_schema.py python/tackle/tests/test_workrequest_lane.py -q"
+      ]
+    }
+  ],
+  "title": "First proof build plan: devops role-targeted parity check -> harness-bound durable outcome -> one linked builder follow-up"
+}
