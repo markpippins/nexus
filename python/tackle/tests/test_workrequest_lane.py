@@ -117,6 +117,47 @@ def test_build_prompt_requires_a_different_role_for_followup_suggestion():
     assert "--suggested-role <role>" not in prompt
 
 
+def test_build_prompt_hands_concrete_suggested_role_and_evidence_contract():
+    list_url = "http://localhost:3101/api/work-requests?limit=100&offset=0"
+    detail_url = "http://localhost:3101/api/work-requests/468aa85c-8b75-44ea-885f-2d5ca9dfdcf2"
+    prompt = lane.build_prompt(
+        "devops",
+        claim_row(
+            context={
+                "objective": "Compare list and detail payloads.",
+                "suggested_role": "builder",
+                "list_url": list_url,
+                "detail_url": detail_url,
+            }
+        ),
+    )
+
+    assert "Requested follow-up role: builder" in prompt
+    assert "--suggested-role builder" in prompt
+    assert "already includes `--suggested-role builder`; do not omit it." in prompt
+    assert f'"list_url": "{list_url}"' in prompt
+    assert f'"detail_url": "{detail_url}"' in prompt
+    assert '"matched": "<int>"' in prompt
+    assert '"mismatched": "<int>"' in prompt
+    assert '"unreadable": "<int>"' in prompt
+
+
+def test_build_prompt_ignores_same_role_suggestion_and_accepts_alias():
+    same_role = lane.build_prompt(
+        "devops",
+        claim_row(context={"objective": "x", "suggested_role": "devops"}),
+    )
+    assert "Requested follow-up role:" not in same_role
+    assert "--suggested-role devops" not in same_role
+
+    aliased = lane.build_prompt(
+        "devops",
+        claim_row(context={"objective": "x", "suggested_followup_role": "builder"}),
+    )
+    assert "Requested follow-up role: builder" in aliased
+    assert "--suggested-role builder" in aliased
+
+
 def test_build_prompt_accepts_dict_context():
     prompt = lane.build_prompt("devops", claim_row(context={"objective": "dict objective"}))
     assert "Objective: dict objective" in prompt
