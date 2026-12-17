@@ -143,7 +143,12 @@ describe("notify module (verbatim-port state machine, no DB)", () => {
 
     const n = require("../services/notify");
     n.startNotifyListener(stubPool);
-    await new Promise((r) => setTimeout(r, 20)); // let the .then chain settle
+    // Poll for the async .then chain instead of a fixed 20ms sleep: a loaded
+    // CI runner can take longer, which made this test flaky once it ran in CI.
+    const deadline = Date.now() + 2000;
+    while (!n.isNotifyAlive() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     expect(n.isNotifyAlive()).toBe(true);
 
     // A notification payload re-emits to subscribers as a parsed KernelEvent.
