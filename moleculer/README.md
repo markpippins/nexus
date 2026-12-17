@@ -35,6 +35,19 @@ lives beside its incumbent and is cut over only behind a contract gate.
 | `prompt-sync/` | 4501 | `typescript/tackle-prompt-sync-srv` (:3501) | **`typescript/tackle-prompt-sync-srv/openapi.yaml`** via `tools/api-docs/check_drift.py` | port complete, canary-diffed 44/44, not cut over (Prompt Registry PG→Redis sync — role-memory twin pattern, shared-cache convergence; no auth gate on incumbent) |
 <!-- GENERATED: moleculer-port-registry END readme-twin-table -->
 
+## Follow-up tooling and docs (wave 2 prep)
+
+| Area | File | Purpose |
+|---|---|---|
+| Shared write-cutover compare | `moleculer/tools/shadow_write.py`, `CUTOVER-WRITES.md` | Spec-driven A/B + shadow write comparison with cleanup, normalization, and fail-fast reports (follow-up 2). |
+| Shared canary harness | `moleculer/tools/canary_harness.py` | Discover twins from `ports.yaml`, run each app's canary script, write one JSON report (follow-up 4). |
+| Shared dispatch helper | `moleculer/shared/dispatch.ts`, `moleculer/tools/sync_dispatch_express.py` | Canonical dispatch-through-Express source; `--check` guards byte-identical copies in every twin (follow-up 5). |
+| Cutover preconditions | `moleculer/cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md` | Per-twin excluded-subsystem owners and standard cutover gates (follow-up 6). |
+| Next-wave assessment | `NEXT-WAVE.md` | Remaining unported services ranked by cutover value (follow-up 8). |
+| Benchmark | `moleculer/tools/benchmark_twin.py`, `benchmarks/2026-12-17-peb-kernel.md` | Twin vs incumbent latency/RSS comparison and the first measured baseline (follow-up 9). |
+| Incumbent retirement | `INCUMBENT-RETIREMENT.md` | Steps to retire an incumbent after cutover (follow-up 10). |
+| Synthetic canary monitor | `moleculer/tools/canary_monitor.py`, `CANARY-MONITOR.md`, `moleculer/tools/systemd/` | Scheduled parity sweep with JSONL history and systemd templates (follow-up 11). |
+
 ## Contract coverage
 
 `tools/api-docs/check_drift.py` treats a moleculer app as a second

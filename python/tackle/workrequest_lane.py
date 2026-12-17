@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import os
+from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -168,7 +169,7 @@ def build_prompt(role: str, claim: dict) -> str:
     for value in candidates:
         if isinstance(value, str):
             text = value.strip()
-            if text.startswith(("http://", "https://")) and text not in live_urls:
+            if urlsplit(text).scheme in ("http", "https") and text not in live_urls:
                 live_urls.append(text)
     has_source_evidence = source_outcome_evidence not in (None, "", {}, [])
     acceptance = ctx.get("acceptance_criteria")

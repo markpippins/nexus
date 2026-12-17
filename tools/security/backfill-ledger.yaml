@@ -46,3 +46,34 @@ entries:
       dropped) in the CORS backfill PR — same change on both sides, so the
       copied-vs-novel gate stays coherent; contract pins updated on both
       suites.
+
+  - service: typescript/assembly-srv
+    rule_id: js/missing-rate-limiting
+    incumbent_path: typescript/assembly-srv
+    twin_path: moleculer/assembly/src/routes/bridges.js
+    status: backfilled
+    opened: 2026-10-01
+    owner: engineer-lane
+    review_by: 2026-11-01
+    pr: "#694 (commit 701940bb1)"
+    note: >
+      Twin bridges router had a day-one 120/min/IP limiter; incumbent
+      typescript/assembly-srv/src/routes/bridges.js carried the same router
+      without one. Backfill approved by Ruling 1/4 and landed in PR #694:
+      bridgesLimiter is registered first so it covers every bridges route.
+
+  - service: typescript/nebula-srv
+    rule_id: js/ssrf
+    incumbent_path: typescript/nebula-srv
+    twin_path: moleculer/nebula/src/routes.ts
+    status: backfilled
+    opened: 2026-10-01
+    owner: engineer-lane
+    review_by: 2026-11-01
+    pr: "commit d8e101cf3"
+    note: >
+      Priority 1 SSRF-class finding: twin had the numeric-id gate on the
+      auto-compile fetch URL; incumbent was unguarded. Backfilled by commit
+      d8e101cf3 ('fix(nebula-srv): backfill twin #685's 3x CodeQL hardening'):
+      incumbent now gates auto-compile on /^\d+$/ and encodes the id via
+      requirementCompileUrl.

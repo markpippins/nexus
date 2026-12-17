@@ -105,13 +105,13 @@
 # header now tells in one place.
 name: broker-e2e
 
-# The path filters below cover the broker AND all five moleculer jest twins
-# (tackle, conduit, harness, peb, aegis — see the `moleculer-twins` job). They
-# have to be widened together: GitHub filters `on.paths` at the WORKFLOW level,
-# so if a twin's package path is missing here, the matrix job never fires for a
-# change to that twin — a gate that looks present and runs on nothing. That is
-# the same failure class as the #608 change-log dedup that sat deployed-but-
-# never-executed for three days.
+# The path filters below cover the broker AND every moleculer twin with a
+# hermetic jest suite (see the `moleculer-twins` job; the matrix is guarded by
+# bin/tests/test_moleculer_followup_guards.py). `moleculer/**` is used so a
+# change to any twin — or to shared twin tooling — fires the matrix. GitHub
+# filters `on.paths` at the WORKFLOW level, so a missing twin path means the
+# matrix job never fires for that twin: a gate that looks present and runs on
+# nothing.
 #
 # There is no per-job path filter in Actions, so a change to any one package
 # also runs its sibling jobs (broker-e2e measures ~2 min across 8 recent runs).
@@ -120,13 +120,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'moleculer/nexus-broker/**'
-      - 'moleculer/tackle/**'
-      - 'moleculer/conduit/**'
-      - 'moleculer/harness/**'
-      - 'moleculer/peb/**'
-      - 'moleculer/aegis/**'
-      - 'moleculer/substance/**'
+      - 'moleculer/**'
       - 'python/nexus_core/wrp/**'
       - 'sql/ci-bootstrap/**'
       - 'jvm/spring/peb-kernel/**'
@@ -138,13 +132,7 @@ on:
       - '.github/workflows/broker-e2e.yml'
   pull_request:
     paths:
-      - 'moleculer/nexus-broker/**'
-      - 'moleculer/tackle/**'
-      - 'moleculer/conduit/**'
-      - 'moleculer/harness/**'
-      - 'moleculer/peb/**'
-      - 'moleculer/aegis/**'
-      - 'moleculer/substance/**'
+      - 'moleculer/**'
       - 'python/nexus_core/wrp/**'
       - 'sql/ci-bootstrap/**'
       - 'jvm/spring/peb-kernel/**'
@@ -589,33 +577,22 @@ jobs:
           pkill -f 'peb-bootstrap-1.0.0-SNAPSHOT.jar' 2>/dev/null || true
           tail -20 /tmp/peb-kernel.log 2>/dev/null || true
 
-  # ── The six moleculer jest twins ────────────────────────────────────────────
+  # ── Every moleculer jest twin ───────────────────────────────────────────────
   #
-  # tackle / conduit / harness / peb / execution / aegis are six ports of one
-  # service to a new port, each shipping the same test harness: a
-  # jest.config.js, a test/<name>.test.ts, and `npm test` =
-  # `jest --forceExit --detectOpenHandles`.
+  # All moleculer twins that ship a hermetic jest suite run here: 24 apps, one
+  # matrix leg each. nexus-broker has its own broker-e2e job below; search is
+  # excluded until its documented failing suite (moleculer/search/ISSUES.md) is
+  # fixed. bin/tests/test_moleculer_followup_guards.py fails when a twin with a
+  # jest `npm test` script is missing from this matrix (or when the matrix names
+  # an app that has no test script).
   #
-  # The first twin set the pattern and the next four copied the source but not
-  # the CI step, because the CI step was never part of the pattern to copy. For
-  # three days, five sibling PRs carried jest suites that no workflow executed
-  # — five tester attestations resting on single local runs with nothing behind
-  # them. Closing that is one matrix entry.
-  #
-  # Hermetic, deliberately: the suites jest.mock("../services/db") and drive the
-  # real Express app through supertest, so — unlike the broker job above — this
+  # Hermetic, deliberately: the suites mock db modules and drive the real
+  # Express app through supertest, so — unlike the broker job above — this
   # needs no mongo, no postgres, and no 15-minute budget.
   #
-  # REPRODUCIBLE: each twin now commits a package-lock.json (force-added past
-  # .gitignore:35's blanket rule, the same way moleculer/nexus-broker and nine
-  # other packages already are), so `npm ci` installs a pinned tree. This job
-  # previously ran `npm install`, which resolved floating versions every run and
-  # could redden with no change to the code under test.
-  #
-  # Note the lockfiles pin whatever npm resolved when they were generated. That
-  # is reproducibility, not curation — they have not been audited for known
-  # CVEs or staleness. Regenerating them is now a visible, reviewable diff
-  # rather than something that happens silently on a schedule.
+  # REPRODUCIBLE: each twin commits a package-lock.json, so `npm ci` installs a
+  # pinned tree. The lockfiles pin whatever npm resolved when they were
+  # generated; regenerating them is a visible, reviewable diff.
   moleculer-twins:
     name: moleculer twin (${{ matrix.service }})
     runs-on: ubuntu-latest
@@ -623,12 +600,9 @@ jobs:
     permissions:
       contents: read
     strategy:
-      #      fail-fast: false — one red twin must not mask the other five. A
-      # matrix that goes all-or-nothing is how six packages stay silently
-      # unverified in the first place.
       fail-fast: false
       matrix:
-        service: [tackle, conduit, harness, peb, execution, aegis, substance]
+        service: [aegis, assembly, cascade, conduit, draft, execution, harness, kernel, knowledge, lilac, nebula, peb, peb-kernel, prompt-sync, resolution, role-memory, semantics, shrapnel, solscript, substance, tackle, timeclock, voyager, wind]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
