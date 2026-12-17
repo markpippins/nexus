@@ -235,6 +235,20 @@ class TestCanaryHarnessAndMonitor(unittest.TestCase):
             _, bad_code = canary_harness.run_selected(root, ["missing"], False)
             self.assertEqual(bad_code, 2)
 
+    def test_harness_all_skips_non_runnable_and_sets_draft_url(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _make_fake_repo(root)
+            extra = root / "moleculer" / "infra"
+            extra.mkdir()
+            (extra / "package.json").write_text("{}")
+            apps = canary_harness.find_apps(root)
+            selected, unknown = canary_harness.select_apps(apps, None, True)
+            self.assertEqual(unknown, [])
+            self.assertEqual([a["name"] for a in selected], ["demo"])
+            env = canary_harness.app_env(selected[0])
+            self.assertEqual(env["DRAFT_URL"], "http://localhost:3199")
+
     def test_harness_dry_run_and_report(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

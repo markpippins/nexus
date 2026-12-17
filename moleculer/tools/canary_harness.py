@@ -109,7 +109,9 @@ def app_env(app: dict[str, Any], extra_env: dict[str, str] | None = None) -> dic
     if app.get("port"):
         env.setdefault("SERVICE_PORT", str(app["port"]))
     if app.get("incumbent_port"):
-        env.setdefault("CANARY_BASE", f"http://localhost:{app['incumbent_port']}")
+        incumbent = f"http://localhost:{app['incumbent_port']}"
+        env.setdefault("CANARY_BASE", incumbent)
+        env.setdefault("DRAFT_URL", incumbent)
     if app.get("port"):
         env.setdefault("TWIN_BASE", f"http://localhost:{app['port']}")
     if extra_env:
@@ -162,7 +164,7 @@ def run_app(app: dict[str, Any], timeout: int = 300, extra_env: dict[str, str] |
 
 def select_apps(apps: list[dict[str, Any]], names: list[str] | None, run_all: bool) -> tuple[list[dict[str, Any]], list[str]]:
     if run_all:
-        return apps, []
+        return [a for a in apps if a.get("command")], []
     if not names:
         return [], []
     wanted = [n.strip() for item in names for n in item.split(",") if n.strip()]
