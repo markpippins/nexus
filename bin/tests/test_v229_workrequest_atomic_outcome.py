@@ -15,6 +15,7 @@ DB tier: bin/tests-ci-manifest.json -> tiers.db
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -37,6 +38,7 @@ pytestmark = skip_unless_host_tools(
 V228 = REPO_ROOT / "sql" / "V228__workrequest_lane_claim_outcome.sql"
 V229 = REPO_ROOT / "sql" / "V229__workrequest_outcome_atomic_followup.sql"
 V230 = REPO_ROOT / "sql" / "V230__workrequest_no_self_followup.sql"
+V231 = REPO_ROOT / "sql" / "V231__workrequest_followup_prompt_context.sql"
 
 ENV = {
     **os.environ,
@@ -154,6 +156,23 @@ def test_v230_does_not_touch_pipeline_surfaces():
         assert surface not in code, f"migration touches protected surface: {surface}"
 
 
+def test_v231_migration_is_additive_and_stores_evidence_and_live_urls():
+    assert V231.is_file(), f"missing {V231}"
+    code = code_of(V231.read_text(encoding="utf-8"))
+    assert not re.search(r"\b(DROP|TRUNCATE)\b", code, re.IGNORECASE)
+    assert not re.search(r"(?im)^\s*DELETE\b|\bDELETE\s+FROM\b", code)
+    assert "CREATE OR REPLACE FUNCTION resolution.work_request_followup_create" in code
+    assert "source_outcome_evidence" in code
+    assert "live_urls" in code
+    assert "resolution.work_request_evidence_urls" in code
+    for surface in (
+        "nebula.implementation_plans",
+        "vision.tickets",
+        "execution.requests",
+    ):
+        assert surface not in code, f"migration touches protected surface: {surface}"
+
+
 def test_pipeline_surfaces_are_untouched():
     code = code_of(V229.read_text(encoding="utf-8"))
     for surface in (
@@ -232,7 +251,7 @@ def db():
 
 @pytest.fixture
 def migrated(db):
-    for path in (V228, V229, V230):
+    for path in (V228, V229, V230, V231):
         result = apply_script(db, path.read_text(encoding="utf-8"))
         assert result.returncode == 0, f"apply {path.name} failed: {result.stderr}"
     return db
@@ -275,14 +294,15 @@ def bind(db: str, claim_id: str, job_id: str = "job-1", role: str = "devops"):
 
 def record_atomic_outcome(db: str, c: dict[str, str], job_id: str = "job-1",
                           outcome_type: str = "completed", summary: str = "done",
-                          suggested_role: str | None = None) -> tuple[str, str]:
+                          suggested_role: str | None = None,
+                          evidence: str = '{"matched":1}') -> tuple[str, str]:
     suggested = "null" if suggested_role is None else f"'{suggested_role}'"
     row = psql(db, f"""
         select outcome_id || '|' || coalesce(followup_id::text, '')
           from resolution.work_request_outcome_record_with_followup(
             '{c["request_id"]}'::uuid, '{c["claim_id"]}'::uuid, '{job_id}',
             '{c["role"]}', '{outcome_type}', '{summary}',
-            '{{"matched":1}}'::jsonb, {suggested}
+            '{evidence}'::jsonb, {suggested}
           )
     """)
     assert row, "expected an outcome row"
@@ -378,6 +398,88 @@ def test_completed_outcome_creates_one_outcome_and_one_linked_followup(migrated)
         select count(*) from resolution.work_request_edge
          where metadata->>'outcome_id' = '{outcome_id}'
     """) == "1"
+
+
+def test_followup_context_includes_source_outcome_evidence_and_live_urls(migrated):
+    request_id = insert_request(migrated, role="devops")
+    c = claim(migrated, role="devops")
+    bind(migrated, c["claim_id"], role="devops")
+    list_url = "http://localhost:3101/api/work-requests?status=CANCELLED"
+    detail_url = "http://localhost:3101/api/work-requests/468aa85c-8b75-44ea-885f-2d5ca9dfdcf2"
+    nested_url = "https://example.test/reports/parity"
+    evidence = (
+        '{"counts":{"matched":4,"mismatched":0},"list_url":"' + list_url
+        + '","detail_url":"' + detail_url
+        + '","nested":{"report_url":"' + nested_url + '"}}'
+    )
+    outcome_id, followup_id = record_atomic_outcome(
+        migrated, c, summary="Parity check clean: 4 matched.",
+        suggested_role="reviewer", evidence=evidence,
+    )
+    assert outcome_id and followup_id
+
+    assert psql(migrated, f"""
+        select (context->>'source_outcome_id') || '|' ||
+               (context->>'source_work_request_id') || '|' ||
+               (context->>'source_outcome_role') || '|' ||
+               (context->>'source_outcome_type') || '|' ||
+               (context->>'source_outcome_summary')
+          from resolution.work_request where id='{followup_id}'
+    """) == f"{outcome_id}|{request_id}|devops|completed|Parity check clean: 4 matched."
+    assert psql(migrated, f"""
+        select context->'source_outcome_evidence' = '{evidence}'::jsonb
+          from resolution.work_request where id='{followup_id}'
+    """) == "t"
+    assert psql(migrated, f"""
+        select jsonb_array_length(context->'live_urls')
+          from resolution.work_request where id='{followup_id}'
+    """) == "3"
+    assert psql(migrated, f"""
+        select (context->'live_urls' ? '{list_url}') || '|' ||
+               (context->'live_urls' ? '{detail_url}') || '|' ||
+               (context->'live_urls' ? '{nested_url}')
+          from resolution.work_request where id='{followup_id}'
+    """) == "true|true|true"
+
+
+def test_followup_prompt_renders_source_outcome_evidence_and_live_urls_end_to_end(migrated):
+    request_id = insert_request(migrated, role="devops")
+    c = claim(migrated, role="devops")
+    bind(migrated, c["claim_id"], role="devops")
+    list_url = "http://localhost:3101/api/work-requests?status=CANCELLED"
+    detail_url = "http://localhost:3101/api/work-requests/468aa85c-8b75-44ea-885f-2d5ca9dfdcf2"
+    evidence = json.dumps({
+        "list_url": list_url,
+        "detail_url": detail_url,
+        "counts": {"matched": 4, "mismatched": 0, "unreadable": 0},
+    })
+    outcome_id, followup_id = record_atomic_outcome(
+        migrated, c, summary="Parity check clean: 4 matched.",
+        suggested_role="reviewer", evidence=evidence,
+    )
+    assert outcome_id and followup_id
+
+    row = psql(migrated, """
+        select row_to_json(t)::text from (
+          select claim_id, request_id, role, title, description, context,
+                 constraints, request_kind, prior_business_status, lease_expires_at
+            from resolution.work_request_claim_next('reviewer', 900)
+        ) t
+    """)
+    followup_claim = json.loads(row)
+    assert followup_claim["request_id"] == followup_id
+
+    sys.path.insert(0, str(REPO_ROOT / "python"))
+    from tackle import workrequest_lane as lane
+
+    prompt = lane.build_prompt("reviewer", followup_claim)
+    assert f"Source outcome: {outcome_id}" in prompt
+    assert "Source outcome summary: Parity check clean: 4 matched." in prompt
+    assert "Source outcome evidence:" in prompt
+    assert '"matched": 4' in prompt
+    assert "Live URLs:" in prompt
+    assert f"- {list_url}" in prompt
+    assert f"- {detail_url}" in prompt
 
 
 def test_self_role_followup_is_suppressed_for_completed_attestation(migrated):

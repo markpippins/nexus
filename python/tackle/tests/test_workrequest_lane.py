@@ -122,6 +122,36 @@ def test_build_prompt_accepts_dict_context():
     assert "Objective: dict objective" in prompt
 
 
+def test_build_prompt_renders_source_outcome_evidence_and_live_urls():
+    list_url = "http://localhost:3101/api/work-requests?status=CANCELLED"
+    detail_url = "http://localhost:3101/api/work-requests/468aa85c-8b75-44ea-885f-2d5ca9dfdcf2"
+    prompt = lane.build_prompt(
+        "reviewer",
+        claim_row(
+            context={
+                "objective": "Review parity result from source outcome.",
+                "source_outcome_id": "outcome-1",
+                "source_outcome_summary": "Parity check clean: 4 matched.",
+                "source_outcome_evidence": {
+                    "list_url": list_url,
+                    "detail_url": detail_url,
+                    "counts": {"matched": 4, "mismatched": 0},
+                },
+                "live_urls": [list_url, detail_url],
+            }
+        ),
+    )
+
+    assert "Source outcome: outcome-1" in prompt
+    assert "Source outcome summary: Parity check clean: 4 matched." in prompt
+    assert "Source outcome evidence:" in prompt
+    assert '"matched": 4' in prompt
+    assert "Live URLs:" in prompt
+    assert f"- {list_url}" in prompt
+    assert f"- {detail_url}" in prompt
+    assert prompt.count(f"- {list_url}") == 1
+
+
 def test_tick_claims_and_dispatches_with_job_binding():
     conn = make_conn(claim=claim_row())
     calls = []

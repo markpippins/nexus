@@ -197,6 +197,18 @@ KNOWN_UNVERIFIABLE = {
     # anywhere the guard audits.
     ("sql/V228__workrequest_lane_claim_outcome.sql",
      "resolution.work_request_outcome_type"),
+    # V233/V234 (and their tests) target WorkRequest tables that are live in
+    # the `nexus` database but absent from the ci-bootstrap dump the tier seeds
+    # from, same as V228 above. The conflict targets are primary keys created
+    # by the migrations. Retire these pins when the dump vintage includes them.
+    ("sql/V233__workrequest_dead_letter.sql",
+     "resolution.work_request_dead_letter"),
+    ("sql/V234__workrequest_requeue_support.sql",
+     "resolution.work_request_dead_letter"),
+    ("bin/tests/test_v233_workrequest_dead_letter.py",
+     "tackle.workrequest_lane"),
+    ("bin/tests/test_v234_workrequest_requeue.py",
+     "tackle.workrequest_lane"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}

@@ -140,6 +140,16 @@ def _context_of(claim: dict) -> dict:
     return {}
 
 
+def _json_value(value: Any) -> Any:
+    """Decode a JSON string field when present; keep raw values otherwise."""
+    if isinstance(value, str) and value.strip():
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            pass
+    return value
+
+
 def build_prompt(role: str, claim: dict) -> str:
     """Build the compact role prompt for one claimed WorkRequest."""
     request_id = str(claim.get("request_id") or "")
@@ -148,6 +158,19 @@ def build_prompt(role: str, claim: dict) -> str:
     description = str(claim.get("description") or "").strip()
     ctx = _context_of(claim)
     objective = str(ctx.get("objective") or description or title).strip()
+    source_outcome_id = str(ctx.get("source_outcome_id") or "").strip()
+    source_outcome_summary = str(ctx.get("source_outcome_summary") or "").strip()
+    source_outcome_evidence = _json_value(ctx.get("source_outcome_evidence"))
+    live_urls: list[str] = []
+    raw_live_urls = _json_value(ctx.get("live_urls"))
+    candidates = list(raw_live_urls) if isinstance(raw_live_urls, (list, tuple)) else []
+    candidates.extend([ctx.get("list_url"), ctx.get("detail_url")])
+    for value in candidates:
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith(("http://", "https://")) and text not in live_urls:
+                live_urls.append(text)
+    has_source_evidence = source_outcome_evidence not in (None, "", {}, [])
     acceptance = ctx.get("acceptance_criteria")
     acceptance_text = (
         json.dumps(acceptance, indent=2, sort_keys=True)
@@ -155,12 +178,7 @@ def build_prompt(role: str, claim: dict) -> str:
         else "(no explicit acceptance criteria; follow the description)"
     )
     request_kind = str(claim.get("request_kind") or "").strip()
-    raw_constraints = claim.get("constraints")
-    if isinstance(raw_constraints, str) and raw_constraints.strip():
-        try:
-            raw_constraints = json.loads(raw_constraints)
-        except json.JSONDecodeError:
-            pass
+    raw_constraints = _json_value(claim.get("constraints"))
 
     lines = [
         f"You are running as the {role} role for one WorkRequest.",
@@ -172,6 +190,23 @@ def build_prompt(role: str, claim: dict) -> str:
     ]
     if request_kind:
         lines.append(f"Request kind: {request_kind}")
+    if source_outcome_id or source_outcome_summary or has_source_evidence or live_urls:
+        lines.append("")
+        if source_outcome_id:
+            lines.append(f"Source outcome: {source_outcome_id}")
+        if source_outcome_summary:
+            lines.append(f"Source outcome summary: {source_outcome_summary}")
+        if has_source_evidence:
+            lines.append("Source outcome evidence:")
+            if isinstance(source_outcome_evidence, str):
+                lines.append(source_outcome_evidence)
+            else:
+                lines.append(
+                    json.dumps(source_outcome_evidence, indent=2, sort_keys=True)
+                )
+        if live_urls:
+            lines.append("Live URLs:")
+            lines.extend(f"- {url}" for url in live_urls)
     if raw_constraints:
         lines.extend([
             "Constraints:",

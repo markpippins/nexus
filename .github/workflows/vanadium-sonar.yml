@@ -235,6 +235,7 @@ jobs:
             python/tackle/tests/test_scheduler_probe.py \
             python/tackle/tests/test_intent_requirement_promote.py \
             python/tackle/tests/test_workrequest_lane.py \
+            python/tackle/tests/test_execution_read_payload_parity.py \
             --cov=tackle.agent_scheduler_runner \
             --cov=tackle.intent_requirement_promote \
             --cov=tackle.workrequest_lane \
