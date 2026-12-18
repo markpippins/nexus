@@ -213,6 +213,14 @@ KNOWN_UNVERIFIABLE = {
     # reuses its dead-letter upsert; same vintage gap as V233/V234 above.
     ("sql/V235__workrequest_durable_blocking.sql",
      "resolution.work_request_dead_letter"),
+    # V237 (Campaign 4) targets WorkRequest revision/evidence tables that
+    # are live in the `nexus` database (migration applied) but absent from
+    # the ci-bootstrap dump the tier seeds from, same as V233/V234/V235.
+    # The conflict targets are the UNIQUE constraints defined by V237 itself.
+    ("sql/V237__workrequest_revision_refinement.sql",
+     "resolution.work_request_revision"),
+    ("sql/V237__workrequest_revision_refinement.sql",
+     "resolution.work_request_evidence"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
