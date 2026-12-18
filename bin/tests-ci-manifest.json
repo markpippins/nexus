@@ -26,6 +26,7 @@
       "test_v234_workrequest_requeue.py",
       "test_v235_workrequest_blocking.py",
       "test_v236_workrequest_decision_ticket.py",
+      "test_v237_workrequest_revision_refinement.py",
       "test_roles_registry_parity.py",
       "test_verify_roles_transitional.py"
     ],
