@@ -240,3 +240,10 @@ After Campaign 7, the Planner should be able to originate the next batch of camp
 | 5 | Shared concurrency admission governor | Fragmented controls; duplicate timers | Saturation queue test + per-dimension limits | 3–5 d |
 | 6 | Recursive budgets and cycle protection | Unbounded amplification | Bounded fan-out + resumable exhaustion proof | 3–5 d |
 | 7 | Recovery, observability, adversarial hardening, proof | Stale registry; no recovery/proof | Killed-harness recovery + full collaborative proof | 4–7 d |
+
+## Execution status (2026-12-18)
+
+- Campaigns 1–6 are implemented and merged (V235 durable blocking, V236 decision ticket, V237 revision refinement, V238 admission governor, V239 recursive budgets; PRs #1278, #1279, #1280, #1283, #1284).
+- Campaign 7: V240 recovery sweep, observability views/CLI, claimant fencing, adversarial tests, and verifier implemented in PR #1285 (worktree `campaign7-recovery-proof`). Scoped WorkRequest `e7dee233-bee1-4242-afca-0163a08f1b1f`; ratified model with owner amendment `b96ed196-395d-4750-94e2-9c469a60b78f`.
+- Campaign 7 live local collaborative proof passed its verifier (`passed=true`); proof record `f7e217a4-7718-435e-888b-9e1ca4a73844`. Source Engineer WorkRequest `a4097d8b-50aa-4447-9ae3-0c655b6ca9e2`, decision WorkRequest `65b6161e-6eef-4dd0-acc5-f25f528feb3c`, decision ticket `673f5c51-1713-4839-b2e7-092d2b760a91`, decision receipt `f08d5eef-634e-4071-bf38-8b877b479345`, refinement revision `e6734560-9b55-48a4-a971-7f3ba469e8e5`, recovery sweep `048bbdbc-06cc-4df8-ae74-d2a7e83aa8c2`, Tester attestation WorkRequest `f437b73c-355e-41c0-95b2-f2faf475f9e6`.
+- V240 is applied locally; vanadium replication awaits R9 approval after merge.
