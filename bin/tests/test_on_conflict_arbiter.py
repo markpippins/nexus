@@ -230,6 +230,17 @@ KNOWN_UNVERIFIABLE = {
      "resolution.work_request_dead_letter"),
     ("bin/tests/test_v238_workrequest_admission_governor.py",
      "resolution.admission_limit"),
+    # V239 (Campaign 6) adds lineage/budget tables that are live in `nexus`
+    # but absent from the ci-bootstrap dump the tier seeds from, same
+    # vintage gap as V233/V234/V235/V237/V238 above.
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget_ledger"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget_limit"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_lineage"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
