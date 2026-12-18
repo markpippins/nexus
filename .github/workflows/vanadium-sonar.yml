@@ -230,15 +230,20 @@ jobs:
           # first scan failed exactly there, before collecting a test). The
           # tests themselves are hermetic — no connection is opened.
           python3 -c "import psycopg2" 2>/dev/null || python3 -m pip install --break-system-packages "psycopg2-binary>=2.9,<3.0"
+          # planner.py imports planner_mcp_server at module scope, which needs mcp;
+          # the planner build-plan suite imports planner for its emit-path tests.
+          python3 -c "import mcp" 2>/dev/null || python3 -m pip install --break-system-packages "mcp>=1.0,<2.0"
           PYTHONPATH=python python3 -m pytest \
             python/tackle/tests/test_scheduler_runner.py \
             python/tackle/tests/test_scheduler_probe.py \
             python/tackle/tests/test_intent_requirement_promote.py \
             python/tackle/tests/test_workrequest_lane.py \
             python/tackle/tests/test_execution_read_payload_parity.py \
+            python/tackle/tests/test_planner_build_plan.py \
             --cov=tackle.agent_scheduler_runner \
             --cov=tackle.intent_requirement_promote \
             --cov=tackle.workrequest_lane \
+            --cov=tackle.planner_build_plan \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-tackle.xml ]; then
