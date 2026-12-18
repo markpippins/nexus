@@ -12,15 +12,17 @@
  * testable without a database.
  */
 
-import { pool } from "./db";
-
 export type QueryFn = (
   text: string,
   values?: unknown[]
 ) => Promise<{ rows: any[] }>;
 
-const defaultQuery: QueryFn = (text, values) =>
-  pool.query(text, values as any[]);
+// Lazy db load keeps this module importable by DB-free tsx test scripts (the
+// freebuff-admission pattern: pure module, no top-level connection clients).
+const defaultQuery: QueryFn = async (text, values) => {
+  const { pool } = await import("./db");
+  return pool.query(text, values as any[]);
+};
 
 export const CAPACITY_ADMISSION_SQL =
   "SELECT allowed, denied_dimension, denied_key, limit_value, active_count, reason, event_id " +

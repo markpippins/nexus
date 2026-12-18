@@ -427,7 +427,8 @@ jobs:
             --include=src/agy-cli.ts \
             --include=src/terminal.ts \
             --include=src/tester-attestation.ts \
-            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts && npx tsx tests/tester-attestation.test.ts'
+            --include=src/capacity-admission.ts \
+            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts && npx tsx tests/tester-attestation.test.ts && npx tsx tests/capacity-admission.test.ts'
           cd ../..
           if [ ! -s coverage/harness-raw/lcov.info ]; then
             echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
