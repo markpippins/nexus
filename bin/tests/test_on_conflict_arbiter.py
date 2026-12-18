@@ -241,6 +241,11 @@ KNOWN_UNVERIFIABLE = {
      "resolution.work_request_budget_limit"),
     ("sql/V239__workrequest_recursive_budgets.sql",
      "resolution.work_request_lineage"),
+    # V240 (Campaign 7) adds recovery-event storage that is live in `nexus`
+    # but absent from the ci-bootstrap dump the tier seeds from, same
+    # vintage gap as V233/V234/V235/V237/V238/V239 above.
+    ("sql/V240__workrequest_recovery_observability.sql",
+     "resolution.work_request_recovery_event"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
