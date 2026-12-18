@@ -209,6 +209,10 @@ KNOWN_UNVERIFIABLE = {
      "tackle.workrequest_lane"),
     ("bin/tests/test_v234_workrequest_requeue.py",
      "tackle.workrequest_lane"),
+    # V235 (Campaign 2) likewise replaces work_request_claim_release and
+    # reuses its dead-letter upsert; same vintage gap as V233/V234 above.
+    ("sql/V235__workrequest_durable_blocking.sql",
+     "resolution.work_request_dead_letter"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
