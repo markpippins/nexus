@@ -40,6 +40,7 @@ lives beside its incumbent and is cut over only behind a contract gate.
 | Area | File | Purpose |
 |---|---|---|
 | Shared write-cutover compare | `moleculer/tools/shadow_write.py`, `CUTOVER-WRITES.md` | Spec-driven A/B + shadow write comparison with cleanup, normalization, and fail-fast reports (follow-up 2). |
+| CI twin matrix | `.github/workflows/broker-e2e.yml`, `bin/tests/test_moleculer_followup_guards.py` | `moleculer-twins` matrix runs all 25 Jest twins, including `search` (follow-up 3). |
 | Shared canary harness | `moleculer/tools/canary_harness.py` | Discover twins from `ports.yaml`, run each app's canary script, write one JSON report (follow-up 4). |
 | Shared dispatch helper | `moleculer/shared/dispatch.ts`, `moleculer/tools/sync_dispatch_express.py` | Canonical dispatch-through-Express source; `--check` guards byte-identical copies in every twin (follow-up 5). |
 | Cutover preconditions | `moleculer/cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md` | Per-twin excluded-subsystem owners and standard cutover gates (follow-up 6). |

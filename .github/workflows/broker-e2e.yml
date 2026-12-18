@@ -579,12 +579,12 @@ jobs:
 
   # ── Every moleculer jest twin ───────────────────────────────────────────────
   #
-  # All moleculer twins that ship a hermetic jest suite run here: 24 apps, one
-  # matrix leg each. nexus-broker has its own broker-e2e job below; search is
-  # excluded until its documented failing suite (moleculer/search/ISSUES.md) is
-  # fixed. bin/tests/test_moleculer_followup_guards.py fails when a twin with a
-  # jest `npm test` script is missing from this matrix (or when the matrix names
-  # an app that has no test script).
+  # All moleculer twins that ship a hermetic jest suite run here: 25 apps, one
+  # matrix leg each, including search (its suite became green — 75/75 across 5
+  # suites on 2026-12-18; history in moleculer/search/ISSUES.md). nexus-broker
+  # has its own broker-e2e job below. bin/tests/test_moleculer_followup_guards.py
+  # fails when a twin with a jest `npm test` script is missing from this matrix
+  # (or when the matrix names an app that has no test script).
   #
   # Hermetic, deliberately: the suites mock db modules and drive the real
   # Express app through supertest, so — unlike the broker job above — this
@@ -602,7 +602,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [aegis, assembly, cascade, conduit, draft, execution, harness, kernel, knowledge, lilac, nebula, peb, peb-kernel, prompt-sync, resolution, role-memory, semantics, shrapnel, solscript, substance, tackle, timeclock, voyager, wind]
+        service: [aegis, assembly, cascade, conduit, draft, execution, harness, kernel, knowledge, lilac, nebula, peb, peb-kernel, prompt-sync, resolution, role-memory, search, semantics, shrapnel, solscript, substance, tackle, timeclock, voyager, wind]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
