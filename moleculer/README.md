@@ -44,6 +44,7 @@ lives beside its incumbent and is cut over only behind a contract gate.
 | Shared dispatch helper | `moleculer/shared/dispatch.ts`, `moleculer/tools/sync_dispatch_express.py` | Canonical dispatch-through-Express source; `--check` guards byte-identical copies in every twin (follow-up 5). |
 | Cutover preconditions | `moleculer/cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md` | Per-twin excluded-subsystem owners and standard cutover gates (follow-up 6). |
 | Next-wave assessment | `NEXT-WAVE.md` | Remaining unported services ranked by cutover value (follow-up 8). |
+| Mesh/registry candidate scope | `MESH-REGISTRY-CANDIDATE.md` | Cutover gap, proposed actions/events/port, and open questions for the bin-only mesh/registry capabilities (`mesh-register`, `mesh-monitor`, `mesh-reconcile`, `heartbeat-sidecar`). |
 | Benchmark | `moleculer/tools/benchmark_twin.py`, `benchmarks/2026-12-17-peb-kernel.md` | Twin vs incumbent latency/RSS comparison and the first measured baseline (follow-up 9). |
 | Incumbent retirement | `INCUMBENT-RETIREMENT.md` | Steps to retire an incumbent after cutover (follow-up 10). |
 | Synthetic canary monitor | `moleculer/tools/canary_monitor.py`, `CANARY-MONITOR.md`, `moleculer/tools/systemd/` | Scheduled parity sweep with JSONL history and systemd templates (follow-up 11). |
