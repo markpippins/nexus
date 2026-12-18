@@ -92,6 +92,7 @@ import {
   safeRecordJobStart,
 } from "./job-registry";
 import { bindWorkRequestClaim } from "./workrequest-claims";
+import { checkCapacityAdmission } from "./capacity-admission";
 
 const execFileAsync = promisify(execFile);
 
@@ -1328,6 +1329,56 @@ app.post("/run-direct", async (req, res) => {
         error: `work_dir must resolve under an allowed work root (${WORK_ROOTS.join(":")})`,
       });
     }
+    // ── Shared concurrency admission governor (V238) ─────────────
+    // One SQL authority across every harness path; /run-direct must not
+    // bypass the limits enforced at WorkRequest claim time. A denial is a
+    // queue outcome distinct from a failed attempt: return 429 capacity_denied
+    // before the claim binds, registers a job, or spawns a child.
+    const subjectClaimId = (
+      work_request_claim_id !== undefined &&
+      work_request_claim_id !== null &&
+      String(work_request_claim_id).trim() !== ""
+    ) ? String(work_request_claim_id).trim() : null;
+    const capacityAdmission = await checkCapacityAdmission({
+      role,
+      providerModel: effectiveModel ?? null,
+      claimId: subjectClaimId,
+    });
+    if (!capacityAdmission.ok) {
+      await log(
+        "warn",
+        `run-direct job=${jobId} role=${role} — capacity denied: ${capacityAdmission.dimension ?? "unknown"} (${capacityAdmission.reason})`
+      );
+      await emitEvent({
+        event_type: "admission.denied",
+        source: `harness-srv.run-direct.${channel}`,
+        aggregate_type: "harness_job",
+        aggregate_id: jobId,
+        payload: {
+          role,
+          channel,
+          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
+          reason: capacityAdmission.reason,
+          dimension: capacityAdmission.dimension,
+          dimension_key: capacityAdmission.dimension_key,
+        },
+        actor_type: "system",
+      });
+      return res.status(capacityAdmission.status).json({
+        job_id: jobId,
+        error: capacityAdmission.code,
+        outcome: capacityAdmission.outcome,
+        admission: {
+          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
+          reason: capacityAdmission.reason,
+          dimension: capacityAdmission.dimension,
+          dimension_key: capacityAdmission.dimension_key,
+          limit: capacityAdmission.limit,
+          active: capacityAdmission.active,
+        },
+      });
+    }
+
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
 

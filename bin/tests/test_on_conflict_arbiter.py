@@ -221,6 +221,15 @@ KNOWN_UNVERIFIABLE = {
      "resolution.work_request_revision"),
     ("sql/V237__workrequest_revision_refinement.sql",
      "resolution.work_request_evidence"),
+    # V238 (Campaign 5) adds resolution.admission_limit and reuses the
+    # existing dead-letter upsert; both are live in `nexus` but absent from
+    # the ci-bootstrap dump the tier seeds from, same vintage gap.
+    ("sql/V238__workrequest_admission_governor.sql",
+     "resolution.admission_limit"),
+    ("sql/V238__workrequest_admission_governor.sql",
+     "resolution.work_request_dead_letter"),
+    ("bin/tests/test_v238_workrequest_admission_governor.py",
+     "resolution.admission_limit"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}

@@ -28,6 +28,8 @@
 export const ADMISSION_OUTCOME = {
   /** Generic umbrella outcome emitted on the cascade event + response. */
   ADMISSION_DENIED: "ADMISSION_DENIED",
+  /** Shared admission governor denied capacity (V238); queued, not failed. */
+  CAPACITY_DENIED: "CAPACITY_DENIED",
   /** Role's config bundles exist but all are is_active=0 (revoked). */
   ROLE_REVOKED: "ROLE_REVOKED",
   /** Role's config bundles are active but outside valid_from/valid_to. */

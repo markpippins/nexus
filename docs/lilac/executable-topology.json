@@ -4,11 +4,11 @@
     "canonical_schema": "resolution",
     "canonical_surface_owner_staged": "typescript/lilac-srv/src/repository.ts",
     "drift_contract": "`--check` compares the code-derived topology (surfaces, writers, readers, violations, overlaps, retired surfaces, coverage) and, only when the runtime probe is available, the service unit/port set. Per-service pid and invocation_id are observations and are never compared.",
-    "generated_at": "2026-12-18T03:58:35+00:00",
+    "generated_at": "2026-12-18T13:02:00+00:00",
     "generator": "bin/lilac-topology-inventory.py",
     "parent_plan": "8261639",
     "plan": "8261667",
-    "runtime_probe": "unavailable"
+    "runtime_probe": "available"
   },
   "canonical_ownership": {
     "owner": "python/conduit/lilac.py",
