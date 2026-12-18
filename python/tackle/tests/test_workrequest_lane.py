@@ -393,3 +393,45 @@ def test_scheduler_runner_isolates_lane_tick_failure(monkeypatch):
 
     assert summary["errors"] == 1
     assert "lane unavailable" in summary["items"][0]["error"]
+
+
+def test_tick_exits_already_running_when_advisory_lock_is_held():
+    def handler(sql, params):
+        if "pg_try_advisory_lock" in sql:
+            return [(False,)], ["acquired"]
+        return [], []
+
+    conn = FakeConn(handler)
+    calls = []
+    summary = lane.tick(
+        conn,
+        lanes=[{"role": "devops", "enabled": True}],
+        http_post=lambda url, payload: calls.append(payload) or (202, {"job_id": "x"}),
+    )
+
+    assert summary["already_running"] is True
+    assert summary["claimed"] == 0
+    assert calls == []
+    assert not any("work_request_claim_next" in c[0] for c in conn.executed)
+
+
+def test_dispatch_capacity_denied_is_a_queue_outcome_not_an_error():
+    conn = make_conn(claim=claim_row())
+
+    summary = lane.tick(
+        conn,
+        lanes=[{"role": "devops", "enabled": True}],
+        http_post=lambda *_: (429, {
+            "error": "capacity_denied",
+            "outcome": "CAPACITY_DENIED",
+            "admission": {"dimension": "global", "limit": 2, "active": 2},
+        }),
+    )
+
+    assert summary["claimed"] == 1
+    assert summary["dispatched"] == 0
+    assert summary["queued"] == 1
+    assert summary["errors"] == 0
+    releases = [c for c in conn.executed if "work_request_claim_release" in c[0]]
+    assert releases
+    assert releases[0][1] == ("11111111-1111-4111-8111-111111111111", "capacity_denied")

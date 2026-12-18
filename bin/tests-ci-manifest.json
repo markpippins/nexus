@@ -12,7 +12,7 @@
       "test_v217_representation_bindings.py",
       "test_v217_escalates_to_cleanup.py",
       "test_v218_assessment_family.py",
-   "test_v219_request_kind_migration.py",
+      "test_v219_request_kind_migration.py",
       "test_v220_work_request_links_migration.py",
       "test_v221_ac11_cutover.py",
       "test_v222_requirements_port.py",
@@ -27,6 +27,7 @@
       "test_v235_workrequest_blocking.py",
       "test_v236_workrequest_decision_ticket.py",
       "test_v237_workrequest_revision_refinement.py",
+      "test_v238_workrequest_admission_governor.py",
       "test_roles_registry_parity.py",
       "test_verify_roles_transitional.py"
     ],

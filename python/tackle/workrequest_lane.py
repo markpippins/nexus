@@ -84,6 +84,15 @@ RELEASE_CLAIM_SQL = """
     SELECT resolution.work_request_claim_release(%s::uuid, %s)
 """
 
+# Single-flight advisory lock shared by every tick caller (both the lane timer
+# and the agent-scheduler timer). Session-scoped: the holder unlocks in finally.
+TICK_LOCK_SQL = (
+    "SELECT pg_try_advisory_lock(hashtext('tackle.workrequest_lane.tick')) AS acquired"
+)
+TICK_UNLOCK_SQL = (
+    "SELECT pg_advisory_unlock(hashtext('tackle.workrequest_lane.tick'))"
+)
+
 # Context keys that may name a registered Tackle task for this WorkRequest.
 # The task supplies the instructions and acceptance contract; the
 # WorkRequest supplies the subject, objective, and evidence.
@@ -499,6 +508,19 @@ def dispatch_claim(
         release_claim(conn, claim_id, "launch_failed")
         return {"status": "error", "claim_id": claim_id, "error": str(exc)}
 
+    # Shared admission governor denied capacity: this is a queue outcome, not
+    # a failed launch. Release without consuming an attempt or dead-lettering.
+    if status == 429 or (isinstance(body, dict) and body.get("error") == "capacity_denied"):
+        release_claim(conn, claim_id, "capacity_denied")
+        return {
+            "status": "queued",
+            "reason": "capacity_denied",
+            "claim_id": claim_id,
+            "request_id": str(claim.get("request_id") or ""),
+            "http_status": status,
+            "detail": body.get("admission") if isinstance(body, dict) else None,
+        }
+
     if status not in (200, 202) or not isinstance(body, dict) or not body.get("job_id"):
         detail = body.get("error") if isinstance(body, dict) else str(body)
         release_claim(conn, claim_id, "launch_failed")
@@ -517,6 +539,29 @@ def dispatch_claim(
     }
 
 
+def acquire_tick_lock(conn) -> bool:
+    """Try the single-flight tick advisory lock.
+
+    A fake cursor with no returned rows is treated as acquired so hermetic
+    tests do not need to model PostgreSQL advisory locks.
+    """
+    try:
+        rows = _query_dicts(conn, TICK_LOCK_SQL)
+    except Exception as exc:  # noqa: BLE001 — missing function on old DB must not stop tick
+        _log.warning("tick advisory lock unavailable, continuing unlocked: %s", exc)
+        return True
+    if not rows:
+        return True
+    return bool(rows[0].get("acquired"))
+
+
+def release_tick_lock(conn) -> None:
+    try:
+        _query_dicts(conn, TICK_UNLOCK_SQL)
+    except Exception:  # noqa: BLE001 — best effort unlock before close
+        pass
+
+
 def tick(
     conn,
     *,
@@ -525,15 +570,43 @@ def tick(
     now: datetime | None = None,
     harness_url: str | None = None,
 ) -> dict[str, Any]:
-    """One scheduled lane tick: recover stale claims, claim, and dispatch."""
+    """One scheduled lane tick: recover stale claims, claim, and dispatch.
+
+    Takes a PostgreSQL advisory lock so the two 1-minute timers (lane and
+    agent-scheduler) cannot run overlapping claim ticks. A second concurrent
+    tick exits cleanly with ``already_running`` true.
+    """
     summary: dict[str, Any] = {
         "recovered": 0,
         "claimed": 0,
         "dispatched": 0,
+        "queued": 0,
         "errors": 0,
+        "already_running": False,
         "items": [],
     }
 
+    if not acquire_tick_lock(conn):
+        summary["already_running"] = True
+        _log.info("WorkRequest lane tick skipped: another tick holds the lock")
+        return summary
+    try:
+        _tick_locked(conn, summary, lanes=lanes, http_post=http_post,
+                     now=now, harness_url=harness_url)
+    finally:
+        release_tick_lock(conn)
+    return summary
+
+
+def _tick_locked(
+    conn,
+    summary: dict[str, Any],
+    *,
+    lanes: list[dict[str, Any]] | None = None,
+    http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
+    now: datetime | None = None,
+    harness_url: str | None = None,
+) -> None:
     recovered = recover_claims(conn, now=now)
     summary["recovered"] = len(recovered)
     if recovered:
@@ -573,6 +646,13 @@ def tick(
                 "dispatched WorkRequest %s to harness job %s (claim=%s)",
                 claim.get("request_id"), result.get("job_id"), claim.get("claim_id"),
             )
+        elif result.get("status") == "queued":
+            summary["queued"] += 1
+            summary["items"].append({"action": "queued", "role": role, **result})
+            _log.info(
+                "WorkRequest %s queued for role=%s: %s (claim=%s)",
+                claim.get("request_id"), role, result.get("reason"), claim.get("claim_id"),
+            )
         else:
             summary["errors"] += 1
             summary["items"].append({"action": "error", "role": role, **result})
@@ -581,7 +661,6 @@ def tick(
                 claim.get("request_id"), role, result.get("error"),
             )
 
-    return summary
 
 
 def _setup_logging() -> None:
