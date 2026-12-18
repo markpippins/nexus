@@ -49,7 +49,7 @@ yarn.lock
 !typescript/nebula-mcp/package-lock.json
 
 # Framework-specific
-.angular/
+.ui/
 .next/
 .cache/
 
@@ -86,9 +86,9 @@ docs/HISTORY/
 .receipts/
 
 # Separate/standalone repos checked out inside the nexus tree (never tracked here)
-angular/application-host/
-angular/atlas-ui/
-angular/nebula-operations-ui/
+ui/application-host/
+ui/atlas-ui/
+ui/nebula-operations-ui/
 
 # Local backup artifacts (timestamped, generated)
 .atlas-backups/
@@ -137,7 +137,7 @@ python/util/transcript.txt
 python/util/transcript.txt.clean
 magnets/
 .directory
-angular/.directory
+ui/.directory
 *.ts.backup
 *.ts.new
 

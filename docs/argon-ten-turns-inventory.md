@@ -164,9 +164,9 @@ the status of its deliverable *in this worktree*.
 
 ### T4 — UI absorption into `throttler-ui` (`:268`–`:417`)
 
-Important qualification: `angular/throttler-ui` is a **submodule** pinned at
+Important qualification: `ui/throttler-ui` is a **submodule** pinned at
 `e54695a6a6455d1671e0c2ea36cbd7dcf1026f50` and is not checked out here, and
-`angular/atlas-ui` has no history in this repository. The `file:///…` paths the
+`ui/atlas-ui` has no history in this repository. The `file:///…` paths the
 turn cites for `atlas-ui` and `throttler-ui/src/...` therefore cannot be
 inspected. Statuses below mean "not started in this repository".
 
@@ -175,7 +175,7 @@ inspected. Statuses below mean "not started in this repository".
 | U1 | `:275`–`:292` | Five-layer inventory model (Concept / Representation / Asset / Instance Relation / Assessment) | Not started | Design only |
 | U2 | `:284`–`:290` | Keep `nebula.systems` and `registry.systems` distinct; bridge via `semantics.canonical_asset` + `asset_relation` | Not started | Design only |
 | U3 | `:290`–`:294` | Health as epistemic disagreement + freshness, not an averaged boolean | Not started | Design only |
-| U4 | `:316`–`:323` | Mechanic 1: SOLScript containment lenses replacing `childrenMap` collapse/explode | Not started | `angular/atlas-ui` absent from history; `throttler-ui` submodule not initialised |
+| U4 | `:316`–`:323` | Mechanic 1: SOLScript containment lenses replacing `childrenMap` collapse/explode | Not started | `ui/atlas-ui` absent from history; `throttler-ui` submodule not initialised |
 | U5 | `:325`–`:331` | Mechanic 2: Shift+Drag mutation guards through `SolScriptEvaluator` + `AuthorizedInvocationRequest` | Not started | Same |
 | U6 | `:332`–`:341` | Mechanic 3: epistemic shaders (`CONSENSUS_LIVE`, `AUTHORITY_CONFLICT`, `STALE_OBSERVATION`, `UNBOUND_ORPHAN`) | Not started | Same |
 | U7 | `:342`–`:349` | Mechanic 4: saved views as `ViewSpec` + `ReadSetSnapshot` | Not started | Same |
@@ -183,7 +183,7 @@ inspected. Statuses below mean "not started in this repository".
 | U9 | `:391` | Retire `nebula-operations-ui` first | Not assessable here | Path absent from `HEAD` |
 | U10 | `:392` | Absorb `nebula-control-plane` panels; `SystemsView` becomes `HierarchyNavigator & SsfTreeMutator` | Not started | `nebula-control-plane` is a submodule, not checked out |
 | U11 | `:393` | Absorb `nebula-ui` `SystemInfoComponent` as `Scd4DocumentInspector` | Not started | `nebula-ui` is a submodule, not checked out |
-| U12 | `:394`–`:398` | Port `barbie` tables into `UnifiedAssetCatalogTables` / `GestaltPressureTables` | Not started | `angular/barbie` present but not inspected |
+| U12 | `:394`–`:398` | Port `barbie` tables into `UnifiedAssetCatalogTables` / `GestaltPressureTables` | Not started | `ui/barbie` present but not inspected |
 | U13 | `:399` | Extract `atlas-ui` Three.js into `@nexus/atlas-webgl` | Not started | No such package in this worktree |
 | U14 | `:648` | Throttler-UI work routed to `layout-mechanic` | Done (routing) | Inbox decision recorded; no artifact expected |
 
@@ -287,8 +287,8 @@ submodule contents, `atlas-ui`); and every GitHub/host cleanup item in T8.
   port-adjacent, 75 out of scope).
 - Checked every cited repository path for existence at `f78443b45`; read the
   in-scope artifacts and the relevant V222/V221/test lines.
-- Confirmed `angular/throttler-ui` is a gitlink to `e54695a6…` (submodule,
-  uninitialised) and `angular/atlas-ui` has no history in this repository, so
+- Confirmed `ui/throttler-ui` is a gitlink to `e54695a6…` (submodule,
+  uninitialised) and `ui/atlas-ui` has no history in this repository, so
   T4's file paths are not inspectable here.
 - No database connection was opened, no query was run, and no migration —
   live, shared or throwaway — was applied.

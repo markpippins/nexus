@@ -19,10 +19,10 @@ pushd moleculer/search
 bun --hot run dev >> log/run.log &
 popd
 
-pushd web/angular/nebula
+pushd web/ui/nebula
 bun --hot run dev >> run.log &
 popd 
 
-pushd web/angular/throttler/dev
+pushd web/ui/throttler/dev
 bun --hot run start >> run.log &
 popd 

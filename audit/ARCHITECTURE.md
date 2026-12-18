@@ -20,7 +20,7 @@
 | `typescript/` | MCP servers, REST API servers, systemd-managed Node.js daemons |
 | `jvm/` | Spring Boot services (systemd), Quarkus/Helidon alternate runtimes, Ballerina |
 | `python/` | Event pipeline, cognitive runtime, harvest pipeline, TTS, vision LLM, bridge daemon |
-| `angular/` | Angular UI frontends (nebula-ui, nexus-console, conduit-ui, tackle-ui) |
+| `ui/` | Angular UI frontends (nebula-ui, nexus-console, conduit-ui, tackle-ui) |
 | `adonisjs/` | Broker-gateway-proxy (AdonisJS — active, not on critical path) |
 | `moleculer/` | Moleculer-based search service (active, not on critical path) |
 | `audit/` | Architecture, plans, inspections, specs, harvests, prompts, session records |

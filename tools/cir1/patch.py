@@ -71,7 +71,7 @@ def classify(path: str):
     if any(x in p for x in [
         "node_modules", "__pycache__", ".git",
         "package-lock.json", "package.json",
-        "/build/", "/target/", "/.angular/", "/.cache/",
+        "/build/", "/target/", "/.ui/", "/.cache/",
     ]):
         return ("BUILD", None)
     if p.endswith(".schema.json") or "/schema/" in p:

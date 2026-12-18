@@ -531,7 +531,7 @@
       "name": "Vision / duality UI promotion cards",
       "notes": "Display-only short ids must never be used as write keys.",
       "package": "W-C5",
-      "path": "angular/vision-ui + angular/duality-ui",
+      "path": "ui/vision-ui + ui/duality-ui",
       "runtime": "dormant",
       "surface": "read_model"
     },

@@ -10,13 +10,13 @@ Add a "bug" button to the far right of the nexus-console bottom bar that opens a
 
 ## Files Affected
 
-- `nexus/angular/nexus-console/src/bottom-bar/bottom-bar.component.ts` — add `bugClick` output
-- `nexus/angular/nexus-console/src/bottom-bar/bottom-bar.component.html` — add bug button at far right of action-buttons
-- `nexus/angular/nexus-console/src/app.component.ts` — wire dialog, add `openBugReportDialog()`, import dialog component
-- `nexus/angular/nexus-console/src/app.component.html` — add conditional `<app-bug-report-dialog>` rendering
-- `nexus/angular/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.ts` — **NEW** dialog component
-- `nexus/angular/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.html` — **NEW** dialog template
-- `nexus/angular/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.scss` — **NEW** dialog styles
+- `nexus/ui/nexus-console/src/bottom-bar/bottom-bar.component.ts` — add `bugClick` output
+- `nexus/ui/nexus-console/src/bottom-bar/bottom-bar.component.html` — add bug button at far right of action-buttons
+- `nexus/ui/nexus-console/src/app.component.ts` — wire dialog, add `openBugReportDialog()`, import dialog component
+- `nexus/ui/nexus-console/src/app.component.html` — add conditional `<app-bug-report-dialog>` rendering
+- `nexus/ui/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.ts` — **NEW** dialog component
+- `nexus/ui/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.html` — **NEW** dialog template
+- `nexus/ui/nexus-console/src/components/bug-report-dialog/bug-report-dialog.component.scss` — **NEW** dialog styles
 
 ## Acceptance Criteria
 

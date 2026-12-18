@@ -895,7 +895,7 @@ CONSUMERS: list[dict[str, Any]] = [
     {
         "id": "C-RD-08",
         "name": "Vision / duality UI promotion cards",
-        "path": "angular/vision-ui + angular/duality-ui",
+        "path": "ui/vision-ui + ui/duality-ui",
         "package": "W-C5",
         "mode": "reader",
         "surface": "read_model",

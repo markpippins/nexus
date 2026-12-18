@@ -6,7 +6,7 @@ Moleculer reimplementation of the DB Workbench API (`typescript/draft-srv`,
 implementations, one gate" discipline as `voyager`, `cascade`, and `kernel`.
 
 This is the port with the **livest caller** of any in the queue:
-`angular/data-explorer-ui` (`dbEngine.ts` via the `server.ts` proxy), which is
+`ui/data-explorer-ui` (`dbEngine.ts` via the `server.ts` proxy), which is
 under active development.
 
 | | incumbent | port |

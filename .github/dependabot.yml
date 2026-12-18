@@ -267,7 +267,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/barbie
+  directory: ui/barbie
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -277,7 +277,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/cascade-ui
+  directory: ui/cascade-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -287,7 +287,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/conduit-ui
+  directory: ui/conduit-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -297,7 +297,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/conduit-ui-legacy
+  directory: ui/conduit-ui-legacy
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -307,7 +307,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/execution-ui
+  directory: ui/execution-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -317,7 +317,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/nexus-console
+  directory: ui/nexus-console
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -327,7 +327,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/shared-react
+  directory: ui/shared-react
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -337,7 +337,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/shrapnel-ui
+  directory: ui/shrapnel-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -347,7 +347,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/surface-ui
+  directory: ui/surface-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0
@@ -357,7 +357,7 @@ updates:
       patterns:
       - "*"
 - package-ecosystem: npm
-  directory: angular/tackle-ui
+  directory: ui/tackle-ui
   schedule:
     interval: weekly
   open-pull-requests-limit: 0

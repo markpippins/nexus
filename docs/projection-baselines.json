@@ -5,7 +5,7 @@
   "projections": [
     {
       "name": "nexus-angular-readme",
-      "path": "angular/README.md",
+      "path": "ui/README.md",
       "sha256": "9db059ea9fa6da9646c1e6f60b4bfbba47778df6bd1eeec7c6d42b52323100f9"
     },
     {

@@ -160,4 +160,4 @@ To test the proxy end-to-end:
 
 - `spring/broker-gateway` - Upstream service being proxied
 - `spring/service-registry` - Service registry for registration
-- `web/angular/nexus` - Frontend UI that connects through this proxy
+- `web/ui/nexus` - Frontend UI that connects through this proxy

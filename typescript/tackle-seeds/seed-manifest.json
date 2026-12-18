@@ -2170,7 +2170,7 @@
       ]
     },
     {
-      "body_md": "## Verification Commands\n\n### MCP Server\n```bash\ncd nexus/typescript/conduit-mcp && npx tsc --noEmit\ncd nexus/typescript/conduit-mcp && npx vitest run\n```\n\n### Backend (LOSM)\n```bash\ncd nexus/python/ai/losm && source .venv/bin/activate && pytest\n```\n\n### UI (React)\n```bash\ncd nexus-ui/nexus-plurality-ui && npx tsc --noEmit\ncd nexus-ui/nexus-plurality-ui && npm run build\n```\n\n### Conduit UI (Angular)\n```bash\ncd nexus/angular/conduit-ui && npx ng build\n```\n\n### Chat Server\n```bash\ncd nexus/python/conduit && python3 agent_chat.py\n```",
+      "body_md": "## Verification Commands\n\n### MCP Server\n```bash\ncd nexus/typescript/conduit-mcp && npx tsc --noEmit\ncd nexus/typescript/conduit-mcp && npx vitest run\n```\n\n### Backend (LOSM)\n```bash\ncd nexus/python/ai/losm && source .venv/bin/activate && pytest\n```\n\n### UI (React)\n```bash\ncd nexus-ui/nexus-plurality-ui && npx tsc --noEmit\ncd nexus-ui/nexus-plurality-ui && npm run build\n```\n\n### Conduit UI (Angular)\n```bash\ncd nexus/ui/conduit-ui && npx ng build\n```\n\n### Chat Server\n```bash\ncd nexus/python/conduit && python3 agent_chat.py\n```",
       "mcp_tools": [],
       "roles": [
         "builder",

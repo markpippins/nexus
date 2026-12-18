@@ -94,7 +94,7 @@ Managed via `bin/start-nexus-services.sh` (68 units: backends, MCP servers, even
 
 ### 2.4 UI Fleet (25 Managed Consoles)
 
-Managed by `bin/start-nexus-uis.sh` (see [`angular/README.md`](angular/README.md) for framework breakdown across Angular 19–21 and React 19 + Vite):
+Managed by `bin/start-nexus-uis.sh` (see [`ui/README.md`](ui/README.md) for framework breakdown across Angular 19–21 and React 19 + Vite):
 - **3000s:** `duality-ui :3002` · `view-architect :3003` · `plurality-ui :3004` *(plus standalone `barbie :3010`)*
 - **4010s:** `nebula-control-plane :4014` · `conduit-ui-legacy :4015` · `monaco-judge :4016`
 - **4200s:** `nexus-console :4200` · `conduit-ui :4201` · `tackle-ui :4202` · `cascade-ui :4203` · `execution-ui :4205` · `peb-ui :4206` · `semantic-kernel-ui :4207` · `vision-ui :4208` · `wind-ui :4209` · `nebula-ui :4210` · `throttler-ui :4211` · `data-explorer-ui :4212` · `semantics-ui :4213` · `assembly-ui :4214` · `mildred-ui :4215` *(external sibling repo)* · `atlas-ui :4216` · `shrapnel-ui :4217` · `application-host :4250` *(plus `surface-ui :4298`)*

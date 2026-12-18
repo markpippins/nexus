@@ -8,7 +8,7 @@
 The WorkRequest type and the WorkRequestFactory are shared concepts.
 
 This document is the single reference for the Conduit system spanning
-three projects (`nexus/python/conduit/`, `nexus/typescript/conduit-mcp/`, `nexus/angular/conduit-ui/`) and a
+three projects (`nexus/python/conduit/`, `nexus/typescript/conduit-mcp/`, `nexus/ui/conduit-ui/`) and a
 shared PostgreSQL database. An agent (or developer) arriving fresh should find
 everything needed here to understand how work flows from cron →
 discovery → DCO → executor → audit trail.
@@ -224,7 +224,7 @@ the ticket is closed as `failed` and a retry ticket is created via
 | `watchers/prompt-watcher.ts` | Captures prompt audit trail.                                                             |
 | `watchers/changes-watcher.ts` | Records change reports.                                                                  |
 
-### 3.3 `nexus/angular/conduit-ui/` — Angular Dashboard (port 4400)
+### 3.3 `nexus/ui/conduit-ui/` — Angular Dashboard (port 4400)
 
 Angular application that renders the pipeline state from the MCP server.
 Shows plans grouped by status columns (proposed, planning, pending, active,
@@ -604,7 +604,7 @@ npx tsx src/index.ts    # port 3100
 ### 8.4 Pipeline Viewer
 
 ```
-cd /home/codex/dev/nexus/angular/conduit-ui
+cd /home/codex/dev/nexus/ui/conduit-ui
 ng serve                # port 4400
 ```
 

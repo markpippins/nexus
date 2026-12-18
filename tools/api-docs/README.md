@@ -101,7 +101,7 @@ The repo's `pre-push` hook (tracked in `.githooks/`, active via
 `git config core.hooksPath .githooks`) has two range-aware gates:
 
 1. **Inline shared-utils sync check** — blocks pushes when the inlined
-   `angular/*/src/utils` copies drift from `@nexus/shared-react`.
+   `ui/*/src/utils` copies drift from `@nexus/shared-react`.
 2. **API-docs regeneration gate** — when the pushed commits touch route-bearing
    service sources, `tools/api-docs/`, or any committed `openapi.yaml`/`API.md`:
    - regenerates the specs in your worktree (`check_drift.py --update`), and

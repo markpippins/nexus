@@ -15,12 +15,12 @@ on:
   push:
     branches: [main, master, feature/*, dev]
     paths:
-      - 'angular/nexus-console/**'
+      - 'ui/nexus-console/**'
       - '.github/workflows/nexus-console-tests.yml'
   pull_request:
     branches: ['**']
     paths:
-      - 'angular/nexus-console/**'
+      - 'ui/nexus-console/**'
       - '.github/workflows/nexus-console-tests.yml'
   workflow_dispatch:
 
@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: angular/nexus-console
+        working-directory: ui/nexus-console
     steps:
       - uses: actions/checkout@v4
       - name: Set up Node

@@ -74,7 +74,7 @@ Consequences for every consumer below:
 | S9 | `moleculer/nebula/src/requirement-delete.ts` | `56`, `79` | mirror of S2 | No change. | Mirror of S2. |
 | S10 | `typescript/conduit-mcp/src/db.ts` | `1819`, `2116` (comment at `1758`) | read-only orphan audit: `NOT EXISTS (SELECT 1 FROM nebula.requirements WHERE conduit_plan_id = ...)` inside `vision.check_receipt_integrity()` | No change; `conduit_plan_id` is canonical and carried. | Relation only. |
 
-`typescript/nebula-mcp` and `angular/*` reach these tables only through S1's
+`typescript/nebula-mcp` and `ui/*` reach these tables only through S1's
 HTTP API — see §4.
 
 ---
@@ -127,9 +127,9 @@ re-run here (§9).
 
 | # | Consumer | Path | Transition |
 |---|---|---|---|
-| U1 | `angular/nexus-console` — Nebula panel | `src/services/nebula.service.ts` (`84`, `129`, `155`–`158`, `211`–`212`) calls `GET /api/requirements?limit=500` and `PATCH /api/requirements/:id`; `components/nebula-panel/nebula-panel.component.ts:67` exposes the signal | None at apply. It follows S1; the response shape is unchanged because the API's `RETURNING *` and selects still see 22 columns. No UI change is needed before the drop either, as long as S1's JSON shape is preserved. |
+| U1 | `ui/nexus-console` — Nebula panel | `src/services/nebula.service.ts` (`84`, `129`, `155`–`158`, `211`–`212`) calls `GET /api/requirements?limit=500` and `PATCH /api/requirements/:id`; `components/nebula-panel/nebula-panel.component.ts:67` exposes the signal | None at apply. It follows S1; the response shape is unchanged because the API's `RETURNING *` and selects still see 22 columns. No UI change is needed before the drop either, as long as S1's JSON shape is preserved. |
 | U2 | `typescript/nebula-mcp` — MCP tools | `src/api/nebulaClient.ts` (`108`–`142`): list, create, patch, delete, batch, move | None at apply. One behavioural note: `DELETE /api/requirements/:id` can now answer 409 with `blockers`; the MCP client surfaces the HTTP error, and tool callers should expect the new conflict body. |
-| U3 | `angular/surface-ui` | only `NEBULA-API-SPEC.md` (`1840`, `1907`) | Documentation only; no code consumer exists in this worktree. |
+| U3 | `ui/surface-ui` | only `NEBULA-API-SPEC.md` (`1840`, `1907`) | Documentation only; no code consumer exists in this worktree. |
 
 ---
 
@@ -139,7 +139,7 @@ Not consumers, but they assert the relation's identity and will be wrong after
 the drop (not after the apply):
 
 - `typescript/nebula-srv/API-SPEC.md` (`911`, `1775`, `1839`)
-- `angular/surface-ui/NEBULA-API-SPEC.md` (`1840`, `1907`)
+- `ui/surface-ui/NEBULA-API-SPEC.md` (`1840`, `1907`)
 - `docs/open-questions-schema.md` (`163`)
 - `docs/BITEMPORAL-API-CHANGES.md` (`180`)
 - `docs/cpf-ui-hook.md` (`102`)

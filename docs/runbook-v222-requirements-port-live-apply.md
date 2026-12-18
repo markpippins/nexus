@@ -918,7 +918,7 @@ queries also list `nebula.v_requirements_with_questions` (035),
 | 24 | `scripts/bash/restore-nebula.sh` | Post-restore `count(*)` verification | No read-path change, but a restore from a pre-V222 dump recreates the legacy view and silently un-ports the surface: re-apply V222 and assert the compat trigger, not just the count |
 | 25 | `bin/legacy/bin/substance_segment_backfill.py` | Requirement-by-candidate read, `valid_until > now()` filter, `requirement_segment_sets` backfill | Relation; the legacy filter is redundant (the projection already hides closed segments) but harmless because the sentinel is preserved |
 | 26 | `typescript/nebula-mcp/src/api/nebulaClient.ts` | HTTP client of row 1 (list, create, patch, delete, batch, move) | No SQL; no change at apply. `DELETE` can now return the 409 blocker body, which tool callers must expect |
-| 27 | `angular/nexus-console/src/services/nebula.service.ts` (+ `nebula-panel`) | HTTP client of row 1 (`GET /api/requirements`, `PATCH /api/requirements/:id`) | No SQL; no change at apply while row 1 keeps its JSON shape |
+| 27 | `ui/nexus-console/src/services/nebula.service.ts` (+ `nebula-panel`) | HTTP client of row 1 (`GET /api/requirements`, `PATCH /api/requirements/:id`) | No SQL; no change at apply while row 1 keeps its JSON shape |
 
 **Drop condition.** The projection may be dropped only when all of the
 following hold, in one reviewed change:

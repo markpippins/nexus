@@ -4,7 +4,7 @@ import { ConnSpec } from "./drivers/types";
 
 /**
  * draft — moleculer port of typescript/draft-srv (:3170), the DB Workbench API
- * backing angular/data-explorer-ui.
+ * backing ui/data-explorer-ui.
  *
  * PORTING CONTRACT (voyager/cascade/kernel discipline):
  *   - The drivers are COPIED VERBATIM from the incumbent (services/drivers/*,
