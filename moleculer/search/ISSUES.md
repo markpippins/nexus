@@ -1,8 +1,20 @@
 # ISSUES.md — Moleculer Search Service
 
-> Generated: 2026-05-21
+> Original: 2026-05-21. **Status: RESOLVED 2026-12-18.**
 
-## Test Results
+## Resolution (2026-12-18)
+
+The suite is green: `npm test` passes **75/75 tests across 5 suites**
+(`api.service.test.ts`, `google-search.service.test.ts`,
+`registry-client.service.test.ts`, `search-cache.test.ts`,
+`traffic-counter.test.ts`). The fixes below (service registration, mock
+boundaries, one shared gateway broker on a collision-free port, explicit
+test fakes for cache/Redis) have landed. The stale exclusion of `search`
+from the `moleculer-twins` CI matrix was removed; it now runs with every
+other Jest twin (follow-up 3). The original 2026-05-21 findings are kept
+below as history.
+
+## Test Results (2026-05-21, historical)
 
 **24 failed, 8 passed, 32 total** across 3 test suites. All suites fail.
 

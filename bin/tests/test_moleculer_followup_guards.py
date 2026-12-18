@@ -1,8 +1,8 @@
 """Guards for the moleculer post-wave-1 follow-ups (items 3, 5, 6, 7).
 
 Checks:
-  * CI matrix covers every twin with a jest `npm test` script (search excluded,
-    documented broken suite; nexus-broker covered by its own broker job).
+  * CI matrix covers every twin with a jest `npm test` script (including
+    search; nexus-broker covered by its own broker job).
   * Every canary row in moleculer/ports.yaml has a cutover-preconditions entry
     with owned exclusions, and standard preconditions are present.
   * Every twin's services/dispatch.ts matches moleculer/shared/dispatch.ts.
@@ -30,7 +30,7 @@ def _canary_names() -> list[str]:
 
 
 class TestCiTwinMatrix(unittest.TestCase):
-    def test_matrix_covers_all_jest_twins_except_documented_search(self):
+    def test_matrix_covers_all_jest_twins(self):
         workflow = (REPO / ".github" / "workflows" / "broker-e2e.yml").read_text()
         section = workflow.split("moleculer-twins:", 1)[1]
         match = re.search(r"service:\s*\[([^\]]+)\]", section)
@@ -43,10 +43,10 @@ class TestCiTwinMatrix(unittest.TestCase):
                 test = json.loads(pkg.read_text()).get("scripts", {}).get("test", "")
             except json.JSONDecodeError:
                 continue
-            if "jest" in test and name not in {"search", "nexus-broker"}:
+            if "jest" in test and name not in {"nexus-broker"}:
                 expected.add(name)
         self.assertEqual(matrix, expected)
-        self.assertNotIn("search", matrix, "search suite is broken (moleculer/search/ISSUES.md)")
+        self.assertIn("search", matrix, "search suite is green and must run in the matrix")
         self.assertNotIn("nexus-broker", matrix, "nexus-broker is covered by the broker-e2e job")
 
     def test_workflow_paths_trigger_on_any_moleculer_change(self):
