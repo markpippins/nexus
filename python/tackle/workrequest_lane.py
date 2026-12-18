@@ -84,6 +84,24 @@ RELEASE_CLAIM_SQL = """
     SELECT resolution.work_request_claim_release(%s::uuid, %s)
 """
 
+# Context keys that may name a registered Tackle task for this WorkRequest.
+# The task supplies the instructions and acceptance contract; the
+# WorkRequest supplies the subject, objective, and evidence.
+TASK_SLUG_KEYS = ("tackle_task_slug", "task_slug")
+
+RESOLVE_TASK_SQL = """
+    SELECT t.task_slug, t.role, t.active, t.acceptance_criteria,
+           p.id AS prompt_id, p.slug AS prompt_slug,
+           p.version AS prompt_version, p.title AS prompt_title,
+           p.body_md AS prompt_body,
+           (SELECT max(p2.version)
+              FROM tackle.prompts p2
+             WHERE p2.role = p.role AND p2.slug = p.slug) AS latest_prompt_version
+      FROM tackle.tasks t
+      JOIN tackle.prompts p ON p.id = t.prompt_id
+     WHERE t.task_slug = %s
+"""
+
 
 def connect(dsn: str | None = None):
     """Open a PostgreSQL connection with the scheduler DSN convention."""
@@ -151,7 +169,40 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def build_prompt(role: str, claim: dict) -> str:
+def task_slug_of(claim: dict) -> str | None:
+    """Return the Tackle task slug named by this WorkRequest, if any."""
+    ctx = _context_of(claim)
+    for key in TASK_SLUG_KEYS:
+        value = ctx.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def resolve_task(conn, role: str, slug: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve a named Tackle task for a lane role.
+
+    Returns (task, None) on success or (None, reason) when the lane must fail
+    closed instead of dispatching a generic prompt. Reasons are stable
+    strings (also used as claim release reasons): ``task_unknown``,
+    ``task_inactive``, ``task_role_mismatch``, ``stale_prompt``.
+    """
+    rows = _query_dicts(conn, RESOLVE_TASK_SQL, (slug,))
+    if not rows:
+        return None, "task_unknown"
+    row = dict(rows[0])
+    if not row.get("active", True):
+        return None, "task_inactive"
+    if str(row.get("role") or "") != role:
+        return None, "task_role_mismatch"
+    prompt_version = row.get("prompt_version")
+    latest = row.get("latest_prompt_version")
+    if prompt_version is not None and latest is not None and prompt_version < latest:
+        return None, "stale_prompt"
+    return row, None
+
+
+def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> str:
     """Build the compact role prompt for one claimed WorkRequest."""
     request_id = str(claim.get("request_id") or "")
     claim_id = str(claim.get("claim_id") or "")
@@ -237,6 +288,39 @@ def build_prompt(role: str, claim: dict) -> str:
             "Constraints:",
             json.dumps(raw_constraints, indent=2, sort_keys=True),
         ])
+    if task is not None:
+        task_criteria = task.get("acceptance_criteria") or []
+        if isinstance(task_criteria, str):
+            task_criteria = [task_criteria]
+        lines.extend([
+            "",
+            f"Tackle task: {task.get('task_slug')}",
+            f"Task prompt: {task.get('prompt_title')} "
+            f"(prompt version {task.get('prompt_version')}, "
+            f"current version {task.get('latest_prompt_version')})",
+            "Task instructions:",
+            str(task.get('prompt_body') or '').strip(),
+            "Task acceptance criteria (take precedence over the WorkRequest "
+            "acceptance criteria below):",
+        ])
+        lines.extend(f"- {criterion}" for criterion in task_criteria)
+        lines.append(
+            "Resolution order: the task supplies the instructions, "
+            "procedures, and acceptance contract; this WorkRequest supplies "
+            "the subject, objective, and evidence."
+        )
+        decision_output = any(
+            str(criterion).strip().lower().startswith("output:")
+            and "decision" in str(criterion).lower()
+            for criterion in task_criteria
+        )
+        if decision_output:
+            lines.append(
+                "Decision output: record the decision as a completed typed "
+                "outcome. Evidence JSON must contain decision "
+                "(approved / rejected / deferred), rationale, trade_offs, "
+                "and analysis_requests (array of strings, may be empty)."
+            )
     lines.extend([
         "Acceptance criteria:",
         acceptance_text,
@@ -388,9 +472,20 @@ def dispatch_claim(
 ) -> dict[str, Any]:
     role = str(lane["role"])
     claim_id = str(claim["claim_id"])
+    task: dict[str, Any] | None = None
+    slug = task_slug_of(claim)
+    if slug:
+        task, reason = resolve_task(conn, role, slug)
+        if task is None:
+            release_claim(conn, claim_id, "task_unresolved")
+            return {
+                "status": "error",
+                "claim_id": claim_id,
+                "error": f"task {slug!r} unresolved for role {role}: {reason}",
+            }
     payload = {
         "role": role,
-        "prompt": build_prompt(role, claim),
+        "prompt": build_prompt(role, claim, task=task),
         "work_dir": lane.get("project_dir") or DEFAULT_PROJECT_DIR,
         "timeout_ms": int(lane.get("timeout_ms") or DEFAULT_TIMEOUT_MS),
         "channel": "workrequest",
