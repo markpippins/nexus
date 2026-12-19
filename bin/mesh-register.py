@@ -268,7 +268,7 @@ CANDIDATES: tuple[Candidate, ...] = (
             "Node.js file system proxy server for monaco-judge. Provides CRUD "
             "operations over a remote filesystem root directory (ls, cd, "
             "mkdir, rmdir, newfile, deletefile, rename, copy, move). "
-            "Consumer: angular/monaco-judge (port 4042)."
+            "Consumer: ui/monaco-judge (port 4042)."
         ),
         startup="systemd: systemctl --user start file-system-server.service",
         workspace_path="nexus/typescript/file-system-server",
@@ -470,7 +470,7 @@ CANDIDATES: tuple[Candidate, ...] = (
             "(port 3100). Systemd-managed."
         ),
         startup="systemd: systemctl --user start conduit-ui-legacy.service",
-        workspace_path="nexus/angular/conduit-ui-legacy",
+        workspace_path="nexus/ui/conduit-ui-legacy",
     ),
     Candidate(
         name="conduit-srv",

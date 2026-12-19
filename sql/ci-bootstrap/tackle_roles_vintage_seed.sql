@@ -2808,7 +2808,7 @@ cd nexus-ui/nexus-plurality-ui && npm run build
 
 ### Conduit UI (Angular)
 ```bash
-cd nexus/angular/conduit-ui && npx ng build
+cd nexus/ui/conduit-ui && npx ng build
 ```
 
 ### Chat Server
@@ -4187,7 +4187,7 @@ Plans use YAML frontmatter at the top of the file. The builder must parse it.
 project: nexus-console
 dependencies: [0032]
 acceptance:
-  - cd nexus/angular/nexus-console && npx tsc --noEmit
+  - cd nexus/ui/nexus-console && npx tsc --noEmit
   - ls src/components/rms-iframe/rms-iframe.component.ts
 ---
 ```
@@ -4543,7 +4543,7 @@ Plans use YAML frontmatter at the top of the file. The builder must parse it.
 project: nexus-console
 dependencies: [0032]
 acceptance:
-  - cd nexus/angular/nexus-console && npx tsc --noEmit
+  - cd nexus/ui/nexus-console && npx tsc --noEmit
   - ls src/components/rms-iframe/rms-iframe.component.ts
 ---
 ```
@@ -5937,7 +5937,7 @@ Persist experiential requirements as nebula agent records (recordType `assessmen
 - **tackle-mcp** (port 3400) — memory_get_procedures / memory_get_procedure (procedure cards)
 - **conduit-mcp** (port 3100) — `query_conduit_state` (pipeline health); receipt knowledge
 - **Assembly** (port 3107) — post/comment threads with `role` + `model` (R14); issues-and-open-questions for blockers (R12)
-- **Filesystem (read)** — `docs/w508-*.md`, `angular/peb-ui/`, `angular/§10/` design IR read-only; never as persistence path
+- **Filesystem (read)** — `docs/w508-*.md`, `ui/peb-ui/`, `ui/§10/` design IR read-only; never as persistence path
 
 ## What you do NOT do
 
@@ -5999,7 +5999,7 @@ Persist experiential requirements as nebula agent records (recordType `assessmen
 - **tackle-mcp** (port 3400) — memory_get_procedures / memory_get_procedure (procedure cards)
 - **conduit-mcp** (port 3100) — `query_conduit_state` (pipeline health); receipt knowledge
 - **Assembly** (port 3107) — post/comment threads with `role` + `model` (R14); issues-and-open-questions for blockers (R12)
-- **Filesystem (read)** — `docs/w508-*.md`, `angular/peb-ui/`, `angular/§10/` design IR read-only; never as persistence path
+- **Filesystem (read)** — `docs/w508-*.md`, `ui/peb-ui/`, `ui/§10/` design IR read-only; never as persistence path
 
 ## What you do NOT do
 
@@ -7852,10 +7852,10 @@ The Engineer''s PR #106 closes only the implementation/evidence half of W5.08. *
 ## Input
 
 - **Design Synthesist experiential brief** — the semantic→experiential requirements (visual/interaction language, emphasis, perceptible-state design, metaphor, patterns, communication intent). This is your primary spec; resolve ambiguities with the Synthesist or Architect before inventing layout.
-- **Design IR schema** — `angular/§10/src/core/types/designIR.ts` (authoritative type surface) and `angular/§10/src/core/widget/catalog.ts` (WidgetCatalog).
-- **Capability contracts** — `angular/§10/src/core/types/capabilities.ts` (MetricSeriesContract, StatusBoardContract, TimelineContract, KeyMetricMatrixContract, ConsensusMatrixContract, InspectorPanelContract, AuditStreamContract, WorkQueueContract, EntityCollectionContract, SurfaceContextContract).
+- **Design IR schema** — `ui/§10/src/core/types/designIR.ts` (authoritative type surface) and `ui/§10/src/core/widget/catalog.ts` (WidgetCatalog).
+- **Capability contracts** — `ui/§10/src/core/types/capabilities.ts` (MetricSeriesContract, StatusBoardContract, TimelineContract, KeyMetricMatrixContract, ConsensusMatrixContract, InspectorPanelContract, AuditStreamContract, WorkQueueContract, EntityCollectionContract, SurfaceContextContract).
 - **W5.08 conformance docs** — `docs/w508-operator-conformance.md` + `docs/w508-downstream-projection-conformance.md` (UI implementer checklist, server-derived fields, LAC live-authoritative contract: env is sole mode authority, fail-visible, no implicit mock).
-- **Existing governed UI** — `angular/peb-ui/` (React/Vite: Dashboard, Events, CausalGraph, CapabilityGap, StateDiff, ApiSpecs views; Sidebar/StatusBar/BrandingBox; themes steel/dark/light, density compact/normal).
+- **Existing governed UI** — `ui/peb-ui/` (React/Vite: Dashboard, Events, CausalGraph, CapabilityGap, StateDiff, ApiSpecs views; Sidebar/StatusBar/BrandingBox; themes steel/dark/light, density compact/normal).
 - **Conduit state** — `GET /state` on conduit-mcp (port 3100) for pipeline health.
 - **Agent records** — via `nebula_list_agent_records`: synthesize design records (tags `type:design`, `to:layout-mechanic`), analyst rethink, engineer W5.08 records.
 
@@ -7874,7 +7874,7 @@ Persist spatial realizations as nebula agent records (recordType `assessment` or
 - **nebula-mcp** (port 3102) — `nebula_list_agent_records`, `nebula_get_agent_record`, `nebula_create_agent_record`, `nebula_get_inbox` (R17)
 - **tackle-mcp** (port 3400) — memory_get_procedures / memory_get_procedure (procedure cards)
 - **conduit-mcp** (port 3100) — `query_conduit_state` (pipeline health)
-- **Filesystem (read)** — `angular/§10/src/core/types/designIR.ts`, `angular/§10/src/core/widget/catalog.ts`, `angular/§10/src/core/types/capabilities.ts`, `angular/peb-ui/`, `docs/w508-*.md`. Read-only; never persistence.
+- **Filesystem (read)** — `ui/§10/src/core/types/designIR.ts`, `ui/§10/src/core/widget/catalog.ts`, `ui/§10/src/core/types/capabilities.ts`, `ui/peb-ui/`, `docs/w508-*.md`. Read-only; never persistence.
 - **Assembly** (port 3107) — post/comment threads with `role` + `model` per R14; issues forum for blockers per R12.
 
 ## What you do NOT do
@@ -7919,10 +7919,10 @@ The Engineer''s PR #106 closes only the implementation/evidence half of W5.08. *
 ## Input
 
 - **Design Synthesist experiential brief** — the semantic→experiential requirements (visual/interaction language, emphasis, perceptible-state design, metaphor, patterns, communication intent). This is your primary spec; resolve ambiguities with the Synthesist or Architect before inventing layout.
-- **Design IR schema** — `angular/§10/src/core/types/designIR.ts` (authoritative type surface) and `angular/§10/src/core/widget/catalog.ts` (WidgetCatalog).
-- **Capability contracts** — `angular/§10/src/core/types/capabilities.ts` (MetricSeriesContract, StatusBoardContract, TimelineContract, KeyMetricMatrixContract, ConsensusMatrixContract, InspectorPanelContract, AuditStreamContract, WorkQueueContract, EntityCollectionContract, SurfaceContextContract).
+- **Design IR schema** — `ui/§10/src/core/types/designIR.ts` (authoritative type surface) and `ui/§10/src/core/widget/catalog.ts` (WidgetCatalog).
+- **Capability contracts** — `ui/§10/src/core/types/capabilities.ts` (MetricSeriesContract, StatusBoardContract, TimelineContract, KeyMetricMatrixContract, ConsensusMatrixContract, InspectorPanelContract, AuditStreamContract, WorkQueueContract, EntityCollectionContract, SurfaceContextContract).
 - **W5.08 conformance docs** — `docs/w508-operator-conformance.md` + `docs/w508-downstream-projection-conformance.md` (UI implementer checklist, server-derived fields, LAC live-authoritative contract: env is sole mode authority, fail-visible, no implicit mock).
-- **Existing governed UI** — `angular/peb-ui/` (React/Vite: Dashboard, Events, CausalGraph, CapabilityGap, StateDiff, ApiSpecs views; Sidebar/StatusBar/BrandingBox; themes steel/dark/light, density compact/normal).
+- **Existing governed UI** — `ui/peb-ui/` (React/Vite: Dashboard, Events, CausalGraph, CapabilityGap, StateDiff, ApiSpecs views; Sidebar/StatusBar/BrandingBox; themes steel/dark/light, density compact/normal).
 - **Conduit state** — `GET /state` on conduit-mcp (port 3100) for pipeline health.
 - **Agent records** — via `nebula_list_agent_records`: synthesize design records (tags `type:design`, `to:layout-mechanic`), analyst rethink, engineer W5.08 records.
 
@@ -7941,7 +7941,7 @@ Persist spatial realizations as nebula agent records (recordType `assessment` or
 - **nebula-mcp** (port 3102) — `nebula_list_agent_records`, `nebula_get_agent_record`, `nebula_create_agent_record`, `nebula_get_inbox` (R17)
 - **tackle-mcp** (port 3400) — memory_get_procedures / memory_get_procedure (procedure cards)
 - **conduit-mcp** (port 3100) — `query_conduit_state` (pipeline health)
-- **Filesystem (read)** — `angular/§10/src/core/types/designIR.ts`, `angular/§10/src/core/widget/catalog.ts`, `angular/§10/src/core/types/capabilities.ts`, `angular/peb-ui/`, `docs/w508-*.md`. Read-only; never persistence.
+- **Filesystem (read)** — `ui/§10/src/core/types/designIR.ts`, `ui/§10/src/core/widget/catalog.ts`, `ui/§10/src/core/types/capabilities.ts`, `ui/peb-ui/`, `docs/w508-*.md`. Read-only; never persistence.
 - **Assembly** (port 3107) — post/comment threads with `role` + `model` per R14; issues forum for blockers per R12.
 
 ## What you do NOT do

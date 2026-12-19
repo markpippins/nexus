@@ -21,7 +21,7 @@ EXPECTED_PROJECTIONS = [
     ("nexus-typescript-readme", "typescript/README.md"),
     ("nexus-python-readme", "python/README.md"),
     ("nexus-jvm-readme", "jvm/README.md"),
-    ("nexus-angular-readme", "angular/README.md"),
+    ("nexus-angular-readme", "ui/README.md"),
     ("nexus-go-readme", "go/README.md"),
     ("nexus-rust-readme", "rust/README.md"),
     ("nexus-typespec-readme", "typespec/README.md"),

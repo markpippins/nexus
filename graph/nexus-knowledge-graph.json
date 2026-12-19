@@ -90758,7 +90758,7 @@
       "plan_number": "1232",
       "title": "Theme Change Service",
       "status": "archived",
-      "goal": "Theme Change Service — Simple REST server that listens for theme changes and propagates them to listeners via SSE. Changes to the theme in Nexus console should, in addition to current functionality, update this service with new settings.\n\nThe applications in nexus/angular will need to subscribe to this service and update their theme when a theme change occurs in Nexus Console. — Subsystem: SSE Server — Feature: Theme Change Listener",
+      "goal": "Theme Change Service — Simple REST server that listens for theme changes and propagates them to listeners via SSE. Changes to the theme in Nexus console should, in addition to current functionality, update this service with new settings.\n\nThe applications in nexus/ui will need to subscribe to this service and update their theme when a theme change occurs in Nexus Console. — Subsystem: SSE Server — Feature: Theme Change Listener",
       "files_count": 2,
       "acceptance_count": 1,
       "dependencies": [

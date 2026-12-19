@@ -182,7 +182,7 @@ WHERE eid.source_schema = 'terrain'
   AND (trs.workspace_path LIKE '%/execution-%' OR trs.workspace_path LIKE '%/wind-%'
        OR trs.name LIKE 'execution-%' OR trs.name LIKE 'wind-%');
 
--- 6j. UI (Angular apps): all angular/* UIs
+-- 6j. UI (Angular apps): all ui/* UIs
 UPDATE nebula.system_external_ids_history eid
 SET system_id = ns.id, match_method = 'path_match', notes = eid.notes || ' | → UI'
 FROM nebula.systems ns, terrain.runnable_services trs
@@ -190,7 +190,7 @@ WHERE eid.source_schema = 'terrain'
   AND eid.source_table = 'runnable_services'
   AND eid.source_id = trs.id::text
   AND ns.name = 'UI'
-  AND trs.workspace_path LIKE '%/angular/%'
+  AND trs.workspace_path LIKE '%/ui/%'
   AND eid.system_id IS NULL;   -- only catch UIs not already claimed by a specific system
 
 -- 6k. JVM Services: all jvm/spring/* backends not already claimed

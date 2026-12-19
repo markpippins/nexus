@@ -163,7 +163,7 @@ The `_timer_and_heartbeat()` coroutine already enforces the 1800s `EXECUTOR_TIME
 
 ### F6: Clear User Feedback on Empty Chain / Missing Config
 
-**File:** `nexus/angular/conduit-ui/`
+**File:** `nexus/ui/conduit-ui/`
 
 Add a toast notification when `saveAllRoles()` saves but the resulting config has models with harnesses that lack binary semantics:
 

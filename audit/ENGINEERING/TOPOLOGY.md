@@ -56,9 +56,9 @@ Recorded as `RunnableService` rows (type: "Microservice" or new type "UI").
 | 6 | nebula-ui | Angular 21 | 3000 | `angular/nebula-ui/` | `http://localhost:3000` |
 | 7 | conduit-ui | Angular 19 | 4200* | `angular/conduit-ui/` | `http://localhost:4200` |
 | 8 | nexus-orb | Angular 21 | 4200* | `angular/nexus-orb/` | `http://localhost:4200` |
-| 9 | duality-ui | React 19 / Vite | 3000* | `angular/duality-ui/` | `http://localhost:3000` |
-| 10 | plurality-ui | React 19 / Vite | 3001 | `angular/plurality-ui/` | `http://localhost:3001` |
-| 11 | prompt-architect | React 19 / Vite | 3000* | `angular/prompt-architect/` | `http://localhost:3000` |
+| 9 | duality-ui | React 19 / Vite | 3000* | `ui/duality-ui/` | `http://localhost:3000` |
+| 10 | plurality-ui | React 19 / Vite | 3001 | `ui/plurality-ui/` | `http://localhost:3001` |
+| 11 | prompt-architect | React 19 / Vite | 3000* | `ui/prompt-architect/` | `http://localhost:3000` |
 
 \* Default Angular/Vite dev server port; may need `--port` override to avoid conflicts.
 

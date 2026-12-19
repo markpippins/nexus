@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/codex/dev/nexus/angular/conduit-ui-legacy
-ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/angular/conduit-ui-legacy/server.js
+WorkingDirectory=/home/codex/dev/nexus/ui/conduit-ui-legacy
+ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/ui/conduit-ui-legacy/server.js
 Environment=PORT=4015
 Environment=NODE_ENV=production
 Restart=on-failure

@@ -80,14 +80,14 @@
 
 | Project | `package.json` name |
 |---------|--------------------|
-| `angular/conduit-ui/` | `conduit-ui` |
-| `angular/duality-ui/` | `react-example` |
-| `angular/nebula-ui/` | `nebula-rms` |
-| `angular/nexus-orb/` | `nexus-avatar-1` |
-| `angular/prompt-architect/` | `react-example` |
-| `angular/plurality-ui/` | `react-example` |
+| `ui/conduit-ui/` | `conduit-ui` |
+| `ui/duality-ui/` | `react-example` |
+| `ui/nebula-ui/` | `nebula-rms` |
+| `ui/nexus-orb/` | `nexus-avatar-1` |
+| `ui/prompt-architect/` | `react-example` |
+| `ui/plurality-ui/` | `react-example` |
 
-> Only `angular/nexus-console/` (`name: "nexus"`) ever appears in the doc.
+> Only `ui/nexus-console/` (`name: "nexus"`) ever appears in the doc.
 
 ---
 
@@ -98,9 +98,9 @@ Five services the doc claims to register cannot be found at the path it gives:
 | Documented path | Reality |
 |-----------------|---------|
 | `nexus-ui/nexus-rms/` | **does not exist** on disk |
-| `nexus-ui/nexus-plurality-ui/` | actual: `angular/plurality-ui/` |
-| `nexus-ui/nexus-duality-ui/` | actual: `angular/duality-ui/` |
-| `nexus-ui/prompt-architect/` | actual: `angular/prompt-architect/` |
+| `nexus-ui/nexus-plurality-ui/` | actual: `ui/plurality-ui/` |
+| `nexus-ui/nexus-duality-ui/` | actual: `ui/duality-ui/` |
+| `nexus-ui/prompt-architect/` | actual: `ui/prompt-architect/` |
 | `python/ingest/html-importer/` | actual: `python/absorb/html/` |
 
 These are *phantom entries*. They are *visible* in the doc but not in reality, and in three of four cases the real project lives at a different (inconsistent) location.

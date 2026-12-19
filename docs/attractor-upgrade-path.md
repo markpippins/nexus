@@ -61,7 +61,7 @@ The single largest gap is the **pipeline definition format**. Nexus has no decla
 This analysis was conducted by:
 
 1. Reading all four Attractor spec files in full: `attractor-spec.md`, `unified-llm-spec.md`, `coding-agent-loop-spec.md`, `README.md`
-2. Exploring the Nexus codebase: `python/conduit/`, `typescript/`, `angular/`, `sql/`, `schemas/`, `bin/`, `.agents/`
+2. Exploring the Nexus codebase: `python/conduit/`, `typescript/`, `ui/`, `sql/`, `schemas/`, `bin/`, `.agents/`
 3. Reading key Nexus architecture documents: `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/architect.md`
 4. Searching the codebase for specific patterns: circuit breaker, checkpoint, execution authority, budget, retry, tool call
 5. Reading the full Conduit implementation: `main.py`, `db_adapter.py`, `executor_registry.py`, `bridge/`, `wrp_kernel/`, `app/`, `schema.sql`
@@ -840,8 +840,8 @@ Nexus has two Angular applications relevant to pipeline visualization:
 
 | Application | Path | Components | Role |
 |-------------|------|------------|------|
-| **Nexus Console** | `angular/nexus-console/` | 58 components, 48 services | Service mesh management, 3D graph visualization |
-| **Conduit UI** | `angular/conduit-ui/` | Planner, plan-detail, dashboard components | Plan lifecycle management |
+| **Nexus Console** | `ui/nexus-console/` | 58 components, 48 services | Service mesh management, 3D graph visualization |
+| **Conduit UI** | `ui/conduit-ui/` | Planner, plan-detail, dashboard components | Plan lifecycle management |
 
 Key reusable infrastructure identified in the codebase:
 - **`viz/graph-renderer.service.ts`** — D3-based graph renderer supporting node/edge rendering, zoom, pan, layout (present in the Angular source tree)

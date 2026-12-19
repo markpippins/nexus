@@ -1,6 +1,6 @@
 """Gate the Angular tar-floor guard and its CI wiring in `make bintests`.
 
-The guard lives at angular/tools/check-tar-floor.mjs; its tests use Node's
+The guard lives at ui/tools/check-tar-floor.mjs; its tests use Node's
 built-in runner (no dependencies). run_bin_tests.py only discovers
 bin/tests/test_*.py, so without this bridge its suite would be ungated — the
 "silently not run" failure mode that runner exists to prevent.
@@ -27,7 +27,7 @@ from host_tool_guard import missing_tools  # noqa: E402
 import yaml  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
-TOOLS = REPO / "angular" / "tools"
+TOOLS = REPO / "ui" / "tools"
 GUARD = TOOLS / "check-tar-floor.mjs"
 SUITE = TOOLS / "check-tar-floor.test.mjs"
 WORKFLOW = REPO / ".github" / "workflows" / "angular-builds.yml"
@@ -35,9 +35,9 @@ FLOOR = "8.0.2"
 
 
 def _committed_cli_projects() -> list[str]:
-    """Directory names of committed Angular CLI apps under angular/*."""
+    """Directory names of committed Angular CLI apps under ui/*."""
     proc = subprocess.run(
-        ["git", "-C", str(REPO), "ls-files", "-z", "--", "angular/*/angular.json"],
+        ["git", "-C", str(REPO), "ls-files", "-z", "--", "ui/*/angular.json"],
         capture_output=True,
         text=True,
         timeout=60,
@@ -122,7 +122,7 @@ class TarFloorGuardTests(unittest.TestCase):
         self.assertIn("timeout-minutes", job, "job has no timeout")
         self.assertEqual(
             (job.get("defaults") or {}).get("run", {}).get("working-directory"),
-            "angular/${{ matrix.ui }}",
+            "ui/${{ matrix.ui }}",
             "steps do not run in the UI directory",
         )
         runs = [str(step.get("run", "")) for step in job["steps"]]

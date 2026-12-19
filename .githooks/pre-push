@@ -2,7 +2,7 @@
 # Pre-push hook with two independent gates:
 #
 # 1. Inline shared-utils sync check: block the push if the inlined copies in
-#    tackle-ui / conduit-ui / wind-ui (angular/*/src/utils) have drifted from
+#    tackle-ui / conduit-ui / wind-ui ((ui/)*/src/utils) have drifted from
 #    the @nexus/shared-react reference or fail to typecheck.
 #
 # 2. API-docs regeneration gate: if the pushed commits touch route-bearing
@@ -39,14 +39,14 @@
 set -u
 
 ROOT="$(git rev-parse --show-toplevel)"
-PKG="$ROOT/angular/shared-react"
+PKG="$ROOT/ui/shared-react"
 ZERO="0000000000000000000000000000000000000000"
 
 # Paths that, when touched by a pushed commit, require the full inline check:
 #   - the reference implementation, its check script, and npm wiring
 #   - the inlined copies in the three UIs
 #   - this hook itself
-WATCH_RE='^(angular/shared-react/(utils/|scripts/|package\.json)|angular/(tackle-ui|conduit-ui|wind-ui)/src/utils/|\.githooks/pre-push)'
+WATCH_RE='^(ui/shared-react/(utils/|scripts/|package\.json)|(ui/)(tackle-ui|conduit-ui|wind-ui)/src/utils/|\.githooks/pre-push)'
 
 # Paths that, when touched, require the api-docs refresh:
 #   - the api-docs toolchain (extractor / generators / docs)
@@ -141,7 +141,7 @@ fi
 if [ "$need_check" -eq 1 ]; then
   if ! (cd "$PKG" && npm run check:inline >/dev/null 2>&1); then
     echo "pre-push check failed: inlined shared utils have drifted from @nexus/shared-react." >&2
-    echo "  Fix: cd angular/shared-react && npm run check:inline" >&2
+    echo "  Fix: cd ui/shared-react && npm run check:inline" >&2
     echo "  Then sync the drifted copies from the reference (cp utils/<file>.ts <app>/src/utils/)." >&2
     exit 1
   fi

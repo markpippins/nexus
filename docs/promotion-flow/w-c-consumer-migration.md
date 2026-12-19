@@ -229,7 +229,7 @@ reader explicitly read-only or repointed.
 | C-RD-05 | Control-edge semantics/meta controllers | reader | dormant | `adonisjs/nexus-control-edge/app/controllers/semantics_controller.ts` + `nebula_meta_controller.ts` |
 | C-RD-06 | Nebula MCP read tools | reader | live | `typescript/nebula-mcp/src/tools/index.ts` |
 | C-RD-07 | Conduit steward recall | reader | live | `typescript/conduit-mcp/src/steward-recall.ts` |
-| C-RD-08 | Vision / duality UI promotion cards | reader | dormant | `angular/vision-ui` + `angular/duality-ui` |
+| C-RD-08 | Vision / duality UI promotion cards | reader | dormant | `ui/vision-ui` + `ui/duality-ui` |
 
 **Evidence outputs:** consumer → query matrix; contract tests for the asset
 envelope, identity claims, relations, revisions; dual-read parity snapshot on

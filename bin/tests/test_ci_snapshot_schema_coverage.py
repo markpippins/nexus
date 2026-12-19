@@ -67,7 +67,7 @@ SNAPSHOT = REPO / "sql" / "ci-bootstrap" / "nexus-ci-bootstrap.sql"
 
 # Directories holding runtime code. Docs/audit trees are excluded on purpose:
 # prose mentions schemas in passing and would make this a spell-checker.
-SOURCE_ROOTS = ("typescript", "python", "bin", "adonisjs", "angular")
+SOURCE_ROOTS = ("typescript", "python", "bin", "adonisjs", "ui")
 SOURCE_SUFFIXES = (".ts", ".js", ".mjs", ".py", ".adonisjs", ".java")
 
 # Never runtime code: build output, vendored deps, virtualenvs, interpreter
@@ -98,7 +98,7 @@ def tracked_sources() -> set[str] | None:
 
     A filesystem walk is checkout-dependent: CI initialises submodules empty and
     has no ignored scratch trees, while a developer checkout contains
-    `angular/data-explorer-ui` (a gitlink) and `angular/application-host`
+    `ui/data-explorer-ui` (a gitlink) and `ui/application-host`
     (gitignored), whose own SQL names schemas such as `public`. Scanning those
     makes the same commit pass in CI and fail locally -- the same inversion the
     virtualenv exclusion prevents, and the CI bootstrap has no business creating
@@ -206,7 +206,7 @@ class ScanPathFilterTests(unittest.TestCase):
     RUNTIME = (
         "/python/nexus_core/wrp/store.py",
         "/typescript/conduit-mcp/src/steward-recall.ts",
-        "/angular/cascade-ui/src/app/service.ts",
+        "/ui/cascade-ui/src/app/service.ts",
         # A directory that merely starts with "venv" is still runtime code.
         "/python/service/venvless/module.py",
         "/python/service/environment/settings.py",

@@ -62,7 +62,7 @@ EXTENSION_ROLES = {
 IGNORED_PATTERNS = [
     "package-lock.json",
     "package.json",
-    ".angular/",
+    ".ui/",
     ".cache/",
 ]
 

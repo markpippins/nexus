@@ -22,7 +22,7 @@ import pathlib
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PROJECT = REPO / "angular" / "nexus-console"
+PROJECT = REPO / "ui" / "nexus-console"
 ANGULAR_JSON = PROJECT / "angular.json"
 PROXY_CONF = PROJECT / "proxy.conf.json"
 

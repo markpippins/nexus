@@ -13,7 +13,7 @@
    "line": 381,
    "message_head": "This route handler performs a file system access, but is not rate-limited.",
    "number": 655,
-   "path": "angular/barbie/server.ts",
+   "path": "ui/barbie/server.ts",
    "rule_id": "js/missing-rate-limiting",
    "severity": "high"
   },
@@ -21,7 +21,7 @@
    "line": 78,
    "message_head": "This path depends on a user-provided value.\nThis path depends on a user-provided value.",
    "number": 464,
-   "path": "angular/conduit-ui-legacy/server.js",
+   "path": "ui/conduit-ui-legacy/server.js",
    "rule_id": "js/path-injection",
    "severity": "high"
   },
@@ -29,7 +29,7 @@
    "line": 129,
    "message_head": "Format string depends on a user-provided value.",
    "number": 470,
-   "path": "angular/conduit-ui-legacy/server.js",
+   "path": "ui/conduit-ui-legacy/server.js",
    "rule_id": "js/tainted-format-string",
    "severity": "high"
   },
@@ -37,7 +37,7 @@
    "line": 1202,
    "message_head": "This route handler performs a file system access, but is not rate-limited.",
    "number": 351,
-   "path": "angular/conduit-ui/server.ts",
+   "path": "ui/conduit-ui/server.ts",
    "rule_id": "js/missing-rate-limiting",
    "severity": "high"
   },
@@ -45,7 +45,7 @@
    "line": 65,
    "message_head": "The URL of this request depends on a user-provided value.",
    "number": 488,
-   "path": "angular/conduit-ui/server.ts",
+   "path": "ui/conduit-ui/server.ts",
    "rule_id": "js/request-forgery",
    "severity": "critical"
   },
@@ -53,7 +53,7 @@
    "line": 169,
    "message_head": "This route handler performs a file system access, but is not rate-limited.",
    "number": 352,
-   "path": "angular/execution-ui/server.ts",
+   "path": "ui/execution-ui/server.ts",
    "rule_id": "js/missing-rate-limiting",
    "severity": "high"
   },
@@ -61,7 +61,7 @@
    "line": 347,
    "message_head": "This uses a cryptographically insecure random number generated at Math.random() in a security contex",
    "number": 348,
-   "path": "angular/nexus-console/src/components/terminal/terminal.component.ts",
+   "path": "ui/nexus-console/src/components/terminal/terminal.component.ts",
    "rule_id": "js/insecure-randomness",
    "severity": "high"
   },
@@ -69,7 +69,7 @@
    "line": 1242,
    "message_head": "This route handler performs a file system access, but is not rate-limited.",
    "number": 497,
-   "path": "angular/tackle-ui/server.ts",
+   "path": "ui/tackle-ui/server.ts",
    "rule_id": "js/missing-rate-limiting",
    "severity": "high"
   },
@@ -77,7 +77,7 @@
    "line": 267,
    "message_head": "The URL of this request depends on a user-provided value.",
    "number": 489,
-   "path": "angular/tackle-ui/server.ts",
+   "path": "ui/tackle-ui/server.ts",
    "rule_id": "js/request-forgery",
    "severity": "critical"
   },
@@ -85,7 +85,7 @@
    "line": 287,
    "message_head": "The URL of this request depends on a user-provided value.",
    "number": 490,
-   "path": "angular/tackle-ui/server.ts",
+   "path": "ui/tackle-ui/server.ts",
    "rule_id": "js/request-forgery",
    "severity": "critical"
   },
@@ -93,7 +93,7 @@
    "line": 557,
    "message_head": "This system prompt depends on a user-provided value.",
    "number": 487,
-   "path": "angular/tackle-ui/server.ts",
+   "path": "ui/tackle-ui/server.ts",
    "rule_id": "js/system-prompt-injection",
    "severity": "high"
   },
@@ -3481,7 +3481,7 @@
  },
  "captured_at": "2026-10-01T17:07:02Z",
  "commit_sha": "ead7ff59a4eb4ffa802aa7dcaa165449f88eb6ba",
- "content_sha256": "03c1ee5324b40f0740df1ea4d85a97ac063ee38b9d9b3c8a44269ac7924a355e",
+ "content_sha256": "2cb592b9e579f9f4e0e6b93fc3e5687e16f43ae62df6371bb71b8cb0b2a21c69",
  "ref": "main",
  "schema": "codeql-baseline/1"
 }

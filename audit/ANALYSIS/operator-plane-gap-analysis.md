@@ -13,7 +13,7 @@ common namespace but have no operational bridge between them.
 
 | Stack | Status | Codebase |
 |-------|--------|----------|
-| **Service Mesh / Operator Plane** | Active, partially working | `jvm/spring/*` + `angular/nexus-console/` |
+| **Service Mesh / Operator Plane** | Active, partially working | `jvm/spring/*` + `ui/nexus-console/` |
 | **WRP Pipeline** | Aspirational specs + temporary Conduit scaffolding | `.agent/docs/*` + `.conduit-data/` |
 
 **Critical finding:** The operator plane manages service infrastructure (registry,
@@ -56,7 +56,7 @@ with heartbeats.
 
 ### 2.2 Angular Nexus Console
 
-**Location:** `angular/nexus-console/`  
+**Location:** `ui/nexus-console/`  
 **Framework:** Angular 20.3 (standalone components, signals, zoneless)  
 **Port:** 3060  
 **Components:** 58  
@@ -404,7 +404,7 @@ implementation across all 24 service-broker modules and all polyglot services.
 | `jvm/spring/service-registry/` | Central registry (port 8085) | ✅ Working |
 | `jvm/spring/terrain/` | Infrastructure topology server (port 8084) | ✅ Working |
 | `jvm/spring/service-broker/` | 24 microservice modules | ⚠️ Mostly skeletons |
-| `angular/nexus-console/` | Operator UI (port 3060, 58 components) | ✅ Working, has gaps |
+| `ui/nexus-console/` | Operator UI (port 3060, 58 components) | ✅ Working, has gaps |
 | `graph/atten-spec.md` | Atten spec | ✅ Spec written |
 | `graph/schema/projection-algebra.md` | Projection Algebra family spec | ✅ Spec written |
 | `.agent/docs/*.md` | 18 other aspirational specs | ✅ Specs exist |

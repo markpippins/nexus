@@ -27,7 +27,7 @@
       run_once: true
 
     # NOTE: plain command-based sync — the git module trips over the repo's
-    # broken/stale submodule registrations (angular/*), which the tier does
+    # broken/stale submodule registrations (ui/*), which the tier does
     # not need. reset --hard is intentional: vanadium is a managed deploy
     # target; local edits there are not preserved.
     - name: Fetch latest {{ nexus_branch }}

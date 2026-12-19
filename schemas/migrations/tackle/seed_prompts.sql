@@ -654,7 +654,7 @@ Plans use YAML frontmatter at the top of the file. The builder must parse it.
 project: nexus-console
 dependencies: [0032]
 acceptance:
-  - cd nexus/angular/nexus-console && npx tsc --noEmit
+  - cd nexus/ui/nexus-console && npx tsc --noEmit
   - ls src/components/rms-iframe/rms-iframe.component.ts
 ---
 ```
