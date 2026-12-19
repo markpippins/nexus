@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/codex/dev/nexus/angular/nebula-control-plane
-ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/angular/nebula-control-plane/dist/server.cjs
+WorkingDirectory=/home/codex/dev/nexus/ui/nebula-control-plane
+ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/ui/nebula-control-plane/dist/server.cjs
 Environment=PORT=4014
 Environment=NODE_ENV=production
 Restart=on-failure

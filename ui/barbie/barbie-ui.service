@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/codex/dev/nexus/angular/barbie
-ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/angular/barbie/dist/server.cjs
+WorkingDirectory=/home/codex/dev/nexus/ui/barbie
+ExecStart=/home/codex/.nvm/versions/node/v24.15.0/bin/node /home/codex/dev/nexus/ui/barbie/dist/server.cjs
 Environment=PORT=3010
 Environment=NODE_ENV=production
 # FEDERATED_BACKEND_URLS removed 2026-08-27: vanadium peer (192.168.1.129:8085) is
