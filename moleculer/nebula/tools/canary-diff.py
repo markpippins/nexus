@@ -70,10 +70,26 @@ def fetch(base, method, path, body):
         return err.code, dict(err.headers), err.read()
 
 
+def normalize_error_text(value):
+    """Canonicalize JSON embedded after a proxy error prefix (upstream key order)."""
+    prefix, sep, payload = value.partition(": ")
+    if not sep or not payload.startswith("{"):
+        return value
+    try:
+        parsed = json.loads(payload)
+    except Exception:
+        return value
+    return prefix + sep + json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+
+
 def scrub(value):
     if isinstance(value, dict):
         return {
-            k: ("<ts>" if k in TS_FIELDS and isinstance(v, str) else scrub(v))
+            k: (
+                "<ts>" if k in TS_FIELDS and isinstance(v, str)
+                else normalize_error_text(v) if k == "error" and isinstance(v, str)
+                else scrub(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, list):

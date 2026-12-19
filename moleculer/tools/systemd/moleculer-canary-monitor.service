@@ -1,0 +1,21 @@
+# moleculer-canary-monitor.service — template unit (NOT installed by this PR).
+#
+# Install steps (operator):
+#   cp moleculer/tools/systemd/moleculer-canary-monitor.{service,timer} ~/.config/systemd/user/
+#   # edit WorkingDirectory/ExecStart to the repo path
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now moleculer-canary-monitor.timer
+#
+# The monitor only runs read/negative canary probes against running twins and
+# incumbents; it never starts or stops them and never writes to the database.
+
+[Unit]
+Description=Moleculer twin synthetic canary monitor (parity drift check)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/codex/dev/nexus
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus/moleculer/tools/canary_monitor.py --all --history %h/.local/state/nexus/moleculer-canary-monitor.jsonl
+TimeoutStartSec=900
+Nice=10

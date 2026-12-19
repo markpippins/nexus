@@ -41,6 +41,7 @@ jest.mock("../services/db", () => {
     getRoleCheckpoints: jest.fn(async () => []),
     assignProcedures: jest.fn(async () => ({})),
     unassignProcedure: jest.fn(async () => ({})),
+    getResolvedRoleConfig: jest.fn(async () => undefined),
   };
 });
 
@@ -60,6 +61,7 @@ jest.mock("../services/memory", () => ({
 }));
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import express from "express";
 import request from "supertest";
@@ -220,7 +222,9 @@ function buildApp() {
   const { healthRouter } = require("../services/routes/health");
   const { projectionsRouter } = require("../services/routes/projections");
   const { tasksRouter } = require("../services/routes/tasks");
+  const { aiConfigRouter } = require("../services/routes/ai-config");
 
+  app.use("/config/ai", aiConfigRouter);
   app.use("/memory", memoryRouter);
   app.use("/prompts", promptsRouter);
   app.use("/config/failure-recovery", failureRecoveryRouter);
@@ -280,7 +284,76 @@ describe("dispatch envelope parity (stubbed stores)", () => {
   test("GET /projections/drift — stubbed rows → 200 envelope (incumbent shape)", async () => {
     const res = await request(app).get("/projections/drift");
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ total: 0, drifted: 0, clean: 0, entries: [] });
+    expect(res.body).toEqual({ total: 0, drifted: 0, unrendered: 0, missing: 0, clean: 0, entries: [] });
+  });
+
+  test("GET /projections/drift — classifies unrendered and missing like incumbent", async () => {
+    const { listProjections } = require("../services/db");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tackle-drift-"));
+    try {
+      const existing = path.join(dir, "unrendered.md");
+      fs.writeFileSync(existing, "# existing\n");
+      listProjections.mockResolvedValueOnce([
+        { id: "p1", name: "never-rendered", enabled: 1, target_path: existing, source_query: "", last_sha256: null },
+        { id: "p2", name: "missing-file", enabled: 1, target_path: path.join(dir, "missing.md"), source_query: "", last_sha256: "abc" },
+      ]);
+      const res = await request(app).get("/projections/drift");
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ total: 2, drifted: 0, unrendered: 1, missing: 1, clean: 0 });
+      const byName = Object.fromEntries(res.body.entries.map((e: any) => [e.name, e]));
+      expect(byName["never-rendered"]).toMatchObject({
+        unrendered: true,
+        untracked: true,
+        drift: false,
+        stored_sha256: null,
+      });
+      expect(byName["never-rendered"].disk_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(byName["missing-file"]).toMatchObject({ missing: true, drift: false });
+      expect(byName["missing-file"].unrendered).toBeUndefined();
+      expect(byName["missing-file"].untracked).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("GET /config/ai/resolve/:role — token gate", () => {
+    const saved = process.env.TACKLE_RESOLVE_TOKEN;
+    afterEach(() => {
+      if (saved === undefined) delete process.env.TACKLE_RESOLVE_TOKEN;
+      else process.env.TACKLE_RESOLVE_TOKEN = saved;
+    });
+
+    test("unset TACKLE_RESOLVE_TOKEN → 503", async () => {
+      delete process.env.TACKLE_RESOLVE_TOKEN;
+      const res = await request(app).get("/config/ai/resolve/engineer");
+      expect(res.status).toBe(503);
+      expect(res.body.error).toContain("TACKLE_RESOLVE_TOKEN is not set");
+    });
+
+    test("missing header → 401", async () => {
+      process.env.TACKLE_RESOLVE_TOKEN = "test-secret";
+      const res = await request(app).get("/config/ai/resolve/engineer");
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: "Missing x-tackle-resolve-token header" });
+    });
+
+    test("wrong token → 403", async () => {
+      process.env.TACKLE_RESOLVE_TOKEN = "test-secret";
+      const res = await request(app)
+        .get("/config/ai/resolve/engineer")
+        .set("x-tackle-resolve-token", "wrong-secret");
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: "Invalid x-tackle-resolve-token header" });
+    });
+
+    test("matching token passes the gate and sets no-store", async () => {
+      process.env.TACKLE_RESOLVE_TOKEN = "test-secret";
+      const res = await request(app)
+        .get("/config/ai/resolve/engineer")
+        .set("x-tackle-resolve-token", "test-secret");
+      expect(res.status).toBe(404);
+      expect(res.headers["cache-control"]).toBe("no-store");
+    });
   });
 
   test("unmatched route → Express finalhandler HTML (byte-parity surface)", async () => {

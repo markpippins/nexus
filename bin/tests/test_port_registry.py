@@ -69,8 +69,12 @@ class RegistrySchema(unittest.TestCase):
             self.assertEqual(missing, [], f"{e.get('port')}: missing {missing}")
             self.assertIn(e["port"], CANARY_BAND,
                           f"{e['port']}: canary ports live in the 4100-4599 band")
-            self.assertTrue(str(e["incumbent"]).endswith("-srv"),
-                            f"{e['port']}: incumbent must be a *-srv service")
+            # Incumbents are normally *-srv services, but the registry also
+            # carries plain-named TS/Python services (e.g. typescript/shrapnel,
+            # python/timeclock, python/peb-kernel); their directory + committed
+            # openapi.yaml are enforced by test_incumbent_dirs_and_contracts_exist.
+            self.assertIn("/", str(e["incumbent"]),
+                          f"{e['port']}: incumbent must be a repo-relative service directory")
 
     def test_infra_entries_have_all_fields(self):
         for e in self.reg["infra"]:

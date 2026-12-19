@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { configValidationErrors } from "../ai-config-validation.js";
+import { requireResolveToken } from "../resolve-auth.js";
 import {
   getAIConfigSnapshot,
   getAIProviders,
@@ -88,7 +90,8 @@ aiConfigRouter.get("/", async (_req, res) => {
 aiConfigRouter.get("/validate", async (_req, res) => {
   try {
     const warnings = await validateAIConfig();
-    res.json({ valid: warnings.length === 0, warnings });
+    const errors = configValidationErrors(warnings);
+    res.json({ valid: errors.length === 0, errors, warnings });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -427,7 +430,7 @@ aiConfigRouter.post("/bundles/:role", async (req, res) => {
 
 // ── Resolved Config ────────────────────────────────────────────
 
-aiConfigRouter.get("/resolve/:role", async (req, res) => {
+aiConfigRouter.get("/resolve/:role", requireResolveToken, async (req, res) => {
   try {
     const config = await getResolvedRoleConfig(req.params.role);
     if (!config) {

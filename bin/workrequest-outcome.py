@@ -23,11 +23,40 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 
 DEFAULT_NEBULA_URL = os.environ.get("NEBULA_URL", "http://localhost:3101")
+
+_EVIDENCE_KEY_ALIASES = {
+    "list_status_code": "list_status",
+    "detail_status_code": "detail_status",
+    "fields_compared": "compared_fields",
+    "target_request_id": "target_work_request_id",
+}
+
+
+def _snake_case_key(key: str) -> str:
+    text = key.strip().replace("-", "_")
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
+    return re.sub(r"_+", "_", text).strip("_").lower()
+
+
+def normalize_evidence_keys(value):
+    """Map camelCase evidence keys to the lane's snake_case contract."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            normalized = _snake_case_key(str(key))
+            normalized = _EVIDENCE_KEY_ALIASES.get(normalized, normalized)
+            out[normalized] = normalize_evidence_keys(item)
+        return out
+    if isinstance(value, list):
+        return [normalize_evidence_keys(item) for item in value]
+    return value
 
 
 def _post_json(url: str, payload: dict, timeout: float) -> tuple[int, dict]:
@@ -107,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         "role": args.role,
         "outcome_type": args.outcome_type,
         "summary": args.summary,
-        "evidence": evidence,
+        "evidence": normalize_evidence_keys(evidence),
         "suggested_role": args.suggested_role,
     }
     url = args.nebula_url.rstrip("/") + f"/api/work-requests/{args.request_id}/outcome"

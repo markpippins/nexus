@@ -71,6 +71,10 @@ TOOLING = {
     "resolution": {"canary-diff.py", "canary-run.sh"},
     "nebula": {"canary-diff.py", "canary-run.sh"},
     "assembly": {"canary-diff.py", "canary-run.sh"},
+    "shrapnel": {"canary-diff.py", "canary-run.sh"},
+    "lilac": {"canary-diff.py", "canary-run.sh"},
+    "timeclock": {"canary-diff.py", "canary-run.sh"},
+    "peb-kernel": {"canary-diff.py", "canary-run.sh"},
 }
 
 

@@ -1,0 +1,70 @@
+openapi: 3.0.3
+info:
+  title: "timeclock \u2014 Agent Timeclock API"
+  version: 0.1.0
+servers:
+- url: http://localhost:3600
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe.
+      operationId: get_healthz
+      responses:
+        '200':
+          description: Success
+  /:
+    get:
+      summary: Service root.
+      operationId: get_root
+      responses:
+        '200':
+          description: Success
+  /clock-in:
+    post:
+      summary: Clock in a session.
+      operationId: post_clock_in
+      responses:
+        '200':
+          description: Success
+  /clock-out:
+    post:
+      summary: Clock out a session.
+      operationId: post_clock_out
+      responses:
+        '200':
+          description: Success
+  /heartbeat:
+    post:
+      summary: Send a session heartbeat.
+      operationId: post_heartbeat
+      responses:
+        '200':
+          description: Success
+  /active:
+    get:
+      summary: List active sessions.
+      operationId: get_active
+      responses:
+        '200':
+          description: Success
+  /log:
+    get:
+      summary: List the session log.
+      operationId: get_log
+      responses:
+        '200':
+          description: Success
+  /stats:
+    get:
+      summary: Timeclock statistics.
+      operationId: get_stats
+      responses:
+        '200':
+          description: Success
+  /timeout-cleanup:
+    post:
+      summary: Clean up timed-out sessions.
+      operationId: post_timeout_cleanup
+      responses:
+        '200':
+          description: Success

@@ -57,17 +57,27 @@ export async function fetchSubstance(path, opts = {}) {
   return res.json();
 }
 
+const TS_KEYS = new Set(["createdAt", "updatedAt"]);
+
+function normalizeTimestamp(value) {
+  return typeof value === "string"
+    ? value.replace(/\.(\d{3})\d+Z$/, ".$1Z")
+    : value;
+}
+
 /**
  * Normalize substance's snake_case resolved-segment-set shape to the
- * camelCase assembly-srv convention.
+ * camelCase assembly-srv convention. Timestamps are truncated to
+ * milliseconds to match the incumbent's JSON output.
  */
 export function substanceToCamel(obj) {
   if (Array.isArray(obj)) return obj.map(substanceToCamel);
   if (obj && typeof obj === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(obj)) {
-      out[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] =
-        v && typeof v === 'object' ? substanceToCamel(v) : v;
+      const camel = k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+      const value = v && typeof v === 'object' ? substanceToCamel(v) : v;
+      out[camel] = TS_KEYS.has(camel) ? normalizeTimestamp(value) : value;
     }
     return out;
   }

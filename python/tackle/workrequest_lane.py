@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import os
+from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -81,6 +82,33 @@ CLAIM_NEXT_SQL = """
 
 RELEASE_CLAIM_SQL = """
     SELECT resolution.work_request_claim_release(%s::uuid, %s)
+"""
+
+# Single-flight advisory lock shared by every tick caller (both the lane timer
+# and the agent-scheduler timer). Session-scoped: the holder unlocks in finally.
+TICK_LOCK_SQL = (
+    "SELECT pg_try_advisory_lock(hashtext('tackle.workrequest_lane.tick')) AS acquired"
+)
+TICK_UNLOCK_SQL = (
+    "SELECT pg_advisory_unlock(hashtext('tackle.workrequest_lane.tick'))"
+)
+
+# Context keys that may name a registered Tackle task for this WorkRequest.
+# The task supplies the instructions and acceptance contract; the
+# WorkRequest supplies the subject, objective, and evidence.
+TASK_SLUG_KEYS = ("tackle_task_slug", "task_slug")
+
+RESOLVE_TASK_SQL = """
+    SELECT t.task_slug, t.role, t.active, t.acceptance_criteria,
+           p.id AS prompt_id, p.slug AS prompt_slug,
+           p.version AS prompt_version, p.title AS prompt_title,
+           p.body_md AS prompt_body,
+           (SELECT max(p2.version)
+              FROM tackle.prompts p2
+             WHERE p2.role = p.role AND p2.slug = p.slug) AS latest_prompt_version
+      FROM tackle.tasks t
+      JOIN tackle.prompts p ON p.id = t.prompt_id
+     WHERE t.task_slug = %s
 """
 
 
@@ -150,7 +178,40 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def build_prompt(role: str, claim: dict) -> str:
+def task_slug_of(claim: dict) -> str | None:
+    """Return the Tackle task slug named by this WorkRequest, if any."""
+    ctx = _context_of(claim)
+    for key in TASK_SLUG_KEYS:
+        value = ctx.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def resolve_task(conn, role: str, slug: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve a named Tackle task for a lane role.
+
+    Returns (task, None) on success or (None, reason) when the lane must fail
+    closed instead of dispatching a generic prompt. Reasons are stable
+    strings (also used as claim release reasons): ``task_unknown``,
+    ``task_inactive``, ``task_role_mismatch``, ``stale_prompt``.
+    """
+    rows = _query_dicts(conn, RESOLVE_TASK_SQL, (slug,))
+    if not rows:
+        return None, "task_unknown"
+    row = dict(rows[0])
+    if not row.get("active", True):
+        return None, "task_inactive"
+    if str(row.get("role") or "") != role:
+        return None, "task_role_mismatch"
+    prompt_version = row.get("prompt_version")
+    latest = row.get("latest_prompt_version")
+    if prompt_version is not None and latest is not None and prompt_version < latest:
+        return None, "stale_prompt"
+    return row, None
+
+
+def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> str:
     """Build the compact role prompt for one claimed WorkRequest."""
     request_id = str(claim.get("request_id") or "")
     claim_id = str(claim.get("claim_id") or "")
@@ -168,7 +229,7 @@ def build_prompt(role: str, claim: dict) -> str:
     for value in candidates:
         if isinstance(value, str):
             text = value.strip()
-            if text.startswith(("http://", "https://")) and text not in live_urls:
+            if urlsplit(text).scheme in ("http", "https") and text not in live_urls:
                 live_urls.append(text)
     has_source_evidence = source_outcome_evidence not in (None, "", {}, [])
     acceptance = ctx.get("acceptance_criteria")
@@ -179,6 +240,28 @@ def build_prompt(role: str, claim: dict) -> str:
     )
     request_kind = str(claim.get("request_kind") or "").strip()
     raw_constraints = _json_value(claim.get("constraints"))
+    suggested_role = ""
+    for key in ("suggested_role", "suggested_followup_role", "followup_role"):
+        candidate = ctx.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            if candidate.strip().lower() != role.strip().lower():
+                suggested_role = candidate.strip()
+                break
+    list_url = str(ctx.get("list_url") or "").strip()
+    detail_url = str(ctx.get("detail_url") or "").strip()
+    evidence_sample: dict[str, Any] = {}
+    if list_url:
+        evidence_sample["list_url"] = list_url
+    if detail_url:
+        evidence_sample["detail_url"] = detail_url
+    if list_url or detail_url:
+        evidence_sample.update({
+            "list_status": "<HTTP status int>",
+            "detail_status": "<HTTP status int>",
+            "matched": "<int>",
+            "mismatched": "<int>",
+            "unreadable": "<int>",
+        })
 
     lines = [
         f"You are running as the {role} role for one WorkRequest.",
@@ -190,6 +273,8 @@ def build_prompt(role: str, claim: dict) -> str:
     ]
     if request_kind:
         lines.append(f"Request kind: {request_kind}")
+    if suggested_role:
+        lines.append(f"Requested follow-up role: {suggested_role}")
     if source_outcome_id or source_outcome_summary or has_source_evidence or live_urls:
         lines.append("")
         if source_outcome_id:
@@ -212,24 +297,74 @@ def build_prompt(role: str, claim: dict) -> str:
             "Constraints:",
             json.dumps(raw_constraints, indent=2, sort_keys=True),
         ])
+    if task is not None:
+        task_criteria = task.get("acceptance_criteria") or []
+        if isinstance(task_criteria, str):
+            task_criteria = [task_criteria]
+        lines.extend([
+            "",
+            f"Tackle task: {task.get('task_slug')}",
+            f"Task prompt: {task.get('prompt_title')} "
+            f"(prompt version {task.get('prompt_version')}, "
+            f"current version {task.get('latest_prompt_version')})",
+            "Task instructions:",
+            str(task.get('prompt_body') or '').strip(),
+            "Task acceptance criteria (take precedence over the WorkRequest "
+            "acceptance criteria below):",
+        ])
+        lines.extend(f"- {criterion}" for criterion in task_criteria)
+        lines.append(
+            "Resolution order: the task supplies the instructions, "
+            "procedures, and acceptance contract; this WorkRequest supplies "
+            "the subject, objective, and evidence."
+        )
+        decision_output = any(
+            str(criterion).strip().lower().startswith("output:")
+            and "decision" in str(criterion).lower()
+            for criterion in task_criteria
+        )
+        if decision_output:
+            lines.append(
+                "Decision output: record the decision as a completed typed "
+                "outcome. Evidence JSON must contain decision "
+                "(approved / rejected / deferred), rationale, trade_offs, "
+                "and analysis_requests (array of strings, may be empty)."
+            )
     lines.extend([
         "Acceptance criteria:",
         acceptance_text,
     ])
     if description:
         lines.extend(["", "Description:", description])
+    outcome_command = (
+        f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
+        f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
+        "--summary \"<short result>\" --evidence-json '<json object>'"
+    )
+    if suggested_role:
+        outcome_command += f" --suggested-role {suggested_role}"
+
     lines.extend([
         "",
         "Rules:",
         "- Complete the objective and gather evidence. Do not change code outside what this request needs.",
         "- Do not edit nebula.implementation_plans, vision.tickets, execution.requests, or the existing plan/ticket pipeline.",
         "- Record the typed outcome with this exact command (HARNESS_JOB_ID and HARNESS_ROLE are read from the environment):",
-        (
-            f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
-            f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
-            "--summary \"<short result>\" --evidence-json '<json object>'"
-        ),
+        outcome_command,
         "- Add `--suggested-role <other-role>` only when a follow-up must go to a DIFFERENT role. Never suggest the same role. With no suggestion, a completed outcome settles with no follow-up so the lane stays idle.",
+    ])
+    if suggested_role:
+        lines.append(
+            f"- This request asks for a follow-up to `{suggested_role}`. "
+            f"The outcome command above already includes `--suggested-role {suggested_role}`; do not omit it."
+        )
+    if evidence_sample:
+        lines.extend([
+            "- Evidence JSON MUST be one JSON object with these exact keys and actual values (replace angle-bracket placeholders):",
+            "  " + json.dumps(evidence_sample, sort_keys=True),
+            "- Keep `list_url` and `detail_url` as full http(s) URLs from the Live URLs above so the follow-up inherits populated live_urls.",
+        ])
+    lines.extend([
         "- Use completed when the objective was reached, blocked when a decision or dependency is needed, failed when the attempt failed.",
         "- The command must succeed before you finish. If it fails, report the error; do not claim success.",
     ])
@@ -346,9 +481,20 @@ def dispatch_claim(
 ) -> dict[str, Any]:
     role = str(lane["role"])
     claim_id = str(claim["claim_id"])
+    task: dict[str, Any] | None = None
+    slug = task_slug_of(claim)
+    if slug:
+        task, reason = resolve_task(conn, role, slug)
+        if task is None:
+            release_claim(conn, claim_id, "task_unresolved")
+            return {
+                "status": "error",
+                "claim_id": claim_id,
+                "error": f"task {slug!r} unresolved for role {role}: {reason}",
+            }
     payload = {
         "role": role,
-        "prompt": build_prompt(role, claim),
+        "prompt": build_prompt(role, claim, task=task),
         "work_dir": lane.get("project_dir") or DEFAULT_PROJECT_DIR,
         "timeout_ms": int(lane.get("timeout_ms") or DEFAULT_TIMEOUT_MS),
         "channel": "workrequest",
@@ -361,6 +507,19 @@ def dispatch_claim(
     except Exception as exc:  # noqa: BLE001 — a failed launch must release the claim
         release_claim(conn, claim_id, "launch_failed")
         return {"status": "error", "claim_id": claim_id, "error": str(exc)}
+
+    # Shared admission governor denied capacity: this is a queue outcome, not
+    # a failed launch. Release without consuming an attempt or dead-lettering.
+    if status == 429 or (isinstance(body, dict) and body.get("error") == "capacity_denied"):
+        release_claim(conn, claim_id, "capacity_denied")
+        return {
+            "status": "queued",
+            "reason": "capacity_denied",
+            "claim_id": claim_id,
+            "request_id": str(claim.get("request_id") or ""),
+            "http_status": status,
+            "detail": body.get("admission") if isinstance(body, dict) else None,
+        }
 
     if status not in (200, 202) or not isinstance(body, dict) or not body.get("job_id"):
         detail = body.get("error") if isinstance(body, dict) else str(body)
@@ -380,6 +539,29 @@ def dispatch_claim(
     }
 
 
+def acquire_tick_lock(conn) -> bool:
+    """Try the single-flight tick advisory lock.
+
+    A fake cursor with no returned rows is treated as acquired so hermetic
+    tests do not need to model PostgreSQL advisory locks.
+    """
+    try:
+        rows = _query_dicts(conn, TICK_LOCK_SQL)
+    except Exception as exc:  # noqa: BLE001 — missing function on old DB must not stop tick
+        _log.warning("tick advisory lock unavailable, continuing unlocked: %s", exc)
+        return True
+    if not rows:
+        return True
+    return bool(rows[0].get("acquired"))
+
+
+def release_tick_lock(conn) -> None:
+    try:
+        _query_dicts(conn, TICK_UNLOCK_SQL)
+    except Exception:  # noqa: BLE001 — best effort unlock before close
+        pass
+
+
 def tick(
     conn,
     *,
@@ -388,15 +570,43 @@ def tick(
     now: datetime | None = None,
     harness_url: str | None = None,
 ) -> dict[str, Any]:
-    """One scheduled lane tick: recover stale claims, claim, and dispatch."""
+    """One scheduled lane tick: recover stale claims, claim, and dispatch.
+
+    Takes a PostgreSQL advisory lock so the two 1-minute timers (lane and
+    agent-scheduler) cannot run overlapping claim ticks. A second concurrent
+    tick exits cleanly with ``already_running`` true.
+    """
     summary: dict[str, Any] = {
         "recovered": 0,
         "claimed": 0,
         "dispatched": 0,
+        "queued": 0,
         "errors": 0,
+        "already_running": False,
         "items": [],
     }
 
+    if not acquire_tick_lock(conn):
+        summary["already_running"] = True
+        _log.info("WorkRequest lane tick skipped: another tick holds the lock")
+        return summary
+    try:
+        _tick_locked(conn, summary, lanes=lanes, http_post=http_post,
+                     now=now, harness_url=harness_url)
+    finally:
+        release_tick_lock(conn)
+    return summary
+
+
+def _tick_locked(
+    conn,
+    summary: dict[str, Any],
+    *,
+    lanes: list[dict[str, Any]] | None = None,
+    http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
+    now: datetime | None = None,
+    harness_url: str | None = None,
+) -> None:
     recovered = recover_claims(conn, now=now)
     summary["recovered"] = len(recovered)
     if recovered:
@@ -436,6 +646,13 @@ def tick(
                 "dispatched WorkRequest %s to harness job %s (claim=%s)",
                 claim.get("request_id"), result.get("job_id"), claim.get("claim_id"),
             )
+        elif result.get("status") == "queued":
+            summary["queued"] += 1
+            summary["items"].append({"action": "queued", "role": role, **result})
+            _log.info(
+                "WorkRequest %s queued for role=%s: %s (claim=%s)",
+                claim.get("request_id"), role, result.get("reason"), claim.get("claim_id"),
+            )
         else:
             summary["errors"] += 1
             summary["items"].append({"action": "error", "role": role, **result})
@@ -444,7 +661,6 @@ def tick(
                 claim.get("request_id"), role, result.get("error"),
             )
 
-    return summary
 
 
 def _setup_logging() -> None:

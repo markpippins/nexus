@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info:
+  title: "peb-kernel \u2014 Python PEB Kernel API"
+  version: 0.1.0
+servers:
+- url: http://localhost:8098
+paths:
+  /api/v1/peb/transaction:
+    post:
+      summary: Submit a PEB transaction for admission.
+      operationId: post_api_v1_peb_transaction
+      responses:
+        '200':
+          description: Success
+  /actuator/health:
+    get:
+      summary: Health check.
+      operationId: get_actuator_health
+      responses:
+        '200':
+          description: Success
+  /api/v1/peb/state/hash:
+    get:
+      summary: Current PEB state digest (Merkle root, per-document hashes, decision hash).
+      operationId: get_api_v1_peb_state_hash
+      responses:
+        '200':
+          description: Success
+  /api/v1/peb/capabilities:
+    post:
+      summary: Register a tool capability on this kernel.
+      operationId: post_api_v1_peb_capabilities
+      responses:
+        '200':
+          description: Success
+    get:
+      summary: List the capabilities registered on this kernel.
+      operationId: get_api_v1_peb_capabilities
+      responses:
+        '200':
+          description: Success

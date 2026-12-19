@@ -117,6 +117,47 @@ def test_build_prompt_requires_a_different_role_for_followup_suggestion():
     assert "--suggested-role <role>" not in prompt
 
 
+def test_build_prompt_hands_concrete_suggested_role_and_evidence_contract():
+    list_url = "http://localhost:3101/api/work-requests?limit=100&offset=0"
+    detail_url = "http://localhost:3101/api/work-requests/468aa85c-8b75-44ea-885f-2d5ca9dfdcf2"
+    prompt = lane.build_prompt(
+        "devops",
+        claim_row(
+            context={
+                "objective": "Compare list and detail payloads.",
+                "suggested_role": "builder",
+                "list_url": list_url,
+                "detail_url": detail_url,
+            }
+        ),
+    )
+
+    assert "Requested follow-up role: builder" in prompt
+    assert "--suggested-role builder" in prompt
+    assert "already includes `--suggested-role builder`; do not omit it." in prompt
+    assert f'"list_url": "{list_url}"' in prompt
+    assert f'"detail_url": "{detail_url}"' in prompt
+    assert '"matched": "<int>"' in prompt
+    assert '"mismatched": "<int>"' in prompt
+    assert '"unreadable": "<int>"' in prompt
+
+
+def test_build_prompt_ignores_same_role_suggestion_and_accepts_alias():
+    same_role = lane.build_prompt(
+        "devops",
+        claim_row(context={"objective": "x", "suggested_role": "devops"}),
+    )
+    assert "Requested follow-up role:" not in same_role
+    assert "--suggested-role devops" not in same_role
+
+    aliased = lane.build_prompt(
+        "devops",
+        claim_row(context={"objective": "x", "suggested_followup_role": "builder"}),
+    )
+    assert "Requested follow-up role: builder" in aliased
+    assert "--suggested-role builder" in aliased
+
+
 def test_build_prompt_accepts_dict_context():
     prompt = lane.build_prompt("devops", claim_row(context={"objective": "dict objective"}))
     assert "Objective: dict objective" in prompt
@@ -352,3 +393,45 @@ def test_scheduler_runner_isolates_lane_tick_failure(monkeypatch):
 
     assert summary["errors"] == 1
     assert "lane unavailable" in summary["items"][0]["error"]
+
+
+def test_tick_exits_already_running_when_advisory_lock_is_held():
+    def handler(sql, params):
+        if "pg_try_advisory_lock" in sql:
+            return [(False,)], ["acquired"]
+        return [], []
+
+    conn = FakeConn(handler)
+    calls = []
+    summary = lane.tick(
+        conn,
+        lanes=[{"role": "devops", "enabled": True}],
+        http_post=lambda url, payload: calls.append(payload) or (202, {"job_id": "x"}),
+    )
+
+    assert summary["already_running"] is True
+    assert summary["claimed"] == 0
+    assert calls == []
+    assert not any("work_request_claim_next" in c[0] for c in conn.executed)
+
+
+def test_dispatch_capacity_denied_is_a_queue_outcome_not_an_error():
+    conn = make_conn(claim=claim_row())
+
+    summary = lane.tick(
+        conn,
+        lanes=[{"role": "devops", "enabled": True}],
+        http_post=lambda *_: (429, {
+            "error": "capacity_denied",
+            "outcome": "CAPACITY_DENIED",
+            "admission": {"dimension": "global", "limit": 2, "active": 2},
+        }),
+    )
+
+    assert summary["claimed"] == 1
+    assert summary["dispatched"] == 0
+    assert summary["queued"] == 1
+    assert summary["errors"] == 0
+    releases = [c for c in conn.executed if "work_request_claim_release" in c[0]]
+    assert releases
+    assert releases[0][1] == ("11111111-1111-4111-8111-111111111111", "capacity_denied")

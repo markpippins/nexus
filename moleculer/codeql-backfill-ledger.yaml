@@ -65,7 +65,7 @@ entries:
     rule_id: js/cors-permissive-configuration
     incumbent_path: typescript/substance-srv/src/index.ts
     twin_path: moleculer/substance/services/express-app.ts
-    status: open
+    status: backfilled
     owner: engineer
     opened: 2026-10-01
     timebox: 2026-11-01
@@ -73,6 +73,9 @@ entries:
       Twin CORS config copied verbatim from the incumbent's permissive
       default; same rule open on both sides. Fix-on-port applies: tighten in
       twin, then backfill to the incumbent in the same or follow-up PR.
+      BACKFILLED 2026-10-01 by PR #708 (commit ef1cb4cdc): incumbent and twin
+      both moved to the env-driven allowlist form (SUBSTANCE_CORS_ORIGINS);
+      same change on both sides, recorded in tools/security/backfill-ledger.yaml.
 
   # Approved backfill, forward-seeded (Ruling 1/4 §"Specific backfills
   # approved now"): the assembly twin's bridges router is rate-limited
@@ -83,14 +86,16 @@ entries:
     rule_id: js/missing-rate-limiting
     incumbent_path: typescript/assembly-srv/src/routes/bridges.js
     twin_path: moleculer/assembly/src/routes/bridges.js
-    status: open
+    status: backfilled
     owner: engineer
     opened: 2026-10-01
     timebox: 2026-11-01
     note: >
       Router-level limiter exists in the twin (day-one hardening); incumbent
-      bridges router has 9 open js/missing-rate-limiting alerts. Backfill
-      approved by Ruling 1/4; in flight as PR #694.
+      bridges router had 9 open js/missing-rate-limiting alerts. Backfill
+      approved by Ruling 1/4. BACKFILLED by PR #694 (commit 701940bb1):
+      typescript/assembly-srv/src/routes/bridges.js now registers
+      bridgesLimiter (120/min/IP) before all bridges routes.
 
   # Priority 1 (SSRF-class pattern; Ruling 1/4): nebula twin hardening —
   # the numeric-id gate on the auto-compile fetch URL. The twin lands via
@@ -99,11 +104,14 @@ entries:
     rule_id: js/ssrf
     incumbent_path: typescript/nebula-srv/src/routes.ts
     twin_path: moleculer/nebula/src/routes.ts
-    status: open
+    status: backfilled
     owner: engineer
     opened: 2026-10-01
     timebox: 2026-10-15
     note: >
       Priority 1 (SSRF-class): numeric-id gate on the auto-compile fetch URL
-      exists in the twin; incumbent carries the unguarded pattern. Timebox is
-      deliberately short per the ruling.
+      exists in the twin; incumbent carried the unguarded pattern. Timebox was
+      deliberately short per the ruling. BACKFILLED by commit d8e101cf3
+      ('fix(nebula-srv): backfill twin #685's 3x CodeQL hardening'): incumbent
+      now has the numeric-shape gate (/^\d+$/) and requirementCompileUrl
+      encodeURIComponent sanitizer, matching the twin.

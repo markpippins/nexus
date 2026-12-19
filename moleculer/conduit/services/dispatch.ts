@@ -13,6 +13,16 @@ const finalhandler = require("finalhandler") as (
   res: Response,
 ) => (err?: any) => void;
 
+/**
+ * Canonical dispatch-through-Express helper for moleculer twins.
+ *
+ * Source of truth: moleculer/shared/dispatch.ts. Each twin carries a byte-
+ * identical copy at services/dispatch.ts (per-package builds keep their own
+ * tsconfig rootDir). Sync with:
+ *
+ *   python3 moleculer/tools/sync_dispatch_express.py --check
+ *   python3 moleculer/tools/sync_dispatch_express.py --write
+ */
 /** Route a real gateway request through the Express app and wait for completion. */
 export function dispatch(app: Express, req: Request, res: Response): Promise<void> {
   return new Promise<void>((resolve, reject) => {

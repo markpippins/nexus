@@ -159,6 +159,9 @@ KNOWN_UNVERIFIABLE = {
     # unverifiable is the relation's existence here, not the ON CONFLICT target.
     # Retire this pin the moment the migration is applied anywhere we audit.
     ("typescript/lilac-srv/src/repository.ts", "resolution.mutation_provenance"),
+    # verbatim twin copy of the same repository (moleculer/lilac_port); same
+    # staged-inert relation, same pin — retire together when the migration lands.
+    ("moleculer/lilac/services/repository.ts", "resolution.mutation_provenance"),
     # unqualified: no table named `history` in ANY schema of `nexus`
     ("typescript/tackle-seeds/index.ts", "history"),
     # `shrapnel.stereotype_instance_storage` is absent from every database on
@@ -206,6 +209,43 @@ KNOWN_UNVERIFIABLE = {
      "tackle.workrequest_lane"),
     ("bin/tests/test_v234_workrequest_requeue.py",
      "tackle.workrequest_lane"),
+    # V235 (Campaign 2) likewise replaces work_request_claim_release and
+    # reuses its dead-letter upsert; same vintage gap as V233/V234 above.
+    ("sql/V235__workrequest_durable_blocking.sql",
+     "resolution.work_request_dead_letter"),
+    # V237 (Campaign 4) targets WorkRequest revision/evidence tables that
+    # are live in the `nexus` database (migration applied) but absent from
+    # the ci-bootstrap dump the tier seeds from, same as V233/V234/V235.
+    # The conflict targets are the UNIQUE constraints defined by V237 itself.
+    ("sql/V237__workrequest_revision_refinement.sql",
+     "resolution.work_request_revision"),
+    ("sql/V237__workrequest_revision_refinement.sql",
+     "resolution.work_request_evidence"),
+    # V238 (Campaign 5) adds resolution.admission_limit and reuses the
+    # existing dead-letter upsert; both are live in `nexus` but absent from
+    # the ci-bootstrap dump the tier seeds from, same vintage gap.
+    ("sql/V238__workrequest_admission_governor.sql",
+     "resolution.admission_limit"),
+    ("sql/V238__workrequest_admission_governor.sql",
+     "resolution.work_request_dead_letter"),
+    ("bin/tests/test_v238_workrequest_admission_governor.py",
+     "resolution.admission_limit"),
+    # V239 (Campaign 6) adds lineage/budget tables that are live in `nexus`
+    # but absent from the ci-bootstrap dump the tier seeds from, same
+    # vintage gap as V233/V234/V235/V237/V238 above.
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget_ledger"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_budget_limit"),
+    ("sql/V239__workrequest_recursive_budgets.sql",
+     "resolution.work_request_lineage"),
+    # V240 (Campaign 7) tests upsert admission_limit, which is live in
+    # `nexus` but absent from the ci-bootstrap dump the tier seeds from,
+    # same vintage gap as V233/V234/V235/V237/V238/V239 above.
+    ("bin/tests/test_v240_workrequest_recovery_observability.py",
+     "resolution.admission_limit"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}

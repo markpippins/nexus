@@ -37,6 +37,7 @@ import {
 import { agyArgs, agyModelFromEnv } from "./agy-cli.js";
 import { codexArgs, codexModelFromEnv } from "./codex-cli.js";
 import { ADMISSION_OUTCOME } from "./admission.js";
+import { checkCapacityAdmission } from "./capacity-admission.js";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { createHash } from "crypto";
@@ -638,6 +639,54 @@ app.post("/run", async (req, res) => {
 
     // 2. Merge overrides
     const effectiveHarnessId = harness_id || resolved.harness_id;
+    // ── Shared concurrency admission governor (V238) ─────────────
+    // Same SQL authority as the incumbent and the WorkRequest lane; a
+    // denial is a queue outcome, not a failed attempt.
+    const subjectClaimId = (
+      work_request_claim_id !== undefined &&
+      work_request_claim_id !== null &&
+      String(work_request_claim_id).trim() !== ""
+    ) ? String(work_request_claim_id).trim() : null;
+    const capacityAdmission = await checkCapacityAdmission({
+      role,
+      providerModel: effectiveModel ?? null,
+      claimId: subjectClaimId,
+    });
+    if (!capacityAdmission.ok) {
+      await log(
+        "warn",
+        `run-direct job=${jobId} role=${role} — capacity denied: ${capacityAdmission.dimension ?? "unknown"} (${capacityAdmission.reason})`
+      );
+      await emitEvent({
+        event_type: "admission.denied",
+        source: `harness-srv.run-direct.${channel}`,
+        aggregate_type: "harness_job",
+        aggregate_id: jobId,
+        payload: {
+          role,
+          channel,
+          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
+          reason: capacityAdmission.reason,
+          dimension: capacityAdmission.dimension,
+          dimension_key: capacityAdmission.dimension_key,
+        },
+        actor_type: "system",
+      });
+      return res.status(capacityAdmission.status).json({
+        job_id: jobId,
+        error: capacityAdmission.code,
+        outcome: capacityAdmission.outcome,
+        admission: {
+          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
+          reason: capacityAdmission.reason,
+          dimension: capacityAdmission.dimension,
+          dimension_key: capacityAdmission.dimension_key,
+          limit: capacityAdmission.limit,
+          active: capacityAdmission.active,
+        },
+      });
+    }
+
     // Resolve + boundary-check the user-supplied override before it can
     // reach spawn cwd/--dir (CodeQL js/path-injection remediation).
     const effectiveWorkDir = work_dir ? String(work_dir) : WORK_DIR;
@@ -980,6 +1029,7 @@ app.post("/run-direct", async (req, res) => {
       timeout_ms: raw_timeout_ms = 600_000,
       channel = "duality",
       async: asyncMode = false,
+      work_request_claim_id,
     } = req.body;
     // Clamp the user-controlled duration before it reaches any timer
     // (CodeQL js/resource-exhaustion remediation).
