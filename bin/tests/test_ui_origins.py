@@ -16,7 +16,7 @@ import re
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-SRC = REPO / "angular" / "nexus-console" / "src"
+SRC = REPO / "ui" / "nexus-console" / "src"
 APP = SRC / "app.component.ts"
 HELPER = SRC / "ui-origins.ts"
 SELECTOR = SRC / "components" / "external-site-selector" / "external-site-selector.component.ts"

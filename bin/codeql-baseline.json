@@ -3481,7 +3481,7 @@
  },
  "captured_at": "2026-10-01T17:07:02Z",
  "commit_sha": "ead7ff59a4eb4ffa802aa7dcaa165449f88eb6ba",
- "content_sha256": "03c1ee5324b40f0740df1ea4d85a97ac063ee38b9d9b3c8a44269ac7924a355e",
+ "content_sha256": "2cb592b9e579f9f4e0e6b93fc3e5687e16f43ae62df6371bb71b8cb0b2a21c69",
  "ref": "main",
  "schema": "codeql-baseline/1"
 }

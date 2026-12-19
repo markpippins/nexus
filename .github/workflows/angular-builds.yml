@@ -14,7 +14,7 @@
 #      the 8.x line is a major bump, so compatibility is exercised, not
 #      assumed.
 #
-# The matrix is every committed Angular CLI project under angular/* — the same
+# The matrix is every committed Angular CLI project under ui/* — the same
 # set `check-tar-floor.mjs` discovers, and the same set bin/tests/
 # test_angular_tar_floor.py asserts here. A fourth UI cannot be added without
 # joining the matrix.

@@ -6,7 +6,7 @@
     {
       "name": "nexus-angular-readme",
       "path": "ui/README.md",
-      "sha256": "9db059ea9fa6da9646c1e6f60b4bfbba47778df6bd1eeec7c6d42b52323100f9"
+      "sha256": "467927896351e20a73fbf999b102b3f8f902d1a1a394aa70b63ef3d91057da85"
     },
     {
       "name": "nexus-architect-doc",
@@ -16,7 +16,7 @@
     {
       "name": "nexus-architecture",
       "path": "ARCHITECTURE.md",
-      "sha256": "454cd96b9ecaad33a908028cbaedf5575313d486712cec90ac181f12ece970e3"
+      "sha256": "6d09159cc6141caa9a38e11cd10966c35fc0e0fd72e88cbf75d3a3bec100ec2f"
     },
     {
       "name": "nexus-go-readme",
@@ -41,7 +41,7 @@
     {
       "name": "nexus-readme",
       "path": "README.md",
-      "sha256": "87efb1fc8ccdae6be1da014fdc10a91ae82f5cbc56c13a86505326b22eb6660c"
+      "sha256": "cc752a58706c164d733f66a4595520c139829504a3229376fcaf16a9d0fc00bb"
     },
     {
       "name": "nexus-rust-readme",

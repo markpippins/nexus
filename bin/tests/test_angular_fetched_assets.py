@@ -1,6 +1,6 @@
 """Gate the fetched-asset build guard's own suite in `make bintests`.
 
-The guard lives at angular/tools/check-fetched-assets.mjs and its tests are
+The guard lives at ui/tools/check-fetched-assets.mjs and its tests are
 Node's built-in runner (no dependencies). run_bin_tests.py only discovers
 bin/tests/test_*.py, so without this bridge the guard's tests would be ungated
 -- the exact "silently not run" failure mode that runner exists to prevent.
@@ -27,7 +27,7 @@ if str(_GUARD_REPO_ROOT) not in sys.path:
 from host_tool_guard import missing_tools  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
-TOOLS = REPO / "angular" / "tools"
+TOOLS = REPO / "ui" / "tools"
 SUITE = TOOLS / "check-fetched-assets.test.mjs"
 GUARD = TOOLS / "check-fetched-assets.mjs"
 
@@ -35,7 +35,7 @@ GUARD = TOOLS / "check-fetched-assets.mjs"
 def _committed(pattern: str) -> list[pathlib.Path]:
     """Repo paths matching `pattern` that THIS repository commits.
 
-    `angular/*` mixes committed apps with submodules (data-explorer-ui) and
+    `ui/*` mixes committed apps with submodules (data-explorer-ui) and
     gitignored scratch copies (application-host). A filesystem glob sees all
     three on a developer machine and only the committed one in CI, so this guard
     has to ask git what the commit actually contains.
@@ -77,7 +77,7 @@ class FetchedAssetGuardTests(unittest.TestCase):
 
     def test_angular_cli_builds_run_the_guard(self):
         """The guard is only a build-time check if the build invokes it."""
-        cli_projects = sorted({path.parent for path in _committed("angular/*/angular.json")})
+        cli_projects = sorted({path.parent for path in _committed("ui/*/angular.json")})
         self.assertGreater(len(cli_projects), 0, "no committed Angular CLI projects found")
         self.assertGreater(len(cli_projects), 0, "no Angular CLI projects found")
         for project in cli_projects:

@@ -144,8 +144,8 @@ ANG_ID=$(create_system "UI Apps" '"UI frontend applications"' "ui/README.md" "")
   create_subsystem "$ANG_ID" "Nexus Orb" '"Orb visualization component"' "ui/nexus-orb/README.md"
   create_workspace "$ANG_ID" "" "ui/nexus-orb"
 
-  create_subsystem "$ANG_ID" "Prompt Architect" '"Prompt crafting interface"' "angular/prompt-architect/README.md"
-  create_workspace "$ANG_ID" "" "angular/prompt-architect"
+  create_subsystem "$ANG_ID" "Prompt Architect" '"Prompt crafting interface"' "ui/view-architect/README.md"
+  create_workspace "$ANG_ID" "" "ui/view-architect"
 }
 
 # ── TypeScript Services ────────────────────────────────────────────

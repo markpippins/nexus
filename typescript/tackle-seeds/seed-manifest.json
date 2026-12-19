@@ -2181,7 +2181,7 @@
         "lead-engineer",
         "topologist"
       ],
-      "sha256": "5b231e5c928551faf77b714693254f2936eaac29ad0b4f1dbba37366e9571ec0",
+      "sha256": "66133c2165d164350e3a28151c888c20c5ab496f25026be0f45898a704f41580",
       "slug": "verification-commands",
       "summary": "Build, typecheck, and test commands for the nexus workspace.",
       "tags": [

@@ -67,7 +67,7 @@ SNAPSHOT = REPO / "sql" / "ci-bootstrap" / "nexus-ci-bootstrap.sql"
 
 # Directories holding runtime code. Docs/audit trees are excluded on purpose:
 # prose mentions schemas in passing and would make this a spell-checker.
-SOURCE_ROOTS = ("typescript", "python", "bin", "adonisjs", "angular")
+SOURCE_ROOTS = ("typescript", "python", "bin", "adonisjs", "ui")
 SOURCE_SUFFIXES = (".ts", ".js", ".mjs", ".py", ".adonisjs", ".java")
 
 # Never runtime code: build output, vendored deps, virtualenvs, interpreter
@@ -81,7 +81,7 @@ SOURCE_SUFFIXES = (".ts", ".js", ".mjs", ".py", ".adonisjs", ".java")
 # this exclusion the guard passes in CI (no venv) and fails on any checkout with
 # an environment installed — the inverse of useful.
 SKIP_PATH = re.compile(
-    r"(node_modules|/dist/|/build/|/\.git/|__pycache__|/\.ui/"
+    r"(node_modules|/dist/|/build/|/\.git/|__pycache__|/\.angular/"
     r"|site-packages|/\.venv/|/venv/|/\.tox/|/\.nox/|/\.eggs/|\.egg-info/"
     r"|/__pypackages__/|/\.mypy_cache/|/\.pytest_cache/|/\.ruff_cache/)"
 )

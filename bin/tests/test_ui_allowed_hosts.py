@@ -34,7 +34,7 @@ import subprocess
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-ANGULAR = REPO / "angular"
+UI = REPO / "ui"
 
 
 def _committed(pattern: str) -> list[pathlib.Path]:
@@ -42,8 +42,8 @@ def _committed(pattern: str) -> list[pathlib.Path]:
 
     A filesystem glob is checkout-dependent in both directions: CI initialises
     submodules empty and has no ignored scratch directories, while a developer
-    checkout has `angular/data-explorer-ui` (a gitlink) and
-    `angular/application-host` (gitignored) sitting there with their own configs.
+    checkout has `ui/data-explorer-ui` (a gitlink) and
+    `ui/application-host` (gitignored) sitting there with their own configs.
     Scanning those makes the same commit pass in CI and fail locally on content
     this repo neither owns nor can fix -- the module docstring's "apps whose
     sources live outside this repo (embedded checkouts) cannot be gated here".
@@ -72,7 +72,7 @@ def _serve_options(angular_json: pathlib.Path) -> dict | None:
 class UiAllowedHostsTests(unittest.TestCase):
     def test_every_committed_angular_app_allows_the_lan_host(self):
         checked = 0
-        for angular_json in sorted(ANGULAR.glob("*/angular.json")):
+        for angular_json in sorted(UI.glob("*/angular.json")):
             opts = _serve_options(angular_json)
             if opts is None:
                 continue
@@ -88,7 +88,7 @@ class UiAllowedHostsTests(unittest.TestCase):
         self.assertGreater(checked, 0, "no angular apps found -- wrong repo root?")
 
     def test_every_committed_vite_app_reads_hosts_from_the_environment(self):
-        configs = sorted(_committed("angular/*/vite.config.ts"))
+        configs = sorted(_committed("ui/*/vite.config.ts"))
         self.assertGreater(len(configs), 0, "no committed vite configs found")
         for cfg in configs:
             text = cfg.read_text(encoding="utf-8")
@@ -104,7 +104,7 @@ class UiAllowedHostsTests(unittest.TestCase):
             )
 
     def test_no_machine_name_is_committed_in_angular_serve_options(self):
-        for angular_json in sorted(ANGULAR.glob("*/angular.json")):
+        for angular_json in sorted(UI.glob("*/angular.json")):
             text = angular_json.read_text(encoding="utf-8")
             self.assertNotIn(
                 "titanium",
@@ -121,7 +121,7 @@ class UiAllowedHostsTests(unittest.TestCase):
         """
         declared = {}
         for app in ("cascade-ui", "nexus-console"):
-            opts = _serve_options(ANGULAR / app / "angular.json")
+            opts = _serve_options(UI / app / "angular.json")
             self.assertIsNotNone(opts, f"{app}: no serve options")
             declared[app] = opts.get("host")
         for app, host in declared.items():
