@@ -216,7 +216,7 @@ def _parse_string_list(raw) -> list[str]:
     if raw is None or isinstance(raw, bool):
         return []
     if isinstance(raw, (list, tuple, set)):
-        return [str(item) for item in raw if item is not None and str(item).strip()]
+        return [str(item).strip() for item in raw if item is not None and str(item).strip()]
     if isinstance(raw, str):
         text = raw.strip()
         if not text:
@@ -226,7 +226,7 @@ def _parse_string_list(raw) -> list[str]:
         except (json.JSONDecodeError, TypeError):
             return [part.strip() for part in text.split(",") if part.strip()]
         if isinstance(parsed, list):
-            return [str(item) for item in parsed if item is not None and str(item).strip()]
+            return [str(item).strip() for item in parsed if item is not None and str(item).strip()]
         if parsed is None or isinstance(parsed, (dict, bool)):
             return []
         return [str(parsed)]

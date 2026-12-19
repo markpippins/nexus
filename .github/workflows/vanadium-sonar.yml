@@ -324,9 +324,11 @@ jobs:
         # the rest of conduit's DB surface stays uncovered by design.
         run: |
           mkdir -p coverage
-          PYTHONPATH=python/conduit \
+          PYTHONPATH=python:python/conduit \
             python3 -m pytest \
             python/conduit/tests/test_expiry_generation_payload.py \
+            python/conduit/tests/test_bridge_sync.py \
+            python/conduit/tests/test_wrp_kernel.py \
             --cov=python/conduit \
             --cov-report=xml:coverage/python-conduit.xml \
             --cov-report=term-missing -q

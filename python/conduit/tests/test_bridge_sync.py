@@ -20,6 +20,12 @@ def test_parse_string_list_handles_legacy_shapes():
     assert _parse_string_list('"single"') == ["single"]
     assert _parse_string_list("not-json,plain") == ["not-json", "plain"]
     assert _parse_string_list(77) == ["77"]
+    assert _parse_string_list(["a", "", None, " b "]) == ["a", "b"]
+    assert _parse_string_list(("x", "y")) == ["x", "y"]
+    assert _parse_string_list(True) == []
+    assert _parse_string_list("null") == []
+    assert _parse_string_list("{}") == []
+    assert _parse_string_list("true") == []
 
 
 def test_receipt_mapping_normalizes_scalar_plan_fields():
@@ -37,3 +43,23 @@ def test_receipt_mapping_normalizes_scalar_plan_fields():
     assert mapped["dependencies"] == ["8261645"]
     assert mapped["files_affected"] == ["a/b", "c/d"]
     assert mapped["metadata"] == {"receipt_type": "PLAN_CREATE"}
+
+
+def test_receipt_mapping_keeps_dict_metadata_and_tolerates_bad_json():
+    base = {
+        "id": "rec-2",
+        "plan_id": "8261652",
+        "type": "PLAN_CREATE",
+        "agent_role": "engineer",
+    }
+    mapped = _conduit_receipt_to_kernel_receipt(
+        {**base, "metadata_json": '{"k": 1}'}, None
+    )
+    assert mapped["metadata"] == {"k": 1, "receipt_type": "PLAN_CREATE"}
+    assert mapped["dependencies"] == []
+    assert mapped["files_affected"] == []
+
+    broken = _conduit_receipt_to_kernel_receipt(
+        {**base, "metadata_json": "{not-json"}, None
+    )
+    assert broken["metadata"] == {"receipt_type": "PLAN_CREATE"}

@@ -673,7 +673,7 @@ class TestKernelEngineReduce:
         assert "rec_ok" in engine.kernel_state.receipts
 
     def test_reduce_scalar_dependencies(self):
-        """Scalar legacy dependency fields must not crash graph updates."""
+        """Scalar legacy dependency/file fields must not crash graph updates."""
         engine = KernelEngine()
         delta = KernelDelta(
             delta_id="delta_scalar_dep",
@@ -683,13 +683,32 @@ class TestKernelEngineReduce:
                 "plan_id": "8261652",
                 "type": "PLAN_CREATE",
                 "dependencies": 8261645,
-                "files_affected": "nexus/python/conduit,bin/tool",
+                "files_affected": 42,
             }],
             affected_plans={"8261652"},
         )
         result = engine.reduce(delta)
         assert result.is_ok
         assert "rec_scalar" in result.value.receipts
+
+    def test_reduce_scalar_string_files_do_not_crash(self):
+        """Legacy CSV file strings are tolerated by graph updates."""
+        engine = KernelEngine()
+        delta = KernelDelta(
+            delta_id="delta_csv_files",
+            batch_id="batch_01",
+            receipts=[{
+                "id": "rec_csv",
+                "plan_id": "8261652",
+                "type": "PLAN_CREATE",
+                "dependencies": "not-json,plain",
+                "files_affected": "a/b,c/d",
+            }],
+            affected_plans={"8261652"},
+        )
+        result = engine.reduce(delta)
+        assert result.is_ok
+        assert "rec_csv" in result.value.receipts
 
     def test_reduce_missing_receipt_id(self):
         """A receipt without an id is rejected."""
