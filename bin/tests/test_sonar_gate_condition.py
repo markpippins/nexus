@@ -6,21 +6,30 @@ day. Its parsing broke on every SonarQube response shape it met:
 
   - 9.9 conditions: {id, metric, op, error}
   - 10.x conditions: {id, metricKey, op, errorThreshold}
-  - measures: {value}, {period: {value}}, {periods: [{value}]}
+  - measures/project status values: {actualValue}, {value}, {periods:[{value}]}
 
-The script owns that parsing now. These tests pin it without a network:
+Background (2026-12-19): alignment used to run before the scan and read
+project-wide /api/measures/component, which returns whichever branch scanned
+last. The script now binds alignment to THIS scan: report-task.txt ceTaskId ->
+CE task analysisId -> project_status?analysisId actualValue. These tests pin
+that path without a network:
 
 - gate lookup: id extracted; absent/odd payloads raise ValueError
-- measure extraction: all three shapes; absent metric -> ""
+- report-task parsing and project match; missing ceTaskId raises
+- CE task resolution: success, pending-then-success, failed, timeout
+- new_coverage extraction from project_status actualValue; absent -> ""
 - threshold: floor(value), capped at 80; non-numeric/NaN/inf raise
 - condition lookup: 9.9 and 10.x shapes; missing conditions -> None
 - plan: absent -> create; equal -> noop; different -> update; no id -> skip
 - run: create/update POST bodies carry gateId or id plus metric, op and error;
-  noop and dry-run send no POST; lookup/measure/show/HTTP failures warn and
-  never raise or fail the build
+  queries carry this analysisId and never /api/measures/component; noop and
+  dry-run send no POST; lookup/measure/show/HTTP failures warn and never raise
+  or fail the build; absent condition bootstraps at cap then aligns
+- check-gate: exits 0 only for OK, 2 for ERROR or unresolved analysis
 - HTTP contract: basic auth header and form-encoded body reach a local server
-- CLI: env fallbacks, missing host/token -> exit 1, ::warning:: on stdout
-- wiring: the workflow calls the script and keeps the push/dispatch-only gate
+- CLI: env fallbacks, missing host/token/analysis -> exit 1, ::warning:: stdout
+- wiring: alignment runs after the scan, passes report-task, check-gate step
+  exists, scanner workspace is reset, and push/dispatch-only gate is kept
 
 Run:
   python3 -m pytest bin/tests/test_sonar_gate_condition.py -v
@@ -35,6 +44,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -44,6 +54,9 @@ SCRIPT = os.path.join(REPO_ROOT, "bin", "ci", "sonar_gate_condition.py")
 WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "vanadium-sonar.yml")
 MAKEFILE = os.path.join(REPO_ROOT, "Makefile")
 HOST = "http://vanadium:9000"
+ANALYSIS_ID = "AN-current"
+OTHER_ANALYSIS_ID = "AN-other"
+CE_TASK_ID = "CE1"
 
 
 def _load_module():
@@ -63,16 +76,28 @@ def lookup_payload(gate_id="AaBGMA1IkXJj3H-5iteA"):
     return {"qualityGate": {"id": gate_id, "name": "Nexus way (no coverage import)"}}
 
 
-def measures_99(value="75.7"):
-    return {"component": {"key": "nexus", "measures": [{"metric": "new_coverage", "value": value}]}}
+def project_status_payload(
+    value="75.7", status="OK", threshold="75", include_condition=True
+):
+    conditions = []
+    if include_condition:
+        conditions.append(
+            {
+                "status": status,
+                "metricKey": "new_coverage",
+                "comparator": "LT",
+                "actualValue": value,
+                "errorThreshold": threshold,
+            }
+        )
+    return {"projectStatus": {"status": status, "conditions": conditions}}
 
 
-def measures_period(value="75.7"):
-    return {"component": {"measures": [{"metric": "new_coverage", "period": {"value": value}}]}}
-
-
-def measures_periods(value="75.7"):
-    return {"component": {"measures": [{"metric": "new_coverage", "periods": [{"value": value}]}]}}
+def ce_task_payload(status="SUCCESS", analysis_id=ANALYSIS_ID):
+    task = {"id": CE_TASK_ID, "type": "REPORT", "status": status}
+    if analysis_id is not None:
+        task["analysisId"] = analysis_id
+    return {"task": task}
 
 
 def show_99(error="75", cond_id="AaJxm9xYWhGKJUh36akL"):
@@ -99,15 +124,35 @@ def show_10x(error_threshold="75", cond_id="cond-1"):
     }
 
 
+def _encode(payload):
+    return payload if isinstance(payload, str) else json.dumps(payload)
+
+
 class FakeSonar:
     """Serve canned GET responses and record every call."""
 
-    def __init__(self, lookup=None, measures=None, show=None, post=(200, "{}")):
+    def __init__(
+        self,
+        lookup=None,
+        show=None,
+        post=(200, "{}"),
+        ce_sequence=None,
+        project_status=None,
+        project_status_sequence=None,
+        show_sequence=None,
+    ):
         self.get_routes = {
-            sgc.LOOKUP_PATH: lookup if lookup is not None else json.dumps(lookup_payload()),
-            sgc.MEASURES_PATH: measures if measures is not None else json.dumps(measures_99()),
-            sgc.SHOW_PATH: show if show is not None else json.dumps(show_99()),
+            sgc.LOOKUP_PATH: lookup if lookup is not None else lookup_payload(),
+            sgc.SHOW_PATH: show if show is not None else show_99(),
         }
+        self.ce_sequence = list(ce_sequence) if ce_sequence is not None else None
+        self.project_status = project_status
+        self.project_status_sequence = (
+            list(project_status_sequence)
+            if project_status_sequence is not None
+            else None
+        )
+        self.show_sequence = list(show_sequence) if show_sequence is not None else None
         self.post_response = post
         self.calls = []
 
@@ -115,13 +160,58 @@ class FakeSonar:
         self.calls.append({"method": method, "url": url, "token": token, "data": data})
         if method != "GET":
             return self.post_response
+        if sgc.PROJECT_STATUS_PATH in url:
+            if self.project_status_sequence:
+                payload = self.project_status_sequence.pop(0)
+            elif callable(self.project_status):
+                payload = self.project_status(url)
+            elif self.project_status is not None:
+                payload = self.project_status
+            else:
+                payload = project_status_payload()
+            return 200, _encode(payload)
+        if sgc.CE_TASK_PATH in url:
+            if self.ce_sequence:
+                payload = self.ce_sequence.pop(0)
+            else:
+                payload = ce_task_payload()
+            return 200, _encode(payload)
+        if sgc.SHOW_PATH in url and self.show_sequence:
+            return 200, _encode(self.show_sequence.pop(0))
         for path, payload in self.get_routes.items():
             if path in url:
-                return 200, payload if isinstance(payload, str) else json.dumps(payload)
+                return 200, _encode(payload)
         raise AssertionError(f"unexpected GET {url}")
 
     def posts(self):
         return [call for call in self.calls if call["method"] == "POST"]
+
+    def get_urls(self):
+        return [call["url"] for call in self.calls if call["method"] == "GET"]
+
+
+def _report_task_file(project="nexus", ce_task_id=CE_TASK_ID):
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", suffix="-report-task.txt", delete=False
+    )
+    handle.write(
+        f"projectKey={project}\n"
+        "serverUrl=http://vanadium:9000\n"
+        "serverVersion=9.9.8.100196\n"
+        "dashboardUrl=http://vanadium:9000/dashboard?id=nexus\n"
+        f"ceTaskId={ce_task_id}\n"
+        f"ceTaskUrl=http://vanadium:9000/api/ce/task?id={ce_task_id}\n"
+    )
+    handle.close()
+    return handle.name
+
+
+def _use_fake(test, **kwargs):
+    sonar = FakeSonar(**kwargs)
+    patcher = mock.patch.object(sgc, "_request", sonar)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return sonar
 
 
 def _run_cli(sonar, argv, env=None):
@@ -157,38 +247,162 @@ class GateLookupTest(unittest.TestCase):
             sgc.parse_gate_id({"qualityGate": {"id": "   "}})
 
 
-class MeasureShapeTest(unittest.TestCase):
-    def test_99_value_shape(self):
-        self.assertEqual(sgc.parse_new_coverage(measures_99("75.7")), "75.7")
+class ReportTaskTest(unittest.TestCase):
+    def test_parse_reads_ce_task_id(self):
+        fields = sgc.parse_report_task(
+            "projectKey=nexus\nserverUrl=http://vanadium:9000\nceTaskId=CE9\n"
+        )
+        self.assertEqual(fields["projectKey"], "nexus")
+        self.assertEqual(fields["ceTaskId"], "CE9")
 
-    def test_numeric_value(self):
-        payload = {"component": {"measures": [{"metric": "new_coverage", "value": 75}]}}
-        self.assertEqual(sgc.parse_new_coverage(payload), "75")
+    def test_missing_ce_task_id_raises(self):
+        for text in ("projectKey=nexus\n", "", "junk"):
+            with self.assertRaises(ValueError):
+                sgc.parse_report_task(text)
 
-    def test_period_shape(self):
-        self.assertEqual(sgc.parse_new_coverage(measures_period("75.7")), "75.7")
+    def test_resolve_reads_report_task_and_ce_analysis(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        sonar = _use_fake(self)
+        resolved = sgc.resolve_analysis_id(
+            HOST, "tok", report_task_path=path, sleep=lambda _s: None
+        )
+        self.assertEqual(resolved, ANALYSIS_ID)
+        self.assertTrue(any(f"{sgc.CE_TASK_PATH}?id={CE_TASK_ID}" in url for url in sonar.get_urls()))
+        self.assertFalse(any(sgc.PROJECT_STATUS_PATH in url for url in sonar.get_urls()))
 
-    def test_periods_shape(self):
-        self.assertEqual(sgc.parse_new_coverage(measures_periods("75.7")), "75.7")
+    def test_resolve_rejects_other_project_report_task(self):
+        path = _report_task_file(project="another-project")
+        self.addCleanup(os.unlink, path)
+        _use_fake(self)
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(HOST, "tok", project="nexus", report_task_path=path)
+        self.assertIn("stale report-task", str(ctx.exception))
 
-    def test_other_metric_ignored(self):
+    def test_resolve_missing_report_file_raises(self):
+        _use_fake(self)
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(HOST, "tok", report_task_path="/no/such/report-task.txt")
+        self.assertIn("cannot read report-task", str(ctx.exception))
+
+    def test_resolve_failed_ce_task_raises(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        _use_fake(self, ce_sequence=[ce_task_payload(status="FAILED", analysis_id=None)])
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(HOST, "tok", report_task_path=path)
+        self.assertIn("FAILED", str(ctx.exception))
+
+    def test_resolve_success_without_analysis_id_raises(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        _use_fake(self, ce_sequence=[ce_task_payload(analysis_id=None)])
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(HOST, "tok", report_task_path=path)
+        self.assertIn("without an analysisId", str(ctx.exception))
+
+    def test_resolve_polls_pending_then_success(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        _use_fake(
+            self,
+            ce_sequence=[
+                ce_task_payload(status="PENDING", analysis_id=None),
+                ce_task_payload(status="IN_PROGRESS", analysis_id=None),
+                ce_task_payload(status="SUCCESS", analysis_id=ANALYSIS_ID),
+            ],
+        )
+        slept = []
+        resolved = sgc.resolve_analysis_id(
+            HOST,
+            "tok",
+            report_task_path=path,
+            wait_timeout=10,
+            poll_interval=2,
+            sleep=slept.append,
+            monotonic=lambda: 0.0,
+        )
+        self.assertEqual(resolved, ANALYSIS_ID)
+        self.assertEqual(slept, [2, 2])
+
+    def test_resolve_times_out_pending_task(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        _use_fake(
+            self,
+            ce_sequence=[ce_task_payload(status="PENDING", analysis_id=None)],
+        )
+        ticks = iter([0.0, 100.0])
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(
+                HOST,
+                "tok",
+                report_task_path=path,
+                wait_timeout=10,
+                sleep=lambda _s: None,
+                monotonic=lambda: next(ticks),
+            )
+        self.assertIn("still PENDING", str(ctx.exception))
+
+    def test_missing_report_and_analysis_raises(self):
+        _use_fake(self)
+        with self.assertRaises(sgc.AnalysisResolutionError) as ctx:
+            sgc.resolve_analysis_id(HOST, "tok")
+        self.assertIn("refusing to use the project-wide latest analysis", str(ctx.exception))
+
+
+class ProjectStatusShapeTest(unittest.TestCase):
+    def test_reads_actual_value(self):
+        self.assertEqual(
+            sgc.parse_status_new_coverage(project_status_payload("75.7")), "75.7"
+        )
+
+    def test_numeric_actual_value(self):
         payload = {
-            "component": {
-                "measures": [
-                    {"metric": "coverage", "value": "8.1"},
-                    {"metric": "new_coverage", "value": "75.7"},
+            "projectStatus": {
+                "status": "OK",
+                "conditions": [
+                    {"metricKey": "new_coverage", "actualValue": 75},
+                ],
+            }
+        }
+        self.assertEqual(sgc.parse_status_new_coverage(payload), "75")
+
+    def test_metric_fallback_key(self):
+        payload = {
+            "projectStatus": {
+                "conditions": [
+                    {"metric": "new_coverage", "actualValue": "71.9"},
                 ]
             }
         }
-        self.assertEqual(sgc.parse_new_coverage(payload), "75.7")
+        self.assertEqual(sgc.parse_status_new_coverage(payload), "71.9")
 
-    def test_absent_metric_is_empty(self):
-        payload = {"component": {"measures": [{"metric": "coverage", "value": "8.1"}]}}
-        self.assertEqual(sgc.parse_new_coverage(payload), "")
+    def test_other_metric_ignored(self):
+        payload = {
+            "projectStatus": {
+                "conditions": [
+                    {"metricKey": "coverage", "actualValue": "8.1"},
+                    {"metricKey": "new_coverage", "actualValue": "75.7"},
+                ]
+            }
+        }
+        self.assertEqual(sgc.parse_status_new_coverage(payload), "75.7")
+
+    def test_absent_condition_is_empty(self):
+        payload = project_status_payload(include_condition=False)
+        self.assertEqual(sgc.parse_status_new_coverage(payload), "")
 
     def test_shape_misses_are_empty(self):
-        for payload in (None, {}, [], {"component": None}, {"errors": []}):
-            self.assertEqual(sgc.parse_new_coverage(payload), "")
+        for payload in (None, {}, [], {"projectStatus": None}, {"errors": []}):
+            self.assertEqual(sgc.parse_status_new_coverage(payload), "")
+
+    def test_gate_status(self):
+        self.assertEqual(sgc.parse_gate_status(project_status_payload()), "OK")
+        self.assertEqual(
+            sgc.parse_gate_status(project_status_payload(status="ERROR")), "ERROR"
+        )
+        self.assertEqual(sgc.parse_gate_status(None), "")
 
 
 class ThresholdTest(unittest.TestCase):
@@ -266,16 +480,17 @@ class RunTest(unittest.TestCase):
     """run() with a canned Sonar at the _request boundary."""
 
     def use(self, **kwargs):
-        sonar = FakeSonar(**kwargs)
-        patcher = mock.patch.object(sgc, "_request", sonar)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return sonar
+        return _use_fake(self, **kwargs)
 
-    def test_update_posts_full_condition(self):
-        sonar = self.use(show=json.dumps(show_99(error="80")))
+    def call_run(self, **kwargs):
         out = io.StringIO()
-        code = sgc.run(HOST, "tok", out=out.write)
+        kwargs.setdefault("analysis_id", ANALYSIS_ID)
+        code = sgc.run(HOST, "tok", out=out.write, **kwargs)
+        return code, out.getvalue()
+
+    def test_update_posts_full_condition_bound_to_this_analysis(self):
+        sonar = self.use(show=show_99(error="80"))
+        code, text = self.call_run()
         self.assertEqual(code, 0)
         posts = sonar.posts()
         self.assertEqual(len(posts), 1)
@@ -289,77 +504,188 @@ class RunTest(unittest.TestCase):
                 "error": "75",
             },
         )
-        self.assertIn("updated new_coverage < 75", out.getvalue())
+        self.assertIn("updated new_coverage < 75", text)
+        self.assertIn(f"analysisId={ANALYSIS_ID}", " ".join(sonar.get_urls()))
+        self.assertFalse(any("/api/measures/component" in url for url in sonar.get_urls()))
+        self.assertFalse(any(OTHER_ANALYSIS_ID in url for url in sonar.get_urls()))
+
+    def test_uses_current_analysis_not_project_latest(self):
+        def project_status(url):
+            if f"analysisId={ANALYSIS_ID}" in url:
+                return project_status_payload("71.9", threshold="80")
+            return project_status_payload("90.0", threshold="80")
+
+        sonar = self.use(show=show_99(error="80"), project_status=project_status)
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
+        posts = sonar.posts()
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["data"]["error"], "71")
+        self.assertIn("new_coverage=71.9", text)
+        status_urls = [u for u in sonar.get_urls() if sgc.PROJECT_STATUS_PATH in u]
+        self.assertEqual(len(status_urls), 1)
+        self.assertIn(f"analysisId={ANALYSIS_ID}", status_urls[0])
+
+    def test_report_task_binds_alignment_to_ce_analysis(self):
+        path = _report_task_file()
+        self.addCleanup(os.unlink, path)
+        sonar = self.use(show=show_99(error="80"))
+        out = io.StringIO()
+        code = sgc.run(
+            HOST, "tok", report_task_path=path, poll_interval=0, out=out.write
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(sonar.posts()[0]["data"]["error"], "75")
+        self.assertIn(f"{sgc.CE_TASK_PATH}?id={CE_TASK_ID}", " ".join(sonar.get_urls()))
+        self.assertIn(f"analysisId={ANALYSIS_ID}", " ".join(sonar.get_urls()))
+
+    def test_no_analysis_warns_and_leaves_gate(self):
+        sonar = self.use(show=show_99(error="80"))
+        out = io.StringIO()
+        code = sgc.run(HOST, "tok", out=out.write)
+        self.assertEqual(code, 0)
+        self.assertEqual(sonar.posts(), [])
+        self.assertEqual(sonar.calls, [])
+        self.assertIn("refusing to use the project-wide latest analysis", out.getvalue())
 
     def test_create_posts_gate_id(self):
-        sonar = self.use(show=json.dumps({"conditions": []}))
-        out = io.StringIO()
-        sgc.run(HOST, "tok", out=out.write)
+        sonar = self.use(show={"conditions": []})
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         data = sonar.posts()[0]["data"]
         self.assertEqual(data["gateId"], "AaBGMA1IkXJj3H-5iteA")
         self.assertEqual(data["metric"], "new_coverage")
         self.assertEqual(data["op"], "LT")
         self.assertEqual(data["error"], "75")
-        self.assertIn("created new_coverage < 75", out.getvalue())
+        self.assertIn("created new_coverage < 75", text)
+
+    def test_absent_condition_bootstraps_then_aligns(self):
+        sonar = self.use(
+            show_sequence=[
+                {"conditions": []},
+                show_99(error="80", cond_id="cond-new"),
+            ],
+            project_status_sequence=[
+                project_status_payload(include_condition=False),
+                project_status_payload("75.7"),
+            ],
+        )
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
+        posts = sonar.posts()
+        self.assertEqual(len(posts), 2)
+        self.assertIn(sgc.CREATE_PATH, posts[0]["url"])
+        self.assertEqual(posts[0]["data"]["error"], "80")
+        self.assertIn(sgc.UPDATE_PATH, posts[1]["url"])
+        self.assertEqual(posts[1]["data"]["id"], "cond-new")
+        self.assertEqual(posts[1]["data"]["error"], "75")
+        self.assertIn("created new_coverage < 75", text)
 
     def test_noop_sends_no_post(self):
         sonar = self.use()
-        out = io.StringIO()
-        sgc.run(HOST, "tok", out=out.write)
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
-        self.assertIn("already set: no change", out.getvalue())
+        self.assertIn("already set: no change", text)
 
     def test_dry_run_sends_no_post(self):
-        sonar = self.use(show=json.dumps(show_99(error="80")))
-        out = io.StringIO()
-        sgc.run(HOST, "tok", dry_run=True, out=out.write)
+        sonar = self.use(show=show_99(error="80"))
+        code, text = self.call_run(dry_run=True)
+        self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
-        self.assertIn("dry-run: would update", out.getvalue())
+        self.assertIn("dry-run: would update", text)
 
-    def test_missing_measure_warns_and_leaves_gate(self):
-        sonar = self.use(measures=json.dumps({"component": {"measures": []}}))
-        out = io.StringIO()
-        self.assertEqual(sgc.run(HOST, "tok", out=out.write), 0)
+    def test_missing_actual_value_warns_and_leaves_gate(self):
+        sonar = self.use(
+            show=show_99(),
+            project_status=project_status_payload(include_condition=False),
+        )
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
-        self.assertIn("::warning::new_coverage measure is absent", out.getvalue())
+        self.assertIn("actualValue is absent", text)
 
     def test_lookup_failure_warns_and_leaves_gate(self):
         sonar = self.use(lookup="not json")
-        out = io.StringIO()
-        self.assertEqual(sgc.run(HOST, "tok", out=out.write), 0)
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
-        self.assertIn("::warning::quality gate lookup failed", out.getvalue())
+        self.assertIn("::warning::quality gate lookup failed", text)
 
     def test_show_failure_warns_and_leaves_gate(self):
         sonar = self.use(show="")
-        out = io.StringIO()
-        self.assertEqual(sgc.run(HOST, "tok", out=out.write), 0)
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
-        self.assertIn("::warning::quality gate show failed", out.getvalue())
+        self.assertIn("::warning::quality gate show failed", text)
+
+    def test_status_failure_warns_and_leaves_gate(self):
+        sonar = self.use(project_status="not json")
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
+        self.assertEqual(sonar.posts(), [])
+        self.assertIn("quality gate status for analysis", text)
 
     def test_failed_update_warns_not_raises(self):
         sonar = self.use(
-            show=json.dumps(show_99(error="80")),
+            show=show_99(error="80"),
             post=(403, '{"errors":[{"msg":"Insufficient privileges"}]}'),
         )
-        out = io.StringIO()
-        self.assertEqual(sgc.run(HOST, "tok", out=out.write), 0)
-        text = out.getvalue()
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
         self.assertIn("::warning::could not update", text)
         self.assertIn("403", text)
 
     def test_failed_create_warns_not_raises(self):
-        sonar = self.use(show=json.dumps({"conditions": []}), post=(400, '{"errors":[]}'))
-        out = io.StringIO()
-        self.assertEqual(sgc.run(HOST, "tok", out=out.write), 0)
-        self.assertIn("::warning::could not create", out.getvalue())
+        sonar = self.use(show={"conditions": []}, post=(400, '{"errors":[]}'))
+        code, text = self.call_run()
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::could not create", text)
 
     def test_project_key_is_used_in_queries(self):
         sonar = self.use()
-        sgc.run(HOST, "tok", project="other", out=io.StringIO().write)
-        get_urls = [call["url"] for call in sonar.calls if call["method"] == "GET"]
-        self.assertTrue(any("component=other" in url for url in get_urls))
+        self.call_run(project="other")
+        get_urls = sonar.get_urls()
         self.assertTrue(any("project=other" in url for url in get_urls))
+
+
+class CheckGateTest(unittest.TestCase):
+    def call_check(self, **kwargs):
+        out = io.StringIO()
+        kwargs.setdefault("analysis_id", ANALYSIS_ID)
+        code = sgc.check_gate(HOST, "tok", out=out.write, **kwargs)
+        return code, out.getvalue()
+
+    def test_ok_returns_zero_and_prints_conditions(self):
+        sonar = _use_fake(self, project_status=project_status_payload("76.1", threshold="76"))
+        code, text = self.call_check()
+        self.assertEqual(code, 0)
+        self.assertIn(f"analysis {ANALYSIS_ID}", text)
+        self.assertIn("status for analysis", text)
+        self.assertIn("OK", text)
+        self.assertIn("new_coverage=76.1", text)
+        self.assertIn(f"analysisId={ANALYSIS_ID}", " ".join(sonar.get_urls()))
+
+    def test_error_returns_gate_failed(self):
+        _use_fake(
+            self,
+            project_status=project_status_payload("71.9", status="ERROR", threshold="76"),
+        )
+        code, text = self.call_check()
+        self.assertEqual(code, sgc.EXIT_GATE_FAILED)
+        self.assertIn("ERROR", text)
+
+    def test_unresolved_analysis_returns_gate_failed(self):
+        _use_fake(self)
+        code, text = self.call_check(analysis_id=None, report_task_path=None)
+        self.assertEqual(code, sgc.EXIT_GATE_FAILED)
+        self.assertIn("::error::cannot verify quality gate", text)
+
+    def test_status_failure_returns_gate_failed(self):
+        _use_fake(self, project_status="not json")
+        code, text = self.call_check()
+        self.assertEqual(code, sgc.EXIT_GATE_FAILED)
+        self.assertIn("::error::quality gate status", text)
 
 
 class HttpContractTest(unittest.TestCase):
@@ -408,7 +734,7 @@ class CliTest(unittest.TestCase):
         sonar = FakeSonar()
         code, out, _ = _run_cli(
             sonar,
-            [],
+            ["--analysis-id", ANALYSIS_ID],
             env={"SONAR_HOST_URL": HOST, "SONAR_GATE_ADMIN_TOKEN": "admin"},
         )
         self.assertEqual(code, 0)
@@ -417,40 +743,72 @@ class CliTest(unittest.TestCase):
 
     def test_sonar_token_is_the_last_fallback(self):
         sonar = FakeSonar()
-        code, _, _ = _run_cli(sonar, [], env={"SONAR_HOST_URL": HOST, "SONAR_TOKEN": "ci"})
+        code, _, _ = _run_cli(
+            sonar,
+            ["--analysis-id", ANALYSIS_ID],
+            env={"SONAR_HOST_URL": HOST, "SONAR_TOKEN": "ci"},
+        )
         self.assertEqual(code, 0)
         self.assertEqual(sonar.calls[0]["token"], "ci")
 
     def test_missing_host_is_usage_error(self):
-        code, _, err = _run_cli(FakeSonar(), [], env={"SONAR_TOKEN": "ci"})
+        code, _, err = _run_cli(
+            FakeSonar(),
+            ["--analysis-id", ANALYSIS_ID],
+            env={"SONAR_TOKEN": "ci"},
+        )
         self.assertEqual(code, sgc.EXIT_USAGE)
         self.assertIn("SONAR_HOST_URL", err)
 
     def test_missing_token_is_usage_error(self):
-        code, _, err = _run_cli(FakeSonar(), [], env={"SONAR_HOST_URL": HOST})
+        code, _, err = _run_cli(
+            FakeSonar(),
+            ["--analysis-id", ANALYSIS_ID],
+            env={"SONAR_HOST_URL": HOST},
+        )
         self.assertEqual(code, sgc.EXIT_USAGE)
         self.assertIn("token", err)
+
+    def test_missing_report_and_analysis_is_usage_error(self):
+        code, _, err = _run_cli(
+            FakeSonar(),
+            [],
+            env={"SONAR_HOST_URL": HOST, "SONAR_TOKEN": "ci"},
+        )
+        self.assertEqual(code, sgc.EXIT_USAGE)
+        self.assertIn("--report-task or --analysis-id", err)
 
     def test_host_flag_overrides_env(self):
         sonar = FakeSonar()
         code, _, _ = _run_cli(
             sonar,
-            ["--host-url", HOST],
+            ["--analysis-id", ANALYSIS_ID, "--host-url", HOST],
             env={"SONAR_HOST_URL": "http://elsewhere:9000", "SONAR_TOKEN": "ci"},
         )
         self.assertEqual(code, 0)
         self.assertTrue(sonar.calls[0]["url"].startswith(HOST))
 
     def test_dry_run_flag(self):
-        sonar = FakeSonar(show=json.dumps(show_99(error="80")))
+        sonar = FakeSonar(show=show_99(error="80"))
         code, out, _ = _run_cli(
             sonar,
-            ["--dry-run"],
+            ["--analysis-id", ANALYSIS_ID, "--dry-run"],
             env={"SONAR_HOST_URL": HOST, "SONAR_TOKEN": "ci"},
         )
         self.assertEqual(code, 0)
         self.assertEqual(sonar.posts(), [])
         self.assertIn("dry-run", out)
+
+    def test_check_gate_flag(self):
+        sonar = FakeSonar()
+        code, out, _ = _run_cli(
+            sonar,
+            ["--analysis-id", ANALYSIS_ID, "--check-gate"],
+            env={"SONAR_HOST_URL": HOST, "SONAR_TOKEN": "ci"},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("quality gate status", out)
+        self.assertEqual(sonar.posts(), [])
 
 
 class WiringTest(unittest.TestCase):
@@ -483,6 +841,34 @@ class WiringTest(unittest.TestCase):
             "SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}",
             self.workflow,
         )
+
+    def test_alignment_runs_after_scan_with_report_task(self):
+        scan_at = self.workflow.index("- name: SonarQube scan (vanadium CI)")
+        align_at = self.workflow.index(
+            "- name: Align new_coverage quality-gate condition with this scan's analysis"
+        )
+        self.assertLess(scan_at, align_at)
+        self.assertIn(
+            '--report-task "$GITHUB_WORKSPACE/.scannerwork/report-task.txt"',
+            self.workflow,
+        )
+
+    def test_scanner_does_not_wait_before_alignment(self):
+        self.assertNotIn("sonar.qualitygate.wait=true", self.workflow)
+        self.assertNotIn("-Dsonar.qualitygate.timeout", self.workflow)
+
+    def test_check_gate_runs_after_alignment(self):
+        align_at = self.workflow.index(
+            "- name: Align new_coverage quality-gate condition with this scan's analysis"
+        )
+        check_at = self.workflow.index(
+            "- name: Verify quality gate for this scan's analysis (nexus)"
+        )
+        self.assertLess(align_at, check_at)
+        self.assertIn("--check-gate", self.workflow)
+
+    def test_workflow_resets_scanner_workspace(self):
+        self.assertIn("rm -rf coverage .scannerwork", self.workflow)
 
     def test_makefile_runs_these_tests(self):
         self.assertIn("bin/tests/test_sonar_gate_condition.py", self.makefile)
