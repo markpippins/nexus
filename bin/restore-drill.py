@@ -62,27 +62,27 @@ WITH expected(k) AS (VALUES {_sql_values(V240_OBJECT_KEYS)}),
 objects AS (
     SELECT 'table|' || n.nspname || '.' || c.relname AS k
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relkind = 'r'
+     WHERE n.nspname = 'resolution' AND c.relkind = 'r'
     UNION ALL
     SELECT 'view|' || n.nspname || '.' || c.relname
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relkind IN ('v', 'm')
+     WHERE n.nspname = 'resolution' AND c.relkind IN ('v', 'm')
     UNION ALL
     SELECT 'index|' || n.nspname || '.' || c.relname
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE c.relkind = 'i'
+     WHERE n.nspname = 'resolution' AND c.relkind = 'i'
     UNION ALL
     SELECT 'trigger|' || n.nspname || '.' || c.relname || '.' || t.tgname
       FROM pg_trigger t
       JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE NOT t.tgisinternal
+     WHERE n.nspname = 'resolution' AND NOT t.tgisinternal
     UNION ALL
     SELECT 'function|' || n.nspname || '.' || p.proname || '(' ||
            regexp_replace(pg_get_function_identity_arguments(p.oid),
                           '\\s+', ' ', 'g') || ')'
       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-     WHERE p.prokind IN ('f', 'p')
+     WHERE n.nspname = 'resolution' AND p.prokind IN ('f', 'p')
 )
 SELECT e.k
   FROM expected e
