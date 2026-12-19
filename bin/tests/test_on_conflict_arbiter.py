@@ -246,6 +246,14 @@ KNOWN_UNVERIFIABLE = {
     # same vintage gap as V233/V234/V235/V237/V238/V239 above.
     ("bin/tests/test_v240_workrequest_recovery_observability.py",
      "resolution.admission_limit"),
+    # V241 adds top-level WorkRequest creator/root-limit tables that are live
+    # in the `nexus` database (migration applied) but absent from the
+    # ci-bootstrap dump the tier seeds from, same vintage gap as V233-V240.
+    # The ON CONFLICT targets are the primary keys defined by V241 itself.
+    ("sql/V241__workrequest_top_level_guardrails.sql",
+     "resolution.work_request_creator_role"),
+    ("sql/V241__workrequest_top_level_guardrails.sql",
+     "resolution.work_request_root_limit"),
 }
 
 _OPENERS = {'"': '"', "'": "'", "`": "`"}
