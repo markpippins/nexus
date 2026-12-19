@@ -1,7 +1,7 @@
 # Runbook — thallium host maintenance jobs
 
 **Scope.** The scheduled PostgreSQL maintenance for the titanium nexus database
-runs on **thallium** (192.168.1.82), not on titanium, and not out of this
+runs on **thallium** (192.168.1.131), not on titanium, and not out of this
 repository. This runbook records what those jobs are, where they live, how they
 reach titanium, and what state they were in when last inspected. It exists
 because a host-level fix leaves no trace in git — the ANALYZE retarget of

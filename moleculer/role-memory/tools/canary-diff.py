@@ -22,8 +22,10 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 
-A = "http://localhost:3500"
-B = "http://localhost:4150"
+import os
+
+A = os.environ.get("CANARY_BASE", "http://localhost:3500").rstrip("/")
+B = os.environ.get("TWIN_BASE", "http://localhost:4150").rstrip("/")
 
 results = []
 failures = 0

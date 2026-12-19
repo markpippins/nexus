@@ -92,7 +92,7 @@ def fake_runner(tmp: Path, tcp=None, http=None, systemctl=None,
             fresh_log(tmp, name)
 
     def default_tcp(host, port):
-        return ((True, "") if host.endswith(("129", "209", "82", "229"))
+        return ((True, "") if host.endswith(("129", "209", "131", "229"))
                 else (False, "closed"))
 
     default_systemctl = fake_systemctl(
@@ -484,7 +484,7 @@ class Corpus(Base):
         return p
 
     def test_green_verdict_with_honest_github_skip(self):
-        r = fake_runner(self.tmp, tcp=lambda h, p: (h.endswith("82"), "closed")
+        r = fake_runner(self.tmp, tcp=lambda h, p: (h.endswith("131"), "closed")
                         if p == 8092 else (True, ""))
         rep = vscl.build_report(r, now=NOW, ports_yaml=self._ports())
         self.assertFalse(rep.has_fail)

@@ -30,16 +30,6 @@
       ]
     },
     {
-      "hostname": "helium",
-      "environment": "Production",
-      "description": "read-only JVM experimental node (banana-pi) \u2014 nexus-core :8092 (Spring Boot) + helium-mongo; calendar emitter",
-      "os": "Linux",
-      "server_type": "Physical",
-      "services": [
-        "nexus-core"
-      ]
-    },
-    {
       "hostname": "vanadium",
       "environment": "Production",
       "description": "lab node (pi4) \u2014 sonar runner, CI backup target, PG replication target; calendar emitter",
@@ -66,15 +56,17 @@
     {
       "hostname": "iridium",
       "environment": "Development",
-      "description": "pi4 \u2014 active dev node; Docker (portainer, omni-tools, super-productivity), Ollama, code-server, Cockpit, VNC/RDP; legacy nexus pipeline watchers via cron",
+      "description": "pi4 \u2014 PostgreSQL nexus DB (:5432), legacy TS/Express UI tier docker compose (9 servers: wind, tackle, kernel, peb, cascade, harness, execution, prompt-sync, role-memory), plus dev services (portainer, omni-tools, super-productivity, Ollama, code-server, Cockpit, VNC/RDP)",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
         "cockpit",
         "code-server",
+        "legacy-tier",
         "ollama",
         "omni-tools",
         "portainer",
+        "postgres",
         "super-productivity",
         "wayvnc",
         "xrdp"
@@ -95,18 +87,27 @@
     {
       "hostname": "thallium",
       "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "description": "pi4 \u2014 JVM nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats; pg/mongo/redis stopped",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "nexus-core",
+        "nats"
+      ]
     },
     {
       "hostname": "deuterium",
       "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "description": "pi4 \u2014 moleculer canary twins (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis containers; DB on iridium:5432",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "moleculer-twin",
+        "moleculer-mesh",
+        "mongo",
+        "nats",
+        "redis"
+      ]
     },
     {
       "hostname": "cesium",
@@ -119,10 +120,19 @@
     {
       "hostname": "lithium",
       "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "description": "pi4 \u2014 python services: peb-kernel :8098, substance :3115, tts-daemon :8600, wrp-bridge-daemon, cascade admission subscriber + write-queue reconciler; local NATS/Redis; DB on iridium:5432",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "peb-kernel",
+        "substance",
+        "tts-daemon",
+        "wrp-bridge",
+        "cascade-admission-subscriber",
+        "write-queue-reconciler",
+        "nats",
+        "redis"
+      ]
     },
     {
       "hostname": "radium",

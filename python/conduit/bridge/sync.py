@@ -206,6 +206,34 @@ def _apply_delta(
 
 # ── Semantic mapping (the critical layer per BP) ──────────────────────
 
+def _parse_string_list(raw) -> list[str]:
+    """Normalize a plan list field to a list of strings.
+
+    Plan rows store dependencies/files in mixed legacy formats: JSON arrays,
+    comma-separated strings, empty strings, and scalar values. The kernel
+    graph expects an iterable list.
+    """
+    if raw is None or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        return [str(item) for item in raw if item is not None and str(item).strip()]
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            return [part.strip() for part in text.split(",") if part.strip()]
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed if item is not None and str(item).strip()]
+        if parsed is None or isinstance(parsed, (dict, bool)):
+            return []
+        return [str(parsed)]
+    text = str(raw).strip()
+    return [text] if text else []
+
+
 def _conduit_receipt_to_kernel_receipt(
     conduit_receipt: dict,
     plan_enrichment: dict | None,
@@ -239,19 +267,15 @@ def _conduit_receipt_to_kernel_receipt(
     deps: list[str] = []
     files: list[str] = []
     if plan_enrichment:
-        try:
-            deps = json.loads(plan_enrichment.get("dependencies", "[]"))
-        except (json.JSONDecodeError, TypeError):
-            deps = []
-        try:
-            files = json.loads(plan_enrichment.get("files_affected", "[]"))
-        except (json.JSONDecodeError, TypeError):
-            files = []
+        deps = _parse_string_list(plan_enrichment.get("dependencies"))
+        files = _parse_string_list(plan_enrichment.get("files_affected"))
 
     # Parse metadata
     metadata: dict = {}
     try:
-        metadata = json.loads(conduit_receipt.get("metadata_json", "{}"))
+        parsed_metadata = json.loads(conduit_receipt.get("metadata_json") or "{}")
+        if isinstance(parsed_metadata, dict):
+            metadata = parsed_metadata
     except (json.JSONDecodeError, TypeError):
         pass
 

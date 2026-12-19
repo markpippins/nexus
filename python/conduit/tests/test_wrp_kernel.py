@@ -643,6 +643,54 @@ class TestKernelEngineReduce:
         assert result.error.type == "INVARIANT_VIOLATION"
         assert "Duplicate" in result.error.message
 
+    def test_reduce_failure_rolls_back_state(self):
+        """A rejected delta must not leave partial receipts in state."""
+        engine = KernelEngine()
+        bad = KernelDelta(
+            delta_id="delta_bad",
+            batch_id="batch_01",
+            receipts=[
+                {"id": "rec_ok", "plan_id": "0050", "type": "PLAN_CREATE"},
+                {"type": "IMPLEMENTATION"},  # missing id -> batch rejected
+            ],
+            affected_plans={"0050"},
+        )
+        result = engine.reduce(bad)
+        assert result.is_error
+        assert engine.kernel_state.receipts == {}
+        assert engine.kernel_state.plans == set()
+
+        retry = KernelDelta(
+            delta_id="delta_retry",
+            batch_id="batch_01",
+            receipts=[
+                {"id": "rec_ok", "plan_id": "0050", "type": "PLAN_CREATE"},
+            ],
+            affected_plans={"0050"},
+        )
+        retry_result = engine.reduce(retry)
+        assert retry_result.is_ok
+        assert "rec_ok" in engine.kernel_state.receipts
+
+    def test_reduce_scalar_dependencies(self):
+        """Scalar legacy dependency fields must not crash graph updates."""
+        engine = KernelEngine()
+        delta = KernelDelta(
+            delta_id="delta_scalar_dep",
+            batch_id="batch_01",
+            receipts=[{
+                "id": "rec_scalar",
+                "plan_id": "8261652",
+                "type": "PLAN_CREATE",
+                "dependencies": 8261645,
+                "files_affected": "nexus/python/conduit,bin/tool",
+            }],
+            affected_plans={"8261652"},
+        )
+        result = engine.reduce(delta)
+        assert result.is_ok
+        assert "rec_scalar" in result.value.receipts
+
     def test_reduce_missing_receipt_id(self):
         """A receipt without an id is rejected."""
         engine = KernelEngine()

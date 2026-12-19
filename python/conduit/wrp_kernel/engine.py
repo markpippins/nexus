@@ -21,6 +21,7 @@ Plan: #1023 WRP Kernel Reduce Function (Two-Layer Architecture)
 #                       typescript/nebula-mcp/src/conduit-wrp-contract.ts
 """
 
+import copy
 from dataclasses import dataclass, field
 from typing import List, Dict, Set, Optional, Any, Tuple
 
@@ -174,13 +175,15 @@ class KernelEngine:
         Returns:
             KernelResult with either the new KernelState or a KernelError.
         """
-        # Snapshot current state for rollback on all-or-nothing
-        original_state = self.kernel_state
+        # Snapshot current state for rollback on all-or-nothing. Use a deep
+        # copy because the reduce steps mutate nested state structures in place.
+        original_state = copy.deepcopy(self.kernel_state)
 
         try:
             # Step 1: Receipt Materialization
             step_result = self._materialize(delta)
             if step_result is not None:
+                self.kernel_state = original_state
                 return step_result
 
             # Step 2: Identity Resolution
@@ -290,6 +293,8 @@ class KernelEngine:
                     deps = json.loads(deps)
                 except (json.JSONDecodeError, TypeError):
                     deps = []
+            if not isinstance(deps, (list, tuple, set)):
+                deps = [] if deps is None or isinstance(deps, dict) else [deps]
 
             for dep in deps:
                 # Only strip "#0" prefix for conduit-style ticket references,
@@ -327,6 +332,8 @@ class KernelEngine:
                     files = json.loads(files)
                 except (json.JSONDecodeError, TypeError):
                     files = []
+            if not isinstance(files, (list, tuple, set)):
+                files = [] if files is None or isinstance(files, dict) else [files]
 
             seen_systems: Set[str] = set()
             for filepath in files:

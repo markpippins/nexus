@@ -20,8 +20,8 @@ import sys
 import urllib.request
 import urllib.error
 
-A = "http://localhost:3410"  # incumbent
-B = "http://localhost:4410"  # twin
+A = os.environ.get("CANARY_BASE", "http://localhost:3410").rstrip("/")  # incumbent
+B = os.environ.get("TWIN_BASE", "http://localhost:4410").rstrip("/")  # twin
 
 # (method, path, body) — reads and negative/validation cases only.
 CASES = [

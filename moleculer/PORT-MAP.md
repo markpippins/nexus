@@ -51,7 +51,7 @@
 | 8085 | service-registry (JVM) | shared infrastructure across distributions (Ruling 3) |
 | 8081 | broker-gateway (JVM) | live until its moleculer twin reaches zero-traffic cutover; M1 owns "zero SEARCH traffic" not "zero broker traffic" |
 | 8082 | nexus-control-edge (TS) | TS-owned |
-| 8092 | thallium-search (JVM nexus-core lane on **thallium** `192.168.1.82:8092`, `/search/api`) | thallium hosts JVM nexus-core (Ruling 1); helium JVM retired |
+| 8092 | thallium-search (JVM nexus-core lane on **thallium** `192.168.1.131:8092`, `/search/api`) | thallium hosts JVM nexus-core (Ruling 1); helium JVM retired |
 | 8098 | peb-kernel (Python) | Python owns 8098; JVM peb-bootstrap defers to 8099 |
 
 ## NATS mesh

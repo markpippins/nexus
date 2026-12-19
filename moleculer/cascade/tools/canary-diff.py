@@ -20,8 +20,8 @@ import re
 import subprocess
 import sys
 
-INCUMBENT = "http://localhost:3106"
-PORT = "http://localhost:4106"
+INCUMBENT = os.environ.get("CANARY_BASE", "http://localhost:3106").rstrip("/")
+PORT = os.environ.get("TWIN_BASE", "http://localhost:4106").rstrip("/")
 
 
 def fetch(base, path, timeout="20"):
