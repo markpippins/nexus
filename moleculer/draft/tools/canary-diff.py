@@ -29,6 +29,7 @@ import sys
 from urllib.parse import urlparse
 
 RANDOM_ENGINE = "___no_such_engine___"
+DB_HOST = os.environ.get("CANARY_PG_HOST", os.environ.get("PGHOST", "localhost"))
 
 
 def load_secret():
@@ -131,25 +132,32 @@ CASES = [
 
     # bad credentials — both must refuse identically (502 envelope)
     ("databases-bad-creds-502", "POST", "/api/db/databases",
-     {"engine": "postgres", "host": "localhost", "port": 5432,
+     {"engine": "postgres", "host": DB_HOST, "port": 5432,
       "database": "nexus", "username": "no-such-user", "password": "wrong"}, True, True),
 
-    # live read-only query against the shared local DB (SELECT only)
+    # live read-only query against the shared DB (SELECT only)
     ("query-select-1", "POST", "/api/db/query",
-     {"connection": {"engine": "postgres", "host": "localhost", "port": 5432,
+     {"connection": {"engine": "postgres", "host": DB_HOST, "port": 5432,
                      "database": "nexus", "username": "pguser", "password": "pgpass"},
       "sql": "SELECT 1 AS one, 'x' AS x"}, True, True),
     ("query-bad-sql-error-body", "POST", "/api/db/query",
-     {"connection": {"engine": "postgres", "host": "localhost", "port": 5432,
+     {"connection": {"engine": "postgres", "host": DB_HOST, "port": 5432,
                      "database": "nexus", "username": "pguser", "password": "pgpass"},
       "sql": "SELECT * FROM ___no_such_table___"}, True, True),
 ]
 
 
 def main():
+    twin_host = os.environ.get("TWIN_HOST", "localhost")
+    twin_port = 4170
+    twin_base = os.environ.get("TWIN_BASE", "").strip()
+    if twin_base:
+        parsed_twin = urlparse(twin_base)
+        twin_host = parsed_twin.hostname or twin_host
+        twin_port = parsed_twin.port or twin_port
     ap = argparse.ArgumentParser()
     ap.add_argument("--port-a", type=int, default=None, help="override the DRAFT_URL port")
-    ap.add_argument("--port-b", type=int, default=4170)
+    ap.add_argument("--port-b", type=int, default=twin_port)
     args = ap.parse_args()
 
     inc_host, inc_port = resolve_incumbent()
@@ -168,7 +176,7 @@ def main():
         except Exception as e:
             ra = ("ERR", f"{type(e).__name__}: {e}")
         try:
-            rb = request(args.port_b, method, path, body, auth=auth)
+            rb = request(args.port_b, method, path, body, auth=auth, host=twin_host)
         except Exception as e:
             rb = ("ERR", f"{type(e).__name__}: {e}")
         ta, tb = (normalize(ra[1]), normalize(rb[1])) if do_norm else (ra[1], rb[1])

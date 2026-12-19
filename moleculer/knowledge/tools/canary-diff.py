@@ -12,13 +12,23 @@ Usage:
 import argparse
 import http.client
 import json
+import os
+from urllib.parse import urlparse
 
 SAMPLE_SECTION, SAMPLE_ID = "authority_bindings", "deny_contract_promotion:binding:001"
 MISSING_ID = "no-such-section/no-such-entity"
 
 
-def request(port, method, path, body=None, timeout=15):
-    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+def _endpoint(env_name, default_port):
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return "localhost", default_port
+    p = urlparse(raw if "://" in raw else "http://" + raw)
+    return p.hostname or "localhost", p.port or default_port
+
+
+def request(host, port, method, path, body=None, timeout=15):
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         headers = {}
         payload = None
@@ -83,14 +93,20 @@ def cases():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port-a", type=int, default=3109)
-    ap.add_argument("--port-b", type=int, default=4109)
+    host_a, port_a = _endpoint("CANARY_BASE", 3109)
+    host_b, port_b = _endpoint("TWIN_BASE", 4109)
+    host_a = os.environ.get("CANARY_HOST", host_a)
+    host_b = os.environ.get("TWIN_HOST", host_b)
+    ap.add_argument("--host-a", default=host_a)
+    ap.add_argument("--host-b", default=host_b)
+    ap.add_argument("--port-a", type=int, default=port_a)
+    ap.add_argument("--port-b", type=int, default=port_b)
     args = ap.parse_args()
 
     passed = failed = 0
     for name, method, path, body in cases():
-        sa, ba = request(args.port_a, method, path, body)
-        sb, bb = request(args.port_b, method, path, body)
+        sa, ba = request(args.host_a, args.port_a, method, path, body)
+        sb, bb = request(args.host_b, args.port_b, method, path, body)
         if sa == sb and ba == bb:
             passed += 1
             print(f"  ok  {name}")

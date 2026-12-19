@@ -59,14 +59,14 @@ def case_refusal_403_and_sse_negative(canary: Canary, case: Case) -> None:
     frames_a: list[bytes] = []
     frames_b: list[bytes] = []
 
-    def listen(port: int, sink: list) -> None:
+    def listen(port: int, sink: list, host: str = "localhost") -> None:
         try:
-            sink.append(sse_first_frames(port, SSE_PATH, seconds=3.0))
+            sink.append(sse_first_frames(port, SSE_PATH, seconds=3.0, host=host))
         except Exception as e:  # noqa: BLE001
             sink.append(str(e).encode())
 
-    ta = threading.Thread(target=listen, args=(canary.port_a, frames_a))
-    tb = threading.Thread(target=listen, args=(canary.port_b, frames_b))
+    ta = threading.Thread(target=listen, args=(canary.port_a, frames_a, canary.twin_a().host))
+    tb = threading.Thread(target=listen, args=(canary.port_b, frames_b, canary.twin_b().host))
     ta.start(); tb.start()
     time.sleep(0.5)  # let both listeners attach
 
@@ -101,14 +101,14 @@ def case_real_transition_commit_and_sse_positive(canary: Canary, case: Case) -> 
     frames_a: list[bytes] = []
     frames_b: list[bytes] = []
 
-    def listen(port: int, sink: list) -> None:
+    def listen(port: int, sink: list, host: str = "localhost") -> None:
         try:
-            sink.append(sse_first_frames(port, SSE_PATH, seconds=4.0))
+            sink.append(sse_first_frames(port, SSE_PATH, seconds=4.0, host=host))
         except Exception as e:  # noqa: BLE001
             sink.append(str(e).encode())
 
-    ta = threading.Thread(target=listen, args=(canary.port_a, frames_a))
-    tb = threading.Thread(target=listen, args=(canary.port_b, frames_b))
+    ta = threading.Thread(target=listen, args=(canary.port_a, frames_a, canary.twin_a().host))
+    tb = threading.Thread(target=listen, args=(canary.port_b, frames_b, canary.twin_b().host))
     ta.start(); tb.start()
     time.sleep(0.5)
 

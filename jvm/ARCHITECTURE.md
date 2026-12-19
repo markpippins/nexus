@@ -32,7 +32,7 @@ experiments belong on **helium**. Moleculer is the gradual replacement target
 for much of `nexus/typescript`.
 
 **JVM conformance host = thallium (Ruling 1).** The JVM nexus-core now runs
-on **thallium** `192.168.1.82:8092` — the rebuilt `nexus-core` image is
+on **thallium** `192.168.1.131:8092` — the rebuilt `nexus-core` image is
 deployed there (terrain id 151, `thallium-search :8092`, ONLINE — the
 moleculer search module inside the monolith mounts at `/search/api`, not
 `/api/search`, to avoid collision with the broker aggregate). **Helium's
@@ -68,7 +68,7 @@ must name their host explicitly rather than assuming localhost.
 | 8085 | service-registry | Spring Boot | ONLINE — **shared infrastructure across distributions (Ruling 3)** |
 | 8090 | atlas | Spring Boot | ONLINE |
 | 8091 | quarkus-broker-gateway | Quarkus | ONLINE (dev mode; own config still says 8090) |
-| 8092 | thallium-search (JVM nexus-core lane on **thallium** `192.168.1.82:8092`; moleculer search mounts at `/search/api`) | Spring Boot (monolith) | ONLINE — **thallium hosts JVM nexus-core (Ruling 1); helium JVM retired** |
+| 8092 | thallium-search (JVM nexus-core lane on **thallium** `192.168.1.131:8092`; moleculer search mounts at `/search/api`) | Spring Boot (monolith) | ONLINE — **thallium hosts JVM nexus-core (Ruling 1); helium JVM retired** |
 | 8098 | peb-kernel (`python3 -m peb_kernel.main`) | Python | ONLINE — **Python owns 8098; JVM peb-bootstrap must NOT claim it (see 8099)** |
 | 9093 | helidon/user-access-service | Helidon MP | ONLINE — **the JVM login authority; gateway `login-service` default must point here** |
 | 9095-9097 | ballerina-ci-gateway / sonar-sync / jenkins-sync | Java (tooling) | ONLINE |

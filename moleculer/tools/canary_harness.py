@@ -98,29 +98,62 @@ def find_apps(root: Path) -> list[dict[str, Any]]:
                 "incumbent_port": row.get("incumbent_port"),
                 "has_runner": runner.is_file(),
                 "has_diff": differ.is_file(),
+                "diff_path": str(differ) if differ.is_file() else None,
                 "command": command,
             }
         )
     return apps
 
 
-def app_env(app: dict[str, Any], extra_env: dict[str, str] | None = None) -> dict[str, str]:
+def default_hosts() -> tuple[str, str]:
+    """Incumbent/twin hosts for machine-surface parity (env-overridable)."""
+    return (
+        os.environ.get("CANARY_HOST", "localhost").strip() or "localhost",
+        os.environ.get("TWIN_HOST", "localhost").strip() or "localhost",
+    )
+
+
+def app_env(
+    app: dict[str, Any],
+    extra_env: dict[str, str] | None = None,
+    incumbent_host: str | None = None,
+    twin_host: str | None = None,
+) -> dict[str, str]:
     env = dict(os.environ)
+    default_incumbent_host, default_twin_host = default_hosts()
+    incumbent_host = incumbent_host or env.get("CANARY_HOST", default_incumbent_host)
+    twin_host = twin_host or env.get("TWIN_HOST", default_twin_host)
     if app.get("port"):
         env.setdefault("SERVICE_PORT", str(app["port"]))
     if app.get("incumbent_port"):
-        incumbent = f"http://localhost:{app['incumbent_port']}"
+        incumbent = f"http://{incumbent_host}:{app['incumbent_port']}"
         env.setdefault("CANARY_BASE", incumbent)
         env.setdefault("DRAFT_URL", incumbent)
     if app.get("port"):
-        env.setdefault("TWIN_BASE", f"http://localhost:{app['port']}")
+        env.setdefault("TWIN_BASE", f"http://{twin_host}:{app['port']}")
+    env.setdefault("CANARY_HOST", incumbent_host)
+    env.setdefault("TWIN_HOST", twin_host)
+    if twin_host not in {"localhost", "127.0.0.1", "::1"}:
+        env.setdefault("CANARY_REMOTE", "1")
     if extra_env:
         env.update(extra_env)
     return env
 
 
-def run_app(app: dict[str, Any], timeout: int = 300, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
-    if not app.get("command"):
+def run_app(
+    app: dict[str, Any],
+    timeout: int = 300,
+    extra_env: dict[str, str] | None = None,
+    incumbent_host: str | None = None,
+    twin_host: str | None = None,
+) -> dict[str, Any]:
+    env = app_env(app, extra_env, incumbent_host=incumbent_host, twin_host=twin_host)
+    command = app["command"]
+    # Remote machine-surface parity: do not boot a local twin; call the diff tool
+    # straight against TWIN_BASE on the twin host.
+    if command and env.get("CANARY_REMOTE") == "1" and app.get("diff_path"):
+        command = [sys.executable, app["diff_path"]]
+    if not command:
         return {
             "name": app["name"],
             "ok": False,
@@ -132,9 +165,9 @@ def run_app(app: dict[str, Any], timeout: int = 300, extra_env: dict[str, str] |
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            app["command"],
+            command,
             cwd=app["dir"],
-            env=app_env(app, extra_env),
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -180,13 +213,19 @@ def run_selected(
     run_all: bool,
     timeout: int = 300,
     extra_env: dict[str, str] | None = None,
+    incumbent_host: str | None = None,
+    twin_host: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     apps = find_apps(root)
     selected, unknown = select_apps(apps, names, run_all)
     if unknown:
         report = {"generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "error": f"unknown app(s): {', '.join(unknown)}"}
         return report, 2
-    results = [run_app(app, timeout=timeout, extra_env=extra_env) for app in selected]
+    results = [
+        run_app(app, timeout=timeout, extra_env=extra_env,
+                incumbent_host=incumbent_host, twin_host=twin_host)
+        for app in selected
+    ]
     passed = sum(1 for r in results if r["ok"])
     report = {
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -209,6 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print planned commands without running")
     parser.add_argument("--timeout", type=int, default=300, help="per-app timeout seconds (default 300)")
     parser.add_argument("--report", default=None, help="write JSON report to this path")
+    parser.add_argument("--incumbent-host", default=None,
+                        help="incumbent host (default: $CANARY_HOST or localhost)")
+    parser.add_argument("--twin-host", default=None,
+                        help="twin host (default: $TWIN_HOST or localhost)")
     parser.add_argument("--json", action="store_true", help="print the JSON report")
     args = parser.parse_args(argv)
 
@@ -235,7 +278,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"dryRun": True, "apps": plan}, indent=2))
         return 0
 
-    report, code = run_selected(root, args.app, args.all, timeout=args.timeout)
+    report, code = run_selected(
+        root, args.app, args.all, timeout=args.timeout,
+        incumbent_host=args.incumbent_host, twin_host=args.twin_host,
+    )
     if args.report:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
         Path(args.report).write_text(json.dumps(report, indent=2) + "\n")

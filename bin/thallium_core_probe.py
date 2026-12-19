@@ -2,9 +2,10 @@
 """thallium_core_probe.py — recurring health probe for the thallium nexus-core stack.
 
 Why this exists (2026-09-22, Engineer II per operator request): thallium runs
-the JVM nexus-core (:8092, rebuilt from main per PR #454) plus the atomic-*
-infra containers (nats/redis/mongodb) and the JetStream WRITE_QUEUE stream the
-write-queue arc depends on. Nothing watched it from titanium. Derived from the
+the JVM nexus-core (:8092, rebuilt from main per PR #454) plus the local
+atomic-nats container and the JetStream WRITE_QUEUE stream the write-queue arc
+depends on. Since the 2026-12-19 topology reshuffle the DB is on iridium and
+local pg/redis/mongo containers are stopped. Nothing watched it from titanium. Derived from the
 helium probe (same transition-alert architecture, proven over 51/53 real
 transitions during helium's v6 flap), extended with two thallium-specific
 check families:
@@ -56,7 +57,7 @@ DEFAULT_TIMEOUT = 5.0
 # The ssh/docker leg gets its own budget: it is a two-host round-trip.
 DEFAULT_SSH_TIMEOUT = 10.0
 DEFAULT_MIN_DISK_FREE_GB = 2.0
-DEFAULT_CONTAINERS = ["nexus-core", "atomic-nats", "atomic-redis-dev", "atomic-mongodb"]
+DEFAULT_CONTAINERS = ["nexus-core", "atomic-nats"]
 DEFAULT_ACTUATOR_PORT = 8092
 DEFAULT_NATS_PORT = 4222
 DEFAULT_STATE_FILE = Path.home() / ".cache" / "thallium-core-probe" / "state.json"

@@ -4,8 +4,8 @@
 Settles the four items in `docs/system-pulse-revised-2026-11-10.md` §6 from
 titanium, printing one PASS/FAIL line per item:
 
-  item 1  fleet reachability        .129/.209 (vanadium, either leg), .82 (thallium),
-                                    .229 (helium)
+  item 1  fleet reachability        .129/.209 (vanadium, either leg), .131 (thallium),
+                                    .229 (helium, retired)
   item 2  vanadium timers + logs    the three user timers and the three
                                     timestamped logs the summation cites
   item 3  GitHub PR metadata        honest SKIP: 16 PRs (§2c) need the network
@@ -74,7 +74,7 @@ WIFI_HOST = os.environ.get("NEXUS_VANADIUM_WIFI", "192.168.1.209")
 CI_BACKUP_UNIT = os.environ.get("NEXUS_CI_BACKUP_UNIT",
                                 "backup-vanadium-ci.service")
 SSH_ALIASES = (("vanadium", WIRED_HOST), ("vanadium-wifi", WIFI_HOST))
-THALLIUM_HOST = os.environ.get("NEXUS_THALLIUM_HOST", "192.168.1.82")
+THALLIUM_HOST = os.environ.get("NEXUS_THALLIUM_HOST", "192.168.1.131")
 HELIUM_HOST = os.environ.get("NEXUS_HELIUM_HOST", "192.168.1.229")
 
 DEFAULT_TIMEOUT = 2.0
@@ -378,8 +378,8 @@ def check_fleet(r: Runners, rep: Report):
     else:
         rep.add("F1", f"reach:{label}", UNREACHABLE,
                 "no address answered: " + "; ".join(failed))
-    for cid, lbl, host in (("F2", "thallium(.82)", THALLIUM_HOST),
-                           ("F3", "helium(.229)", HELIUM_HOST)):
+    for cid, lbl, host in (("F2", "thallium(.131)", THALLIUM_HOST),
+                           ("F3", "helium(.229, retired)", HELIUM_HOST)):
         ok, err = r.tcp(host, SSH_PORT)
         if ok:
             rep.add(cid, f"reach:{lbl}", PASS, f"tcp/{host}:{SSH_PORT} open")
@@ -643,7 +643,7 @@ def build_report(r, now=None, skip_remote=False, ports_yaml=PORTS_YAML):
 
     if skip_remote:
         for cid, label in (("F1", "vanadium(" + "/".join(VANADIUM_HOSTS) + ")"),
-                           ("F2", "thallium(.82)"), ("F3", "helium(.229)")):
+                           ("F2", "thallium(.131)"), ("F3", "helium(.229, retired)")):
             rep.add(cid, f"reach:{label}", SKIP, "--skip-remote given")
         check_vanadium(rep, r, now, vanadium_reachable=False, skipped=True)
         check_github(rep)

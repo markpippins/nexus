@@ -240,10 +240,14 @@ jobs:
             python/tackle/tests/test_workrequest_lane.py \
             python/tackle/tests/test_execution_read_payload_parity.py \
             python/tackle/tests/test_planner_build_plan.py \
+            python/tackle/tests/test_planner_mcp_server.py \
+            python/tackle/tests/test_tackle_core.py \
+            python/tackle/tests/test_workrequest_task_binding.py \
             --cov=tackle.agent_scheduler_runner \
             --cov=tackle.intent_requirement_promote \
             --cov=tackle.workrequest_lane \
             --cov=tackle.planner_build_plan \
+            --cov=tackle.planner_mcp_server \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-tackle.xml ]; then
@@ -324,14 +328,37 @@ jobs:
         # the rest of conduit's DB surface stays uncovered by design.
         run: |
           mkdir -p coverage
-          PYTHONPATH=python/conduit \
+          PYTHONPATH=python:python/conduit \
             python3 -m pytest \
             python/conduit/tests/test_expiry_generation_payload.py \
+            python/conduit/tests/test_bridge_sync.py \
+            python/conduit/tests/test_wrp_kernel.py \
+            python/conduit/tests/test_execution_work_evidence.py \
+            python/conduit/tests/test_work_evidence_prompt.py \
+            python/conduit/tests/test_list_ready_legacy_eligible.py \
             --cov=python/conduit \
             --cov-report=xml:coverage/python-conduit.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-conduit.xml ]; then
             echo "::error::coverage/python-conduit.xml missing or empty — Sonar would record no conduit coverage"
+            exit 1
+          fi
+
+      - name: Generate SOLScript coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The Shrapnel concept bridge (plan 0015) is in sonar.python.coverage
+        # report paths but had no report, leaving 110 new-code lines at 0%.
+        # Its DB-aware suite runs the pure bridge cases without a database.
+        run: |
+          mkdir -p coverage
+          cd python/SOLScript
+          python3 -m pytest tests/test_shrapnel_concept_bridge.py \
+            --cov=solscript.shrapnel_concept_bridge \
+            --cov-report=xml:../../coverage/python-solscript.xml \
+            --cov-report=term-missing -q
+          cd ../..
+          if [ ! -s coverage/python-solscript.xml ]; then
+            echo "::error::coverage/python-solscript.xml missing or empty — Sonar would record no SOLScript coverage"
             exit 1
           fi
 
