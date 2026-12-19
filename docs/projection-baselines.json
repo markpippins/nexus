@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-10T20:13:58Z",
+  "generated_at": "2026-12-19T20:48:30Z",
   "source": "tackle.projection_configs where enabled=1; sha256 of each rendered target",
   "note": "Regenerate with: bin/tackle-projector.sh drift --write-manifest docs/projection-baselines.json",
   "projections": [
@@ -16,7 +16,7 @@
     {
       "name": "nexus-architecture",
       "path": "ARCHITECTURE.md",
-      "sha256": "454cd96b9ecaad33a908028cbaedf5575313d486712cec90ac181f12ece970e3"
+      "sha256": "b1f4e796662d6179bc6b0f60a1652165b5cae6acb89e9546d5f7b00f935ce689"
     },
     {
       "name": "nexus-go-readme",
@@ -26,7 +26,7 @@
     {
       "name": "nexus-jvm-readme",
       "path": "jvm/README.md",
-      "sha256": "36067b3cd5530042a3c85c38eacf5a4c04f273593ff700f8e24fa5d984f2b1ed"
+      "sha256": "d04f9864fdd5c3be04e13cf1f00595318b34f6139bc61480af0ef246f1d81fc9"
     },
     {
       "name": "nexus-legacy-mesh-readme",
@@ -41,7 +41,7 @@
     {
       "name": "nexus-readme",
       "path": "README.md",
-      "sha256": "87efb1fc8ccdae6be1da014fdc10a91ae82f5cbc56c13a86505326b22eb6660c"
+      "sha256": "9cb08c5a8150645f9ab4a6557d498f5895919191800c8c3e296e8bdd129ae2e4"
     },
     {
       "name": "nexus-rust-readme",
