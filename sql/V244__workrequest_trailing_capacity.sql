@@ -62,4 +62,17 @@ AS $$
       LEFT JOIN resolution.work_request wr ON wr.id = u.request_id;
 $$;
 
+DO $$
+BEGIN
+    IF to_regclass('resolution.migration_ledger') IS NOT NULL THEN
+        INSERT INTO resolution.migration_ledger
+            (schema_name, migration_label, description, applied_by)
+        VALUES
+            ('sql', 'V244__workrequest_trailing_capacity',
+             'Preserve admission dimensions until a bound harness job exits.',
+             current_user)
+        ON CONFLICT (schema_name, migration_label) DO NOTHING;
+    END IF;
+END $$;
+
 COMMIT;
