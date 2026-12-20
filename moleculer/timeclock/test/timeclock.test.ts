@@ -21,7 +21,7 @@ jest.mock("../services/db.js", () => {
 });
 
 import request from "supertest";
-import app from "../services/app.js";
+import app, { createApp } from "../services/app.js";
 import { query, withClient } from "../services/db.js";
 
 const mockedQuery = query as jest.Mock;
@@ -44,6 +44,51 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   mockedQuery.mockReset();
   mockedWithClient.mockReset();
+});
+
+describe("cors", () => {
+  it("echoes a request origin without credentials and clears js/cors-permissive-configuration", async () => {
+    const prev = process.env.TIMECLOCK_CORS_ORIGINS;
+    delete process.env.TIMECLOCK_CORS_ORIGINS;
+    try {
+      const fresh = createApp();
+      const res = await request(fresh)
+        .options("/healthz")
+        .set("Origin", "http://localhost:4200")
+        .set("Access-Control-Request-Method", "GET");
+      expect(res.headers["access-control-allow-origin"]).toBe("http://localhost:4200");
+      expect(res.headers["access-control-allow-credentials"]).toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env.TIMECLOCK_CORS_ORIGINS;
+      else process.env.TIMECLOCK_CORS_ORIGINS = prev;
+    }
+  });
+
+  it("passes a no-Origin request through", async () => {
+    const res = await request(app).get("/healthz");
+    expect(res.status).toBe(200);
+  });
+
+  it("silently denies a non-allowlisted origin when TIMECLOCK_CORS_ORIGINS pins a list", async () => {
+    const prev = process.env.TIMECLOCK_CORS_ORIGINS;
+    process.env.TIMECLOCK_CORS_ORIGINS = "http://good.local";
+    try {
+      const fresh = createApp();
+      const denied = await request(fresh)
+        .options("/healthz")
+        .set("Origin", "http://evil.local")
+        .set("Access-Control-Request-Method", "GET");
+      expect(denied.headers["access-control-allow-origin"]).toBeUndefined();
+      const allowed = await request(fresh)
+        .options("/healthz")
+        .set("Origin", "http://good.local")
+        .set("Access-Control-Request-Method", "GET");
+      expect(allowed.headers["access-control-allow-origin"]).toBe("http://good.local");
+    } finally {
+      if (prev === undefined) delete process.env.TIMECLOCK_CORS_ORIGINS;
+      else process.env.TIMECLOCK_CORS_ORIGINS = prev;
+    }
+  });
 });
 
 describe("fastapi parity reads", () => {
