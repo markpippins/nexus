@@ -20,7 +20,6 @@ import {
   clampLimit,
   listJobs,
   safeRecordJobFinish,
-  safeRecordJobStart,
 } from "./job-registry.js";
 import {
   agyErrorMessages,
@@ -37,7 +36,7 @@ import {
 import { agyArgs, agyModelFromEnv } from "./agy-cli.js";
 import { codexArgs, codexModelFromEnv } from "./codex-cli.js";
 import { ADMISSION_OUTCOME } from "./admission.js";
-import { checkCapacityAdmission } from "./capacity-admission.js";
+import { checkCapacityAdmission, type CapacityAdmissionResult } from "./capacity-admission.js";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { createHash } from "crypto";
@@ -224,18 +223,7 @@ function registerJob(opts: {
     model: opts.model,
     harness_id: opts.harnessId,
   });
-  // Durable half of the registry (nebula.harness_jobs, migration 075). The
-  // in-memory job above dies with the process; this row is what lets a
-  // campaign cite the run after a restart. Fire-and-forget: a database
-  // failure must not fail the run, so the safe wrapper logs and returns.
-  void safeRecordJobStart({
-    job_id: job.jobId,
-    role: job.role,
-    model: job.model,
-    harness_id: job.harnessId,
-    prompt_file: job.promptFile,
-    started_at: new Date(job.startedAt).toISOString(),
-  });
+  // Capacity admission already created the durable job before launch.
   return job;
 }
 
@@ -265,11 +253,11 @@ function pushJobEvent(
   }
 }
 
-function setJobState(
+async function setJobState(
   jobId: string,
   state: HarnessJobState,
   extra: Partial<Pick<HarnessJob, "exitCode" | "stderr">> = {}
-): void {
+): Promise<void> {
   const job = jobs.get(jobId);
   if (!job) return;
   // Forward transitions only: a terminal job is never rewritten (a late
@@ -289,7 +277,7 @@ function setJobState(
     }
     job.sseClients.clear();
     // Terminal state is the point a campaign cares about: record it durably.
-    void safeRecordJobFinish({
+    await safeRecordJobFinish({
       job_id: job.jobId,
       state: job.state,
       model_used: job.modelUsed,
@@ -533,6 +521,29 @@ async function log(level: "info" | "warn" | "error", message: string): Promise<v
 // moleculer-runner own process lifecycle and signal handling (sibling-twin
 // convention; see the Start block comment at the bottom of this file).
 
+async function denyLaunch(
+  res: express.Response,
+  jobId: string,
+  role: string,
+  source: string,
+  decision: Extract<CapacityAdmissionResult, { ok: false }>,
+) {
+  if (decision.status === 409) {
+    return res.status(409).json({ job_id: jobId, error: decision.code, code: decision.reason });
+  }
+  const { outcome, reason, dimension, dimension_key, limit, active } = decision;
+  await emitEvent({
+    event_type: "admission.denied", source,
+    aggregate_type: "harness_job", aggregate_id: jobId,
+    payload: { role, outcome, reason, dimension, dimension_key },
+    actor_type: "system",
+  }).catch(() => {}); // An event-store outage must not turn a queue decision into a failed attempt.
+  return res.status(decision.status).json({
+    job_id: jobId, error: decision.code, outcome,
+    admission: { outcome, reason, dimension, dimension_key, limit, active },
+  });
+}
+
 // ── POST /run ───────────────────────────────────────────────────────
 
 /**
@@ -553,6 +564,7 @@ app.post("/run", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
 
+  let reserved = false;
   try {
     const {
       wind_task_id,
@@ -639,54 +651,6 @@ app.post("/run", async (req, res) => {
 
     // 2. Merge overrides
     const effectiveHarnessId = harness_id || resolved.harness_id;
-    // ── Shared concurrency admission governor (V238) ─────────────
-    // Same SQL authority as the incumbent and the WorkRequest lane; a
-    // denial is a queue outcome, not a failed attempt.
-    const subjectClaimId = (
-      work_request_claim_id !== undefined &&
-      work_request_claim_id !== null &&
-      String(work_request_claim_id).trim() !== ""
-    ) ? String(work_request_claim_id).trim() : null;
-    const capacityAdmission = await checkCapacityAdmission({
-      role,
-      providerModel: effectiveModel ?? null,
-      claimId: subjectClaimId,
-    });
-    if (!capacityAdmission.ok) {
-      await log(
-        "warn",
-        `run-direct job=${jobId} role=${role} — capacity denied: ${capacityAdmission.dimension ?? "unknown"} (${capacityAdmission.reason})`
-      );
-      await emitEvent({
-        event_type: "admission.denied",
-        source: `harness-srv.run-direct.${channel}`,
-        aggregate_type: "harness_job",
-        aggregate_id: jobId,
-        payload: {
-          role,
-          channel,
-          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
-          reason: capacityAdmission.reason,
-          dimension: capacityAdmission.dimension,
-          dimension_key: capacityAdmission.dimension_key,
-        },
-        actor_type: "system",
-      });
-      return res.status(capacityAdmission.status).json({
-        job_id: jobId,
-        error: capacityAdmission.code,
-        outcome: capacityAdmission.outcome,
-        admission: {
-          outcome: ADMISSION_OUTCOME.CAPACITY_DENIED,
-          reason: capacityAdmission.reason,
-          dimension: capacityAdmission.dimension,
-          dimension_key: capacityAdmission.dimension_key,
-          limit: capacityAdmission.limit,
-          active: capacityAdmission.active,
-        },
-      });
-    }
-
     // Resolve + boundary-check the user-supplied override before it can
     // reach spawn cwd/--dir (CodeQL js/path-injection remediation).
     const effectiveWorkDir = work_dir ? String(work_dir) : WORK_DIR;
@@ -699,6 +663,15 @@ app.post("/run", async (req, res) => {
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || resolved.role;
     const effectiveModel = resolved.model?.opencode_model_id;
+
+    if (!resolveOnly) {
+      const decision = await checkCapacityAdmission({
+        role: resolved.role, providerModel: effectiveModel ?? null,
+        reservation: { jobId, harnessId: effectiveHarnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+      });
+      if (!decision.ok) return denyLaunch(res, jobId, resolved.role, "harness-srv.run", decision);
+      reserved = true;
+    }
 
     await log(
       "info",
@@ -847,6 +820,15 @@ app.post("/run", async (req, res) => {
       }
     }
 
+    if (reserved) {
+      await safeRecordJobFinish({
+        job_id: jobId, state: exitCode === 0 ? "completed" : "failed",
+        model_used: modelUsed || null, exit_code: exitCode,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+      reserved = false;
+    }
+
     // Clean up prompt file
     await unlink(promptFile).catch(() => {});
 
@@ -936,6 +918,13 @@ app.post("/run", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     // Emit harness.error event
     await emitEvent({
       event_type: "harness.error",
@@ -1019,6 +1008,7 @@ app.post("/run-direct", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
 
+  let reserved = false;
   try {
     const {
       role,
@@ -1189,6 +1179,17 @@ app.post("/run-direct", async (req, res) => {
         error: `work_dir must resolve under an allowed work root (${WORK_ROOTS.join(":")})`,
       });
     }
+    const promptFile = join(PROMPT_DIR, jobId + ".md");
+    const decision = await checkCapacityAdmission({
+      role,
+      providerModel: effectiveModel ?? null,
+      claimId: work_request_claim_id == null ? null : String(work_request_claim_id).trim(),
+      reservation: { jobId, harnessId, promptFile },
+    });
+    if (!decision.ok) {
+      return denyLaunch(res, jobId, role, `harness-srv.run-direct.${channel}`, decision);
+    }
+    reserved = true;
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
 
@@ -1196,7 +1197,6 @@ app.post("/run-direct", async (req, res) => {
 
     // Write prompt to temp file (shared by sync + async paths)
     await mkdir(PROMPT_DIR, { recursive: true });
-    const promptFile = join(PROMPT_DIR, `${jobId}.md`);
     await writeFile(promptFile, prompt, "utf-8");
 
     // Register for watchdog + async job registry (status/events/interrupt)
@@ -1274,7 +1274,7 @@ app.post("/run-direct", async (req, res) => {
     ];
 
     const runJob = async (): Promise<void> => {
-      setJobState(jobId, "running");
+      await setJobState(jobId, "running");
       const interruptedBeforeStart = jobs.get(jobId)?.interrupted;
       if (interruptedBeforeStart) return; // cancelled by interrupt before spawn
       let exitCode = 0;
@@ -1387,7 +1387,7 @@ app.post("/run-direct", async (req, res) => {
       // (exit 124 / timeout marker) is reported honestly as timed_out,
       // signal-kills otherwise fail with the marker.
       if (jobs.get(jobId)?.interrupted) {
-        setJobState(jobId, "cancelled", {
+        await setJobState(jobId, "cancelled", {
           exitCode: 137,
           stderr: "interrupted by user request",
         });
@@ -1401,7 +1401,7 @@ app.post("/run-direct", async (req, res) => {
         interrupted: false,
       });
       const state: HarnessJobState = verdict.state;
-      setJobState(jobId, state, { exitCode, stderr });
+      await setJobState(jobId, state, { exitCode, stderr });
 
       // 5. Emit harness.completed/failed event — completed only on success.
       await emitEvent({
@@ -1435,8 +1435,9 @@ app.post("/run-direct", async (req, res) => {
     // ── Async contract (P1 item 6): 202 { job_id, state } immediately ──
     if (asyncMode) {
       void runJob().catch(async (err: any) => {
+        activeSessions.delete(jobId);
         await log("error", `run-direct async job=${jobId} failed: ${err.message}`);
-        setJobState(jobId, "failed", {
+        await setJobState(jobId, "failed", {
           exitCode: 1,
           stderr: err.message,
         });
@@ -1471,6 +1472,16 @@ app.post("/run-direct", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (jobs.has(jobId)) {
+      activeSessions.delete(jobId);
+      await setJobState(jobId, "failed", { exitCode: 1, stderr: error.message });
+    } else if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     await emitEvent({
       event_type: "harness.error",
       source: "harness-srv.run-direct",
@@ -1614,7 +1625,7 @@ app.post("/jobs/:jobId/interrupt", async (req, res) => {
   } else {
     // No child pid (e.g. still resolving) — mark cancelled directly; the
     // runner's interrupted guard prevents a later running/terminal override.
-    setJobState(job.jobId, "cancelled", {
+    await setJobState(job.jobId, "cancelled", {
       exitCode: 137,
       stderr: "interrupted by user request",
     });
