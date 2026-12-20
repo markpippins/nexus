@@ -50,10 +50,20 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# CORS allowlist via TIMECLOCK_CORS_ORIGINS (comma-separated). Default "*"
+# preserves the historical any-origin posture; an explicit list tightens it.
+# Credentials are disabled to mirror the moleculer twin and avoid the incoherent
+# wildcard+credentials combination.
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("TIMECLOCK_CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

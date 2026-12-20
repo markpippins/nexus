@@ -212,10 +212,23 @@ function wrap(fn: (req: Request, res: Response) => unknown) {
 export function createApp(): Express {
   const app = express();
 
+  // CORS allowlist via TIMECLOCK_CORS_ORIGINS (comma-separated). Default "*"
+  // preserves the historical any-origin posture; an explicit list tightens it.
+  // Function form echoes allowed request origins and silently denies others;
+  // credentials are not enabled because wildcard+credentials is incoherent
+  // and the permissive origin:true form triggers js/cors-permissive-configuration.
+  const corsOrigins = (process.env.TIMECLOCK_CORS_ORIGINS ?? "*")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   app.use(
     cors({
-      origin: true,
-      credentials: true,
+      origin: (origin, cb) => {
+        if (!origin || corsOrigins.includes("*") || corsOrigins.includes(origin)) {
+          return cb(null, true);
+        }
+        return cb(null, false);
+      },
       methods: ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
       maxAge: 600,
     }),
