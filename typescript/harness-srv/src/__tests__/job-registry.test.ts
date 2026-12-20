@@ -185,13 +185,21 @@ describe("fail-soft wrappers", () => {
     warn.mockRestore();
   });
 
+  it("retries a transient failure with the same terminal fact", async () => {
+    const query = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ rows: [] });
+    await safeRecordJobFinish(FINISH, query, [0, 0]);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]).toEqual(query.mock.calls[0]);
+    expect(FINISH_JOB_SQL).toContain("state IN ('accepted', 'running')");
+  });
+
   it("swallows a finish failure and warns", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const query: QueryFn = async () => {
       throw new Error("connection terminated");
     };
 
-    await expect(safeRecordJobFinish(FINISH, query)).resolves.toBeUndefined();
+    await expect(safeRecordJobFinish(FINISH, query, [0])).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain(FINISH.job_id);
 

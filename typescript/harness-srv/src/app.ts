@@ -284,14 +284,14 @@ interface HarnessJob {
 
 const jobs = new Map<string, HarnessJob>();
 
-function registerJob(opts: {
+async function registerJob(opts: {
   jobId: string;
   role: string;
   model: string | null;
   harnessId: string;
   promptFile: string;
   plan?: Record<string, unknown> | null;
-}): HarnessJob {
+}): Promise<HarnessJob> {
   const job: HarnessJob = {
     jobId: opts.jobId,
     role: opts.role,
@@ -334,9 +334,8 @@ function registerJob(opts: {
   });
   // Durable half of the registry (nebula.harness_jobs, migration 075). The in-memory
   // job above dies with the process; this row is what lets a campaign cite the
-  // run after a restart. Fire-and-forget: a database failure must not fail the
-  // run, so the safe wrapper logs and returns.
-  void safeRecordJobStart({
+  // run after a restart. Order this write before any terminal update.
+  await safeRecordJobStart({
     job_id: job.jobId,
     role: job.role,
     model: job.model,
@@ -373,11 +372,11 @@ function pushJobEvent(
   }
 }
 
-function setJobState(
+async function setJobState(
   jobId: string,
   state: HarnessJobState,
   extra: Partial<Pick<HarnessJob, "exitCode" | "stderr">> = {}
-): void {
+): Promise<void> {
   const job = jobs.get(jobId);
   if (!job) return;
   // Forward transitions only: a terminal job is never rewritten (a late
@@ -397,7 +396,7 @@ function setJobState(
     }
     job.sseClients.clear();
     // Terminal state is the point a campaign cares about: record it durably.
-    void safeRecordJobFinish({
+    await safeRecordJobFinish({
       job_id: job.jobId,
       state: job.state,
       model_used: job.modelUsed,
@@ -664,6 +663,7 @@ process.on('uncaughtException', (err: Error & { code?: string }) => {
 app.post("/run", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
+  let reserved = false;
 
   try {
     const {
@@ -761,6 +761,19 @@ app.post("/run", async (req, res) => {
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || resolved.role;
     const effectiveModel = resolved.model?.opencode_model_id;
+
+    if (!resolveOnly) {
+      const decision = await checkCapacityAdmission({
+        role: resolved.role, providerModel: effectiveModel ?? null,
+        reservation: { jobId, harnessId: effectiveHarnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+      });
+      if (!decision.ok) {
+        return res.status(decision.status).json({
+          job_id: jobId, error: decision.code, outcome: decision.outcome, admission: decision,
+        });
+      }
+      reserved = true;
+    }
 
     await log(
       "info",
@@ -992,6 +1005,14 @@ app.post("/run", async (req, res) => {
     // Clean up prompt file
     await unlink(promptFile).catch(() => {});
 
+    if (reserved) {
+      await safeRecordJobFinish({
+        job_id: jobId, state: exitCode === 0 ? "completed" : "failed",
+        model_used: modelUsed || null, exit_code: exitCode,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+      reserved = false;
+    }
     // 6. Emit harness.completed event
     await emitEvent({
       event_type: exitCode === 0 ? "harness.completed" : "harness.failed",
@@ -1078,6 +1099,13 @@ app.post("/run", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     // Emit harness.error event
     await emitEvent({
       event_type: "harness.error",
@@ -1160,6 +1188,7 @@ app.post("/resolve-context", async (req, res) => {
 app.post("/run-direct", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
+  let reserved = false;
 
   try {
     const {
@@ -1343,6 +1372,10 @@ app.post("/run-direct", async (req, res) => {
       role,
       providerModel: effectiveModel ?? null,
       claimId: subjectClaimId,
+      // A lane claim already occupies its slot. Other launches need one now.
+      ...(!subjectClaimId && {
+        reservation: { jobId, harnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+      }),
     });
     if (!capacityAdmission.ok) {
       await log(
@@ -1379,6 +1412,7 @@ app.post("/run-direct", async (req, res) => {
       });
     }
 
+    reserved = !subjectClaimId;
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
 
@@ -1431,7 +1465,7 @@ app.post("/run-direct", async (req, res) => {
       streamChunks: 0,
       lastStreamChunks: 0,
     });
-    registerJob({
+    await registerJob({
       jobId,
       role,
       model: effectiveModel ?? null,
@@ -1536,7 +1570,7 @@ app.post("/run-direct", async (req, res) => {
       // demands this commit again at filing time: a push during the run must
       // not let the verdict bind to a head the run never tested.
       const verifiedHead = await readCheckoutHead(effectiveWorkDir);
-      setJobState(jobId, "running");
+      await setJobState(jobId, "running");
       const interruptedBeforeStart = jobs.get(jobId)?.interrupted;
       if (interruptedBeforeStart) return; // cancelled by interrupt before spawn
       let exitCode = 0;
@@ -1716,7 +1750,7 @@ app.post("/run-direct", async (req, res) => {
       // ladder is `failed` (and says which attempts failed) instead of
       // borrowing the last attempt's exit code to claim a timeout.
       if (jobs.get(jobId)?.interrupted) {
-        setJobState(jobId, "cancelled", {
+        await setJobState(jobId, "cancelled", {
           exitCode: 137,
           stderr: "interrupted by user request",
         });
@@ -1733,7 +1767,7 @@ app.post("/run-direct", async (req, res) => {
           }
         : ladderVerdict;
       const state: HarnessJobState = verdict.state;
-      setJobState(jobId, state, { exitCode, stderr });
+      await setJobState(jobId, state, { exitCode, stderr });
 
       // A tester run's product is its verdict, and the merge gate reads that
       // verdict as a RECORD. File it here, from facts the harness checks
@@ -1800,7 +1834,7 @@ app.post("/run-direct", async (req, res) => {
     if (asyncMode) {
       void runJob().catch(async (err: any) => {
         await log("error", `run-direct async job=${jobId} failed: ${err.message}`);
-        setJobState(jobId, "failed", {
+        await setJobState(jobId, "failed", {
           exitCode: 1,
           stderr: err.message,
         });
@@ -1836,6 +1870,16 @@ app.post("/run-direct", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (jobs.has(jobId)) {
+      activeSessions.delete(jobId);
+      await setJobState(jobId, "failed", { exitCode: 1, stderr: error.message });
+    } else if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     await emitEvent({
       event_type: "harness.error",
       source: "harness-srv.run-direct",
@@ -1981,7 +2025,7 @@ app.post("/jobs/:jobId/interrupt", async (req, res) => {
   } else {
     // No child pid (e.g. still resolving) — mark cancelled directly; the
     // runner's interrupted guard prevents a later running/terminal override.
-    setJobState(job.jobId, "cancelled", {
+    await setJobState(job.jobId, "cancelled", {
       exitCode: 137,
       stderr: "interrupted by user request",
     });

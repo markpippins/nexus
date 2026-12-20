@@ -25,6 +25,10 @@ vi.mock("../db", () => ({
   emitGovernanceReceipt: vi.fn(async () => undefined),
 }));
 
+vi.mock("../capacity-admission", () => ({
+  checkCapacityAdmission: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("../workrequest-claims", () => ({
   bindWorkRequestClaim: vi.fn(),
 }));
