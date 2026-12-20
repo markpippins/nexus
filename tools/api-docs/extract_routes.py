@@ -97,6 +97,9 @@ MOLECULER_SERVICES = {
     "moleculer/lilac": "moleculer/lilac",
     "moleculer/timeclock": "moleculer/timeclock",
     "moleculer/peb-kernel": "moleculer/peb-kernel",
+    # Non-canary infra app: own contract (typespec/v1/mesh-registry + openapi.yaml),
+    # not in check_drift.MOLECULER_MIRRORS.
+    "moleculer/mesh-registry": "moleculer/mesh-registry",
 }
 
 # moleculer-web alias entries: "GET /path": "svc.action" (single-quoted forms

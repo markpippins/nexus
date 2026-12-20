@@ -1,0 +1,29 @@
+{
+  "name": "moleculer-mesh-registry",
+  "version": "1.0.0",
+  "description": "Moleculer platform service for mesh/registry probing, catalog sync, reconciliation, and owned heartbeat/deregister loops",
+  "main": "dist/services/index.js",
+  "scripts": {
+    "dev": "moleculer-runner --hot --repl services/**/*.service.ts",
+    "start": "moleculer-runner services/**/*.service.ts",
+    "build": "tsc",
+    "test": "jest --forceExit --detectOpenHandles",
+    "test:watch": "jest --watch"
+  },
+  "dependencies": {
+    "moleculer": "^0.15.2",
+    "moleculer-web": "^0.11.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.0",
+    "@types/node": "^20.0.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.1.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "glob": "14.0.8",
+    "minimatch": "11.0.10"
+  }
+}

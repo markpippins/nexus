@@ -1,10 +1,11 @@
 # Mesh / registry candidate — review and recommended decisions for the architect
 
-> **Status:** Engineer review input for an architect ruling. Not binding, not a
-> port allocation, and not implementation. The scope is in
-> [`MESH-REGISTRY-CANDIDATE.md`](MESH-REGISTRY-CANDIDATE.md); this document
-> answers its nine open questions. Questions 1–3 need an explicit ruling before
-> any implementation or `moleculer/ports.yaml` row starts.
+> **Status:** Engineer review input, accepted in substance by binding architect
+> ruling record `42da3426-2d83-433d-a0ba-b8f598c3cd1f` (2026-12-20) and
+> implemented in [`mesh-registry/`](mesh-registry/README.md) (port `:4102`,
+> shadow mode, writes disabled by default). No production cutover was performed.
+> The scope is in [`MESH-REGISTRY-CANDIDATE.md`](MESH-REGISTRY-CANDIDATE.md); this
+> document answers its nine open questions.
 
 ## Requested rulings at a glance
 
