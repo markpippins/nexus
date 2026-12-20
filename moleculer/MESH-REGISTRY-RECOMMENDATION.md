@@ -7,6 +7,24 @@
 > The scope is in [`MESH-REGISTRY-CANDIDATE.md`](MESH-REGISTRY-CANDIDATE.md); this
 > document answers its nine open questions.
 
+## Follow-up status (verified on main)
+
+All post-wave-1 follow-ups 2–11 and the mesh/registry candidate are implemented and merged on `main`. The only explicitly deferred open item is retirement execution, which requires a separate cutover and architect retirement decision under ruling `42da3426-2d83-433d-a0ba-b8f598c3cd1f` Q8.
+
+| Item | Deliverable | Status | Merged PR / merge commit | Accepted tester attestation |
+|---|---|---|---|---|
+| Follow-up 2 | Staged write-cutover compare (`shadow_write.py`, `CUTOVER-WRITES.md`) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 3 | CI twin matrix covers all Jest twins including `search` | Implemented | PR #1282 / `969f5ff481f74e8d61c23e802813e13d1465c356` (initial matrix in PR #1268) | `61db4b81-4de9-4fe5-9615-57b01ecc9b1a` |
+| Follow-up 4 | Shared canary harness (`canary_harness.py`) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3`; regression fixes in PR #1271 / `6b6bdd3642786746d53597d3b0cad62123350d33` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0`; `ebeed2fd-ba4c-47ba-9e23-d1a5c4599b35` |
+| Follow-up 5 | Shared dispatch-through-Express helper (`shared/dispatch.ts`, `sync_dispatch_express.py`) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 6 | Cutover preconditions (`cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md`) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 7 | Copied CodeQL backfill ledgers (`codeql-backfill-ledger.yaml`, security backfill ledger) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 8 | Next-wave port assessment (`NEXT-WAVE.md`) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 9 | Twin benchmark tool and first baseline (`benchmark_twin.py`, peb-kernel benchmark) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 10 | Incumbent retirement checklist (`INCUMBENT-RETIREMENT.md`) | Checklist implemented; **retirement execution deferred** under ruling `42da3426-2d83-433d-a0ba-b8f598c3cd1f` Q8 (requires cutover, rollback window, and separate retirement decision) | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Follow-up 11 | Synthetic canary monitor (`canary_monitor.py`, docs, systemd templates) | Implemented | PR #1268 / `8c7f7e7cfd1edf884e5499b93411c81a3c20fcb3` | `210e87a6-aa18-43f6-8ea3-0b91134e9dd0` |
+| Mesh/registry candidate | Shadow-mode `moleculer/mesh-registry/` app on `:4102`, own TypeSpec/OpenAPI contract | Implemented; writes off by default; no production cutover | Scope PR #1281 / `596e72f6714dd54941e2c688abbb65eabe0e90d3`; review PR #1298 / `14a661e0eb70ebcac5bc73be1265734cbefe91a5`; implementation PR #1300 / `7aaa9957e7d2be9061044af19bfcbd76ce69ae20` | `330a2044-bd02-47bf-8f7c-558ea1cbc515`; `9270fc02-edf2-4412-bc77-a8f43282d0e2`; `9ebb3745-5dff-474c-b58e-f2ef071158bf` |
+
 ## Requested rulings at a glance
 
 | # | Question | Recommended decision | Why |
