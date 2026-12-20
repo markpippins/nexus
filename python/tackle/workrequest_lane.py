@@ -219,6 +219,15 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
     description = str(claim.get("description") or "").strip()
     ctx = _context_of(claim)
     objective = str(ctx.get("objective") or description or title).strip()
+    revision = ctx.get("resume_revision") or {}
+    snapshot = revision.get("latest_snapshot") or {}
+    if isinstance(snapshot, dict) and snapshot:
+        # A refinement may retain the historical blocking objective.
+        title = snapshot.get("title") or title
+        objective = snapshot.get("scope") or snapshot.get("objective") or objective
+        description = snapshot.get("description") or ""
+    else:
+        snapshot = {}
     source_outcome_id = str(ctx.get("source_outcome_id") or "").strip()
     source_outcome_summary = str(ctx.get("source_outcome_summary") or "").strip()
     source_outcome_evidence = _json_value(ctx.get("source_outcome_evidence"))
@@ -232,7 +241,7 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
             if urlsplit(text).scheme in ("http", "https") and text not in live_urls:
                 live_urls.append(text)
     has_source_evidence = source_outcome_evidence not in (None, "", {}, [])
-    acceptance = ctx.get("acceptance_criteria")
+    acceptance = snapshot.get("acceptance_criteria", ctx.get("acceptance_criteria"))
     acceptance_text = (
         json.dumps(acceptance, indent=2, sort_keys=True)
         if acceptance is not None
@@ -271,6 +280,28 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
         f"Title: {title}",
         f"Objective: {objective}",
     ]
+    if revision:
+        lines.extend([
+            f"Current revision: {revision['latest_revision_id']}",
+            f"Changes since {revision['last_acted_revision_id']} (historical evidence):",
+            json.dumps(revision["delta"], sort_keys=True),
+            "Use the current scope above. Ignore superseded directions in the history.",
+        ])
+        remaining = {k: v for k, v in snapshot.items()
+                     if k not in ("title", "objective", "scope", "description", "acceptance_criteria")}
+        if remaining:
+            lines.append("Other current fields: " + json.dumps(remaining, sort_keys=True))
+    if ctx.get("assistance_answers"):
+        lines.extend([
+            "Resume with these dependency answers as evidence. Do not repeat resolved questions.",
+            json.dumps(ctx["assistance_answers"], sort_keys=True),
+        ])
+    if ctx.get("source_outcome_type") == "blocked":
+        lines.append(f"Assistance for WorkRequest {ctx['source_work_request_id']}.")
+        if role == "architect":
+            lines.append(f"Subject revision: {ctx.get('subject_revision_id') or 'unversioned'}. "
+                         "Use the decision receipt and refinement procedure under existing authority. "
+                         "A typed outcome alone cannot authorize a refinement.")
     if request_kind:
         lines.append(f"Request kind: {request_kind}")
     if suggested_role:
@@ -358,6 +389,16 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
             f"- This request asks for a follow-up to `{suggested_role}`. "
             f"The outcome command above already includes `--suggested-role {suggested_role}`; do not omit it."
         )
+    allowed = ctx.get("assistance_roles")
+    if isinstance(allowed, list):
+        targets = [r for r in ("architect", "reviewer") if r in allowed and r != role]
+        if targets:
+            lines.append(
+                "- If blocked, request assistance with --suggested-role from "
+                + ", ".join(targets)
+                + " and a specific question in evidence JSON under question. "
+                "The lane will wait for the answer."
+            )
     if evidence_sample:
         lines.extend([
             "- Evidence JSON MUST be one JSON object with these exact keys and actual values (replace angle-bracket placeholders):",
