@@ -11,6 +11,8 @@ import argparse
 import sys
 import uuid
 
+from promotion_cards import LEGEND, render_decision_cards
+
 from promotion_common import (
     NEBULA, agent_record, candidate_set_identity, forum_post, get,
     inbox_ping, log, now_iso, open_batch_covering_set, save_manifest,
@@ -68,64 +70,6 @@ def attach_discovery_proposals(candidates):
             )
 
 
-def open_question_count(candidate_id):
-    """Zero means sandbox-track eligible (ruling c26ca340: blocker-free)."""
-    st, data = get(f"{NEBULA}/api/harvest-candidates/{candidate_id}")
-    if st != 200 or not data:
-        return None
-    try:
-        oq = json.loads(data.get("open_questions") or "[]")
-        return len(oq) if isinstance(oq, list) else 0
-    except Exception:
-        return 0
-
-
-def suggest_destination(c, oq_count):
-    """Pre-suggest destination per item where determinable (work order item 4).
-    sandbox = blocker-free greenfield (no mapping + zero open questions);
-    requirements = mapped to an existing system/subsystem."""
-    if oq_count is None:
-        return "requirements (?)"
-    if oq_count > 0:
-        return f"requirements ({oq_count} open question(s) block sandbox)"
-    if c.get("system_id") or c.get("systemId"):
-        return "requirements"
-    return "sandbox"
-
-
-def render_decision_cards(candidates):
-    """Render the batch body as per-item radio DECISION CARDS
-    (decision e4e9082e; procedure card `decision-cards`).
-
-    Every option line embeds the candidate short-id so a mirrored
-    `**Agreed selection:**` reply is attributable even when the UI quotes
-    only the chosen line. Other carries 'System :: Subsystem' free text.
-    """
-    blocks = []
-    for c in candidates:
-        cid = str(c["id"])
-        short = cid[:8]
-        oq = open_question_count(cid)
-        dest = suggest_destination(c, oq)
-        mapped = bool(c.get("system_id") or c.get("systemId"))
-        mapping = f"{c.get('system_name')} :: {c.get('subsystem_name')}" if mapped else "(unmapped)"
-        suggested = ""
-        if not mapped and c.get("proposed_target"):
-            suggested = f" — suggested: {c['proposed_target']}"
-        header = (
-            f"**Card `{short}`** — {c.get('title','')[:70]} "
-            f"(CPF {c['compilation_readiness']:.2f} | mapping: {mapping} | "
-            f"dest: {dest}){suggested}"
-        )
-        blocks.append(
-            f"{header}\n"
-            f"- ( ) {short}: Approve as mapped\n"
-            f"- ( ) {short}: Strike\n"
-            f"- ( ) Other for {short} — remap as \"System :: Subsystem\"\n"
-        )
-    return "\n".join(blocks)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -170,8 +114,6 @@ def main():
             )
         return 0
 
-    import json  # noqa: F401  (used by open_question_count)
-
     batch_id = uuid.uuid4().hex[:8]
 
     cards = render_decision_cards(candidates)
@@ -180,9 +122,7 @@ def main():
         f"Per D-2026-08-23-D + amendment e4e9082e this thread is the operator gate, "
         f"rendered as per-item DECISION CARDS. One click per card; no prose required.\n\n"
         f"{cards}\n"
-        f"**Legend:** *Approve as mapped* promotes the candidate via its existing/confirmed mapping. "
-        f"*Strike* removes it from the batch. *Other* remaps — type the target as `System :: Subsystem`. "
-        f"Suggested destinations follow ruling c26ca340 (blocker-free unmapped items → sandbox track)."
+        f"{LEGEND}\n\nCandidate set `{set_identity}`"
     )
 
     manifest = {
@@ -199,6 +139,8 @@ def main():
                 "readiness": c["compilation_readiness"],
                 "system_name": c.get("system_name"),
                 "subsystem_name": c.get("subsystem_name"),
+                "systemId": c.get("system_id") or c.get("systemId"),
+                "subsystemId": c.get("subsystem_id") or c.get("subsystemId"),
                 "mapped_confirmed": bool(c.get("system_id") or c.get("systemId")),
                 "struck": False,
                 "promoted": False,
@@ -235,7 +177,7 @@ def main():
     for role in ("architect", "planner"):
         inbox_ping(
             role,
-            f"operator gate needed: promotion-batch {batch_id} ({len(candidates)} items) awaiting APPROVE/STRIKE",
+            f"operator gate needed: promotion-batch {batch_id} ({len(candidates)} items) awaiting individual card selections",
             ["spec:promotion-flow", "planRef:0005", f"batch:{batch_id}", "type:approval-request"],
         )
     log(f"batch {batch_id} posted with {len(candidates)} items -> thread {manifest['thread_id']}")

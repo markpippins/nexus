@@ -6,7 +6,7 @@ kino survey #4 gaps A/B + #9 (todo e7451e65); rulings 64392cdc.
 Run: python3 test_gate_hardening.py   (non-zero exit on failure)
 """
 import sys
-import types
+from unittest.mock import patch
 
 import promotion_gate as pg
 import stage3_execute as se
@@ -47,18 +47,17 @@ def test_evidence_non_blocking():
     check("returns False, no raise", ok is False)
 
 
-def test_preflight_fail_closed(monkey_raise=True):
+def test_preflight_fail_closed():
     print("3. Assembly unreachable -> fail CLOSED (questions assumed)")
-    orig = pg.urllib.request.urlopen
-    def boom(*a, **k):
-        raise IOError("assembly down")
-    pg.urllib.request.urlopen = boom
-    try:
+    with patch.object(pg.urllib.request, "urlopen", side_effect=IOError("assembly down")), \
+            patch.object(pg, "record_execution_evidence") as evidence:
         r = pg._planner_has_questions("thread-x")
-    finally:
-        pg.urllib.request.urlopen = orig
     check("returns True (blocks)", r is True, f"got {r}")
-    check("evidence attempted", True)  # writer exercised inside; non-blocking by design
+    evidence.assert_called_once()
+    fields = evidence.call_args.kwargs
+    check("evidence describes the failed preflight",
+          fields["subject_ref"] == "thread-x" and fields["payload"]["fail_closed"]
+          and not fields["payload"]["reachable"])
 
 
 def _harness(comments):
