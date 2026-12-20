@@ -19,6 +19,17 @@ def response(questions):
 
 
 class Eligibility(unittest.TestCase):
+    def test_standard_map_requires_resolved_subsystem_and_never_approves(self):
+        systems = [{"id": "a", "name": "Real", "subsystems": [{"id": "b", "name": "Valid"}]}]
+        for name, expected in [("Missing", None), ("Valid", "b")]:
+            row = dict(ROW)
+            manifest = {"thread_id": "standard", "candidates": [row]}
+            comment = {"id": "c", "author": {"name": "operator"},
+                       "body": f"MAP 2161c6da -> Real :: {name}"}
+            with self.subTest(name=name), patch.object(execute, "thread_comments", return_value=[comment]):
+                self.assertFalse(execute.parse_verdicts(manifest, systems)[0])
+                self.assertEqual(row.get("subsystemId"), expected)
+
     def test_shared_choices_and_counts(self):
         for raw, expected in [([], 0), ("[]", 0), (["q"], 1), ('["a","b"]', 2),
                               (None, None), ("", None), ("bad", None), ({}, None)]:
@@ -67,6 +78,35 @@ class Eligibility(unittest.TestCase):
             [dict(ROW, promoted=True), dict(ROW, struck=True)]), "")
 
 
+class Reemission(unittest.TestCase):
+    def test_only_successful_open_batch_is_saved(self):
+        row = dict(ROW, proposed_target="Pending :: Mapping")
+        active = {"batch_id": "new", "thread_id": "active", "candidates": [row]}
+        old = dict(active, batch_id="old", superseded_by="new")
+        batches = [old, dict(active, executed=True), dict(active, reemitted=True), active]
+        with patch.object(reemit_cards, "load_manifests", return_value=batches), \
+                patch.object(reemit_cards, "get", return_value=(200, {})), \
+                patch.object(cards, "get", return_value=response(["unresolved"])), \
+                patch.object(reemit_cards, "forum_comment", side_effect=[(503, {}), (201, {})]) as post, \
+                patch.object(reemit_cards, "save_manifest") as save, \
+                patch.object(reemit_cards, "agent_record") as record:
+            reemit_cards.main()
+            save.assert_not_called()
+            record.assert_not_called()
+            self.assertNotIn("reemitted", active)
+            reemit_cards.main()
+            reemit_cards.main()  # Already re-emitted, no further post.
+            self.assertEqual(post.call_count, 2)
+            thread, body = post.call_args.args
+            self.assertEqual(thread, "active")
+            self.assertIn("suggested: Pending :: Mapping", body)
+            self.assertNotIn("2161c6da: Requirement", body)
+            self.assertNotIn("2161c6da: Sandbox", body)
+            self.assertTrue(active["reemitted"])
+            save.assert_called_once_with("new", active)
+            record.assert_called_once()
+
+
 class Ballot(unittest.TestCase):
     def setUp(self):
         self.manifest = {"thread_id": execute.ST03_THREAD, "batch_id": execute.ST03_BATCH,
@@ -98,15 +138,17 @@ class Ballot(unittest.TestCase):
         self.assertEqual(self.select(choice)[0]["approved_by"], "operator")
 
     def test_auto_flag_cannot_bypass_ballot(self):
+        stale = dict(self.manifest, thread_id="other")
         with patch.object(execute, "gate_guard_check", return_value=(True, "")), \
-                patch.object(execute, "load_manifests", return_value=[self.manifest]), \
+                patch.object(execute, "load_manifests", return_value=[stale, self.manifest]), \
                 patch.object(execute, "fetch_systems", return_value=[]), \
-                patch.object(execute, "thread_comments", return_value=[]), \
+                patch.object(execute, "thread_comments", return_value=[]) as reader, \
                 patch.object(execute, "save_manifest"), \
                 patch.object(execute, "evaluate_candidate_ready") as auto, \
                 patch("sys.argv", ["stage3_execute", "--allow-auto"]):
             execute.main()
             auto.assert_not_called()
+            reader.assert_called_once_with(execute.ST03_THREAD)
 
     def test_exact_remap(self):
         choice = 'Other for 2161c6da — remap as "Real :: Missing"'

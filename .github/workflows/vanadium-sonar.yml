@@ -175,6 +175,21 @@ jobs:
             exit 1
           fi
 
+      - name: Generate promotion-flow coverage (Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Parser and gate scripts check their own exit status under __main__.
+        # Run each separately and keep the import-time threshold lookup offline.
+        env:
+          DOCKER_HOST: unix:///dev/null
+          COVERAGE_FILE: coverage/.coverage-promotion
+        run: |
+          set -e
+          for suite in test_promotion_cards test_stage3_parser test_gate_hardening test_st01_guard; do
+            python3 -m coverage run --append "python/promotion-flow/$suite.py"
+          done
+          python3 -m coverage xml --include='python/promotion-flow/*' -o coverage/python-promotion.xml
+          test -s coverage/python-promotion.xml
+
       - name: Generate rover coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # python/rover is product code in sonar.sources but had no coverage
