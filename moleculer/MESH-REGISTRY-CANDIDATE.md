@@ -2,7 +2,9 @@
 
 > Scoping document only. No implementation, no `moleculer/ports.yaml` row, and
 > no port allocation is proposed as settled here. Any new port needs an
-> architect ruling and a `ports.yaml` row first (Ruling 4).
+> architect ruling and a `ports.yaml` row first (Ruling 4). Engineer review
+> input for the nine open questions is in
+> [`MESH-REGISTRY-RECOMMENDATION.md`](MESH-REGISTRY-RECOMMENDATION.md).
 
 ## Scope
 
