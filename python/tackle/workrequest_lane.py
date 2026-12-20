@@ -273,6 +273,9 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
         })
 
     lines = [
+        "One-shot harness run (AGENTS.md R13). Only perform this WorkRequest.",
+        "Skip interactive session routines, clock-in/out, inbox and forum checks,",
+        "checkpoint updates, service sweeps and unrelated status records.",
         f"You are running as the {role} role for one WorkRequest.",
         "",
         f"WorkRequest id: {request_id}",
@@ -408,6 +411,8 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
     lines.extend([
         "- Use completed when the objective was reached, blocked when a decision or dependency is needed, failed when the attempt failed.",
         "- The command must succeed before you finish. If it fails, report the error; do not claim success.",
+        "- After a successful outcome, stop immediately. No further tool calls. "
+        "The scheduler owns all follow-ups and resumption.",
     ])
     return "\n".join(lines) + "\n"
 
