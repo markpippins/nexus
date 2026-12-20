@@ -489,3 +489,44 @@ describe("POST /api/artifact-provenance", () => {
     expect(res.body.error).toMatch(/migration 073/);
   });
 });
+
+describe("native WorkRequest visibility", () => {
+  const base = "/api/resolution/work-requests";
+  const id = "f3ea9618-46b8-49c7-b8f2-07ccba1ac86d";
+
+  it("leaves the existing legacy list separate", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ total: 0 }] });
+    await request(app).get("/api/work-requests").expect(200);
+    expect(poolMock.query.mock.calls[0][0]).toContain("nebula.work_requests");
+    const res = await request(app).get(base).expect(200);
+    expect(res.body).toEqual({ items: [], hasMore: false, limit: 100, offset: 0 });
+    expect(poolMock.query.mock.calls[2][0]).toContain("resolution.work_request");
+  });
+
+  it("keeps an unanswered parent blocked when the latest job has exited", async () => {
+    poolMock.query.mockResolvedValueOnce({ rows: [{
+      id, title: "Parent", businessStatus: "APPROVED", jobState: "completed", waitingForHelp: true,
+    }] });
+    const res = await request(app).get("/api/feed?kind=relic-wr-reducer-board").expect(200);
+    expect(res.body.items[0].requests[0]).toMatchObject({ id, status: "blocked" });
+    expect(res.body.envelope).toBe("live");
+  });
+
+  it("reads the typed answer and job exit from a single statement", async () => {
+    const row = { id, links: [], attempts: [{ disposition: "resolved", jobState: "timed_out" }] };
+    poolMock.query.mockResolvedValueOnce({ rows: [row] });
+    const res = await request(app).get(base + "/" + id).expect(200);
+    expect(res.body).toEqual({ ...row, moreLinks: false, moreAttempts: false });
+    expect(poolMock.query).toHaveBeenCalledTimes(1);
+    expect(poolMock.query.mock.calls[0][1]).toEqual([id, 1, 0]);
+  });
+
+  it("rejects invalid queries and never substitutes a demo feed for a DB failure", async () => {
+    await request(app).get(base + "/invalid").expect(400);
+    await request(app).get(base + "?limit=-1").expect(400);
+    await request(app).get("/api/feed?kind=unknown").expect(400);
+    expect(poolMock.query).not.toHaveBeenCalled();
+    poolMock.query.mockRejectedValueOnce(new Error("unavailable"));
+    await request(app).get("/api/feed?kind=relic-wr-reducer-board").expect(503);
+  });
+});

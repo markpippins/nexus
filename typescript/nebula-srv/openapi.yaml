@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: nebula-srv — Nebula Knowledge-Graph API
-  version: 1.0.77505d53
+  version: 1.0.05a652da
   description: 'Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge
     graph, and cross-references.
 
@@ -30,6 +30,7 @@ tags:
 - name: execution
 - name: external-ids
 - name: features
+- name: feed
 - name: harvest-candidates
 - name: harvests
 - name: health
@@ -48,6 +49,7 @@ tags:
 - name: projections
 - name: refresh-stats
 - name: requirements
+- name: resolution
 - name: role-leases
 - name: roles
 - name: search
@@ -2704,6 +2706,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
       summary: COMPLEX OPERATIONS (transactional) POST /api/features/move — re-parent a feature to a different subsystem
+  /api/feed:
+    get:
+      tags:
+      - feed
+      operationId: get_feed
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/feed — WorkRequest reducer board at the Nebula origin
   /api/harvest-candidates:
     get:
       tags:
@@ -5482,6 +5515,74 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
       summary: PATCH /api/requirements/batch — batch status update (BEFORE /:id!)
+  /api/resolution/work-requests:
+    get:
+      tags:
+      - resolution
+      operationId: get_resolution_work_requests
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/resolution/work-requests — native requests newest first
+  /api/resolution/work-requests/{id}:
+    get:
+      tags:
+      - resolution
+      operationId: get_resolution_work_requests_id
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/resolution/work-requests/:id — current links and claim outcomes
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
   /api/role-leases:
     get:
       tags:
@@ -7951,8 +8052,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: WORK REQUESTS (scoped via requirements OR specifications → agenda items → harvest_candidates) GET /api/work-requests
-        — list ALL work request
+      summary: GET /api/work-requests — legacy Nebula projection
   /api/work-requests/{id}:
     get:
       tags:

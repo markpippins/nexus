@@ -4,8 +4,8 @@ import ApiGateway from "moleculer-web";
 /**
  * Broker HTTP gateway for the nebula-srv twin.
  *
- * Dispatch-through-Express (fleet twin pattern): the incumbent serves 231
- * registered endpoints across 182 paths (the agent-record backbone).
+ * Dispatch-through-Express (fleet twin pattern): the incumbent serves 238
+ * registered endpoints across 189 paths (the agent-record backbone).
  * FastAPI-free, Paged<T>-shaped envelopes ({items,total,...}) pass through
  * the verbatim stack unchanged.
  *
@@ -287,6 +287,9 @@ export default class ApiService extends Service {
               "GET /api/systems/:id/work-requests": "nebula.dispatch",
               "DELETE /api/systems/:systemId/folders/:folderId": "nebula.dispatch",
               "POST /api/systems/demote/:id": "nebula.dispatch",
+              "GET /api/feed": "nebula.dispatch",
+              "GET /api/resolution/work-requests": "nebula.dispatch",
+              "GET /api/resolution/work-requests/:id": "nebula.dispatch",
               "GET /api/work-requests": "nebula.dispatch",
               "POST /api/work-requests/follow-ups": "nebula.dispatch",
               "GET /api/work-requests/:id": "nebula.dispatch",
