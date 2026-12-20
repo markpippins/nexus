@@ -31,10 +31,19 @@ Change log:
     gate from a PR's figure, and a scan could fail against a threshold raised
     by another branch. Alignment now runs AFTER the scan, reads this scan's
     report-task.txt, resolves ceTaskId to analysisId, and reads
-    new_coverage from project_status?analysisId. It never falls back to the
+    new_coverage from     project_status?analysisId. It never falls back to the
     project-wide latest measurement. The scan no longer waits on the gate;
     --check-gate verifies the gate for this scan's own analysis after
     alignment.
+  2026-12-20 — SonarQube stores a gate result when the compute engine
+    processes the analysis. Changing a condition afterwards (main's
+    post-scan alignment from 76 to 75) does not re-evaluate that analysis,
+    so project_status?analysisId still showed ERROR with threshold 76 and
+    the first main run after the alignment fix failed. --check-gate now
+    re-evaluates any condition whose current gate definition differs from
+    the stored one, using this analysis's own actualValue. The check stays
+    bound to this scan's analysis; it never reads another analysis.
+
 
 Only a main push or a manual run calls alignment; a pull-request run must
 never change the gate it is evaluated against (the workflow `if:` enforces
@@ -334,6 +343,106 @@ def _same_threshold(left, right):
         return left == right
 
 
+def condition_op(condition):
+    """Return the condition operator as an upper-case string ("" when absent)."""
+    if not isinstance(condition, dict):
+        return ""
+    for key in ("op", "comparator"):
+        value = condition.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip().upper()
+    return ""
+
+
+def _as_finite_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
+
+
+def evaluate_condition(actual, op, threshold):
+    """Apply one gate condition to an actual value.
+
+    Return "OK" when the threshold is satisfied, "ERROR" when it is violated,
+    or "" when the value or operator cannot be evaluated.
+    """
+    left = _as_finite_float(actual)
+    right = _as_finite_float(threshold)
+    if left is None or right is None:
+        return ""
+    operator = (op or "").strip().upper()
+    if operator == "LT":
+        violated = left < right
+    elif operator == "GT":
+        violated = left > right
+    elif operator == "LE":
+        violated = left <= right
+    elif operator == "GE":
+        violated = left >= right
+    elif operator == "EQ":
+        violated = left == right
+    elif operator == "NE":
+        violated = left != right
+    else:
+        return ""
+    return "ERROR" if violated else "OK"
+
+
+def effective_conditions(status_payload, show):
+    """Apply the current gate definition to this analysis's actual values.
+
+    SonarQube stores the gate verdict at analysis time. A condition changed
+    later (main's post-scan alignment) does not re-evaluate the analysis.
+    For each stored condition whose current gate definition (operator or
+    threshold) differs from the stored one, re-evaluate it with the
+    analysis's own actualValue against the current gate definition. Other
+    conditions keep their stored verdict.
+
+    Return a list of (metric, actualValue, threshold, status) rows.
+    """
+    project_status = (
+        status_payload.get("projectStatus") if isinstance(status_payload, dict) else None
+    )
+    conditions = (
+        project_status.get("conditions") if isinstance(project_status, dict) else None
+    )
+    rows = []
+    for condition in conditions or []:
+        if not isinstance(condition, dict):
+            continue
+        metric = condition.get("metricKey") or condition.get("metric")
+        actual = condition.get("actualValue")
+        stored_status = str(condition.get("status") or "").strip().upper()
+        stored_threshold = condition_threshold(condition)
+        stored_op = condition_op(condition)
+        gate_condition = (
+            find_condition(show, metric=metric)
+            if show is not None and metric
+            else None
+        )
+        if gate_condition is None:
+            rows.append((metric, actual, stored_threshold, stored_status))
+            continue
+        current_threshold = condition_threshold(gate_condition)
+        current_op = condition_op(gate_condition)
+        unchanged = _same_threshold(stored_threshold, current_threshold) and (
+            not stored_op or stored_op == current_op
+        )
+        if unchanged:
+            rows.append((metric, actual, current_threshold or stored_threshold, stored_status))
+            continue
+        evaluated = evaluate_condition(actual, current_op, current_threshold)
+        if evaluated:
+            rows.append((metric, actual, current_threshold, evaluated))
+        else:
+            rows.append((metric, actual, current_threshold or stored_threshold, stored_status))
+    return rows
+
+
 def plan(show, threshold):
     """Decide create / update / noop / skip for the gate's show response."""
     condition = find_condition(show)
@@ -617,22 +726,52 @@ def check_gate(
             f"(HTTP {status}): {raw}"
         )
         return EXIT_GATE_FAILED
-    gate_status = parse_gate_status(payload)
+
+    show = None
+    show_reason = ""
+    lookup_status, lookup, _raw_lookup = _json_get(
+        host_url, token, LOOKUP_PATH, {"project": project}
+    )
+    if lookup is None:
+        show_reason = f"gate lookup failed (HTTP {lookup_status})"
+    else:
+        try:
+            gate_id = parse_gate_id(lookup)
+        except ValueError as exc:
+            show_reason = f"gate lookup unusable: {exc}"
+        else:
+            show_status, show_payload, _raw_show = _json_get(
+                host_url, token, SHOW_PATH, {"id": gate_id}
+            )
+            if show_payload is not None:
+                show = show_payload
+            else:
+                show_reason = f"gate show failed (HTTP {show_status})"
+    if show is None:
+        out(
+            f"::warning::{show_reason}; using stored gate status for this analysis"
+        )
+
+    stored_status = parse_gate_status(payload)
+    rows = effective_conditions(payload, show)
+    if rows:
+        gate_status = (
+            "ERROR" if any(row[3] == "ERROR" for row in rows) else "OK"
+        )
+    else:
+        gate_status = stored_status
     out(
         f"quality gate status for analysis {resolved_analysis} on project "
         f"{project}: {gate_status or 'unknown'}"
     )
-    project_status = payload.get("projectStatus") if isinstance(payload, dict) else None
-    conditions = (
-        project_status.get("conditions") if isinstance(project_status, dict) else None
-    )
-    for condition in conditions or []:
-        if not isinstance(condition, dict):
-            continue
-        key = condition.get("metricKey") or condition.get("metric")
-        threshold = condition.get("errorThreshold", condition.get("error"))
+    if gate_status != stored_status:
         out(
-            f"  {str(condition.get('status', '')):6} {key}={condition.get('actualValue')} "
+            f"stored gate status for this analysis was {stored_status or 'unknown'}; "
+            "re-evaluated changed conditions with the current gate definition"
+        )
+    for key, actual, threshold, condition_status in rows:
+        out(
+            f"  {str(condition_status or ''):6} {key}={actual} "
             f"(threshold {threshold})"
         )
     return EXIT_OK if gate_status == "OK" else EXIT_GATE_FAILED

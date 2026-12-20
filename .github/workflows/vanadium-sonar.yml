@@ -650,7 +650,11 @@ jobs:
         # Replaces the scanner's qualitygate.wait so the gate verdict is always
         # evaluated against the analysis this run just submitted. On a main
         # push or manual run, the alignment step above already set the
-        # new_coverage threshold from this analysis.
+        # new_coverage threshold from this analysis. SonarQube stores the gate
+        # verdict at analysis time, so changing the threshold afterwards does
+        # not re-evaluate this analysis; --check-gate re-applies any changed
+        # condition from the current gate definition to this analysis's own
+        # actual values.
         if: steps.sonar-preflight.outputs.ready == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
