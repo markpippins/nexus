@@ -520,6 +520,7 @@ jobs:
           npm ci --no-audit --no-fund
           npx vitest run src/attestation-idempotency.test.ts \
             src/routes-http-delete-provenance.test.ts \
+            src/native-workrequests.test.ts \
             src/requirement-delete.test.ts \
             src/metadata-namespace.test.ts \
             src/limiter-modules.test.ts \
@@ -527,6 +528,7 @@ jobs:
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
             --coverage.include=src/routes.ts \
+            --coverage.include=src/native-workrequests.ts \
             --coverage.include=src/requirement-delete.ts \
             --coverage.include=src/metadata-namespace.ts \
             --coverage.include=src/limiter.ts \

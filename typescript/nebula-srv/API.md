@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**235 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**238 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -87,6 +87,7 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/features/:id/specifications` | GET /api/features/:id/specifications — list specification revisions scoped to a feature |
 | GET | `/api/features/:id/work-requests` | GET /api/features/:id/work-requests — list work requests scoped to a feature |
 | POST | `/api/features/move` | COMPLEX OPERATIONS (transactional) POST /api/features/move — re-parent a feature to a different subsystem |
+| GET | `/api/feed` | GET /api/feed — WorkRequest reducer board at the Nebula origin |
 | GET | `/api/harvest-candidates` | GET /api/harvest-candidates — list candidates, filterable by harvest or hierarchy Sweep-tooling extras (to-do 7e2d116f): ?completed=true\|false, ?status=<value>, and an endpoint-local page cap of 1000 (global default stays 100) so a sweep can pull the full ~100+ candidate set in one call. `total` is  |
 | POST | `/api/harvest-candidates` | POST /api/harvest-candidates — create a standalone candidate (e.g. manually linked). When systemId is set, auto-upserts a harvest_context info tab on the target system. |
 | GET | `/api/harvest-candidates/:id` | GET /api/harvest-candidates/:id — full candidate with all fields |
@@ -167,6 +168,8 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | POST | `/api/requirements/:id/move` | SYSTEM FOLDERS POST /api/requirements/:id/move — kanban-friendly single-id status move (Plan 0131) |
 | GET | `/api/requirements/:id/segment-sets` | GET /api/requirements/:id/segment-sets — evidence for a requirement |
 | PATCH | `/api/requirements/batch` | PATCH /api/requirements/batch — batch status update (BEFORE /:id!) |
+| GET | `/api/resolution/work-requests` | GET /api/resolution/work-requests — native requests newest first |
+| GET | `/api/resolution/work-requests/:id` | GET /api/resolution/work-requests/:id — current links and claim outcomes |
 | GET | `/api/role-leases` | GET /api/role-leases — list role leases (filters: role, status) |
 | POST | `/api/role-leases/:id/renew` | POST /api/role-leases/:id/renew — renew an ACTIVE lease (window + budget) |
 | POST | `/api/role-leases/:id/revoke` | POST /api/role-leases/:id/revoke — release an ACTIVE role lease |
@@ -236,7 +239,7 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | POST | `/api/systems/demote/:id` | POST /api/systems/demote/:id — demote a system into a subsystem of another system |
 | POST | `/api/v1/capabilities/requirement-compile/compile` | REQUIREMENT → WORKREQUEST COMPILATION (Plan 1062) Governed v1 adapter. It reserves an idempotency key before forwarding to the legacy compiler below, then stores the resulting contract response and immutable receipt atomically. The legacy endpoint remains wire-compatible for existing clients. |
 | GET | `/api/v1/capabilities/requirement-compile/receipts/:receiptId` |  |
-| GET | `/api/work-requests` | WORK REQUESTS (scoped via requirements OR specifications → agenda items → harvest_candidates) GET /api/work-requests — list ALL work requests with pagination |
+| GET | `/api/work-requests` | GET /api/work-requests — legacy Nebula projection |
 | GET | `/api/work-requests/:id` | GET /api/work-requests/:id — single work request |
 | POST | `/api/work-requests/:id/outcome` | POST /api/work-requests/:id/outcome — record the typed outcome for a claimed WorkRequest. The SQL authority checks claim/job/role binding and atomically settles a completed request with its linked follow-up. |
 | POST | `/api/work-requests/follow-ups` | POST /api/work-requests/follow-ups — create exactly one linked follow-up from a settled outcome. The unique partial edge index enforces one per outcome; a duplicate is a 409 followup_exists. |

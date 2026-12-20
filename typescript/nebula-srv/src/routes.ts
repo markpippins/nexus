@@ -1,3 +1,4 @@
+import { nativeReads } from './native-workrequests';
 import { Request, Response, Router } from 'express';
 import { Pool } from 'pg';
 import * as fs from 'fs';
@@ -4455,7 +4456,15 @@ export function createRoutes(pool: Pool): Router {
   // ════════════════════════════════════════════════════════════════
 
 
-  // GET /api/work-requests — list ALL work requests with pagination
+  const native = nativeReads(pool);
+  // GET /api/feed — WorkRequest reducer board at the Nebula origin
+  router.get('/feed', native.feed);
+  // GET /api/resolution/work-requests — native requests newest first
+  router.get('/resolution/work-requests', native.list);
+  // GET /api/resolution/work-requests/:id — current links and claim outcomes
+  router.get('/resolution/work-requests/:id', native.detail);
+
+  // GET /api/work-requests — legacy Nebula projection
   router.get('/work-requests', async (req: Request, res: Response) => {
     try {
       const { offset, limit, page, pageSize } = parsePagination(req.query);
