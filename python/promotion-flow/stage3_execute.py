@@ -4,7 +4,7 @@
 Scans open promotion batches, parses operator/planner gate verdicts from
 their planning-forum threads (decision cards per e4e9082e as amended by
 319defa5: Requirement / Sandbox / Strike / Other=remap; legacy prose
-APPROVE / STRIKE / MAP still honored), then executes approved items via:
+STRIKE / MAP outside ST.03), then executes approved items via:
   - destination requirement: POST /api/harvest-candidates/:id/spawn-requirement
   - destination sandbox: greenfield scaffold under nexus/sandbox/<short>-<slug>/
 
@@ -22,9 +22,10 @@ import sys
 from pathlib import Path
 
 from promotion_common import (
-    FORUM, NEBULA, agent_record, forum_comment, forum_post, get, inbox_ping,
+    FORUM, NEBULA, agent_record, candidate_set_identity, forum_comment, forum_post, get, inbox_ping,
     load_manifests, log, now_iso, patch, post, save_manifest,
 )
+from promotion_cards import open_question_count
 from promotion_gate import evaluate_candidate_ready
 
 ENGINEER_AUTHORS = {"engineer", "engineer-ii", "promotion-flow/0005", None, ""}
@@ -48,7 +49,7 @@ def parse_card_reply(body):
     """Parse one comment's Agreed-selection blocks.
 
     Returns dict short_id -> verdict, where verdict is
-    ('approve'|'strike', remap_or_None).
+    ('approve'|'strike'|'sandbox'|'remap', remap_or_None).
 
     Cross-card isolation: each **Agreed selection:** block is its own
     card section.  The short ID extracted from the radio line MUST match
@@ -62,7 +63,6 @@ def parse_card_reply(body):
     sections = AGREED_HEADER_RE.split(body)
     for section in sections[1:]:
         section_lines = section.splitlines()
-        sid = None
         for line in section_lines:
             m = AGREED_RADIO_RE.search(line)
             if not m:
@@ -74,29 +74,16 @@ def parse_card_reply(body):
             sid = idm.group(1).lower()
             low = chosen.lower()
             if low.startswith("other") or "other:" in low or "remap" in low:
-                # Other = remap: mapping text rides on the chosen line.
-                # Search ONLY within this section's text for the mapping
-                # (the card ID was validated as belonging to this section
-                # above, so the remap text is scoped).
-                section_text = " :: ".join(section_lines)
-                qm = re.search(r'["\u201c](.+?)\s*::\s*(.+?)["\u201d]', section_text)
-                if not qm:
-                    qm = re.search(r'["\u201c](.+?)\s*::\s*(.+?)["\u201d]', chosen)
-                am = re.search(r'remap\s+as\s+(.+)$', section_text, re.I)
-                if not am:
-                    am = re.search(r'remap\s+as\s+(.+)$', chosen, re.I)
-                cm = re.match(r'\s*-\s*\([xX]\)\s*Other:\s*(.+)$', section_text, re.I)
-                if not cm:
-                    cm = re.match(r'\s*-\s*\([xX]\)\s*Other:\s*(.+)$', chosen, re.I)
-                seg = qm.groups() if qm else (
-                    tuple(p.strip().strip('"“”') for p in am.group(1).split("::", 1))
-                    if (am and "::" in am.group(1)) else
-                    (tuple(p.strip() for p in cm.group(1).split("::", 1))
-                     if (cm and "::" in cm.group(1)) else None)
-                )
-                if seg:
-                    verdicts[sid] = ("remap", f"{seg[0].strip()} :: {seg[1].strip()}")
-                # Other without mapping text: not actionable — operator must re-answer
+                # One selection per line. A neighbouring card cannot supply a target.
+                target = re.search(r'["“]([^"“”]+::[^"“”]+)["”]', chosen)
+                if not target:
+                    target = re.search(r'remap\s+as\s+(.+)$', chosen, re.I)
+                if not target:
+                    target = re.search(r'other:\s*(.+)$', chosen, re.I)
+                if target:
+                    parts = target.group(1).strip().strip('"“”').split("::")
+                    if len(parts) == 2 and all(part.strip() for part in parts):
+                        verdicts[sid] = ("remap", " :: ".join(part.strip() for part in parts))
             elif "strike" in low:
                 verdicts[sid] = ("strike", None)
             elif "sandbox" in low:
@@ -223,9 +210,33 @@ def thread_comments(thread_id):
     return td.get("comments") or []
 
 
+# ST.03 is an operator-only gate (f1be9b89). The superseded twin
+# b25a383d has the same digest. None of these pins is sufficient alone.
+ST03_BATCH = "b25327b4"
+ST03_THREAD = "7134daeb-e4c5-4e52-bcf2-9eebcaee7157"
+ST03_SET = "96ec1fab4811ef27a7fef821a237159872d209e51c24e50286a337b675349308"
+
+
+def ballot_policy(manifest):
+    """Return the permitted route, or None for inconsistent/historical gates."""
+    if manifest.get("superseded_by") or manifest.get("executed"):
+        return None
+    digest = candidate_set_identity(manifest["candidates"])
+    if manifest.get("set_identity") and manifest["set_identity"] != digest:
+        return None
+    matches = (manifest.get("batch_id") == ST03_BATCH,
+               manifest.get("thread_id") == ST03_THREAD, digest == ST03_SET)
+    if all(matches):
+        return "operator-only"
+    return None if any(matches) else "standard"
+
+
 def parse_verdicts(manifest, systems):
     """Returns (approved_items, newly_seen_comment_ids)."""
-    items = {c["id"]: c for c in manifest["candidates"]}
+    policy = ballot_policy(manifest)
+    if not policy:
+        return [], []
+    items = {c["id"]: c for c in manifest["candidates"] if not c.get("promoted") and not c.get("struck")}
     approved, struck = set(), set()
     revocations = {}
     seen = list(manifest.get("verdicts_seen", []))
@@ -240,6 +251,8 @@ def parse_verdicts(manifest, systems):
         # already excluded by ENGINEER_AUTHORS; this second guard prevents
         # agent-simulated operator/planner posts from injecting verdicts.
         comment_model = c.get("model") or ""
+        if policy == "operator-only" and (author != "operator" or not cid):
+            continue
         if author in ENGINEER_AUTHORS or cid in seen:
             continue
         if comment_model:
@@ -267,17 +280,21 @@ def parse_verdicts(manifest, systems):
         # ── Decision-card replies first (e4e9082e format) ──────────
         card = parse_card_reply(body)
         for short, (verdict, remap) in card.items():
-            full = next((k for k in items if k.lower().startswith(short)), None)
-            if not full:
+            matches = [k for k in items if k.lower().startswith(short)]
+            if len(matches) != 1:
                 log(f"WARNING: card verdict for unknown candidate {short}")
                 continue
+            full = matches[0]
+            if policy == "operator-only" and verdict == "approve":
+                continue  # ST.03 contains only unmapped candidates.
             if verdict == "strike":
                 struck.add(full)
                 items[full]["struck"] = True
             elif verdict == "remap" and remap:
                 sys_n, sub_n = remap.split("::", 1)
                 sid, subid = resolve_mapping(sys_n, sub_n, systems)
-                if sid:
+                if sid and subid:
+                    items[full]["card_destination"] = "requirement"
                     items[full]["systemId"], items[full]["subsystemId"] = sid, subid
                     items[full]["system_name"] = sys_n.strip()
                     items[full]["subsystem_name"] = sub_n.strip()
@@ -306,6 +323,9 @@ def parse_verdicts(manifest, systems):
                 else:
                     log(f"card requirement {short} ignored — unmapped (needs Other/remap)")
 
+        if policy == "operator-only":
+            continue  # ST.03 accepts only structured selections.
+
         # ── Legacy prose STRIKE / MAP (backward compat) ───────────
         # C2 hardening (audit 8bfe6519, pre-resume blocker ce916b34):
         # prose APPROVE is REMOVED ENTIRELY. No substring/negation
@@ -324,7 +344,7 @@ def parse_verdicts(manifest, systems):
             for full, item in items.items():
                 if full.startswith(ref) or full.lower().startswith(ref.lower()):
                     sid, subid = resolve_mapping(sys_n, sub_n, systems)
-                    if sid:
+                    if sid and subid:
                         item["systemId"], item["subsystemId"] = sid, subid
                         item["system_name"], item["subsystem_name"] = sys_n.strip(), sub_n.strip()
                         log(f"remapped {ref} -> {sys_n} :: {sub_n}")
@@ -406,6 +426,11 @@ def scaffold_sandbox(item):
     Constraint compliance: self-contained, no mainline imports written here,
     nothing outside the sandbox dir is touched.
     """
+    count = open_question_count(item["id"])
+    if count is None:
+        return "failed", "sandbox blocked: open-question evidence unavailable"
+    if count:
+        return "failed", f"sandbox blocked: {count} open question(s)"
     short = item["id"][:8]
     slug = re.sub(r"[^a-z0-9]+", "-", (item.get("title") or "candidate").lower()).strip("-")[:40]
     root = SANDBOX_ROOT / f"{short}-{slug or 'candidate'}"
@@ -478,7 +503,7 @@ def main():
     if not ok:
         return 2
 
-    manifests = [m for m in load_manifests() if not m.get("executed")]
+    manifests = [m for m in load_manifests() if not m.get("executed") and not m.get("superseded_by")]
     if args.batch:
         manifests = [m for m in manifests if m["batch_id"] == args.batch]
     if not manifests:
@@ -490,6 +515,10 @@ def main():
 
     for manifest in manifests:
         bid = manifest["batch_id"]
+        policy = ballot_policy(manifest)
+        if not policy:
+            log(f"SKIP {bid}: inconsistent ballot identity")
+            continue
         approved, new_comments = parse_verdicts(manifest, systems)
 
         # ── Auto-approve gate — DISABLED by default after halt c19018b3.
@@ -497,7 +526,7 @@ def main():
         # gate passed, which is exactly backwards under a deferral ruling.
         # Re-enable ONLY with --allow-auto AND no active halt (guard above).
         auto = False
-        if not approved and args.allow_auto:
+        if not approved and args.allow_auto and policy == "standard":
             solo = []
             for c in manifest["candidates"]:
                 if c.get("promoted") or c.get("struck"):
