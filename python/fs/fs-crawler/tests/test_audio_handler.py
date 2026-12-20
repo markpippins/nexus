@@ -14,6 +14,7 @@ import math
 import struct
 import sys
 import unittest
+from unittest import mock
 import wave
 from pathlib import Path
 
@@ -103,6 +104,10 @@ class ExtractMetadataTest(unittest.IsolatedAsyncioTestCase):
         path = self.tmp / "notes.txt"
         path.write_text("hello")
         self.assertIsNone(await self.handler.extract_metadata(str(path)))
+
+    async def test_missing_mutagen_returns_none(self):
+        with mock.patch.dict(sys.modules, {"mutagen": None}):
+            self.assertIsNone(await self.handler.extract_metadata("song.mp3"))
 
 
 class TagReadingTest(unittest.TestCase):
