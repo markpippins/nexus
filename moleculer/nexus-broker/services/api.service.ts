@@ -96,6 +96,10 @@ export default class ApiService extends Service {
               // the adapter's own :PTY_WS_PORT+1; this route proxies it.
               "GET /workers/pty-transport/health": "worker.pty-transport.health",
               "GET /workers/harness": "worker.harness.health",
+              // Contracted alias (typespec operations.tsp harnessHealthAlias):
+              // the health probe the PC1 rehearsal / J2-F3 bundle expects.
+              // Same action as the bare route — one implementation, two paths.
+              "GET /workers/harness/health": "worker.harness.health",
               "POST /workers/harness/run": "worker.harness.run",
               "POST /workers/harness/resolve-context": "worker.harness.resolveContext",
               "GET /workers/harness/sessions": "worker.harness.sessions",

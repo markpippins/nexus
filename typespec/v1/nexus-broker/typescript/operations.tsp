@@ -263,6 +263,11 @@ namespace org.nexus.nexusbroker {
   @doc("Harness worker health: DB connectivity + active session count.")
   op harnessHealth(): WorkerHealth;
 
+  @route("/api/workers/harness/health")
+  @get
+  @doc("Contracted health alias for the harness worker; same action as GET /api/workers/harness.")
+  op harnessHealthAlias(): WorkerHealth;
+
   @route("/api/workers/harness/run")
   @post
   @doc("Resolve context and execute an agent run for a wind task.")
