@@ -58,7 +58,7 @@ def normalize_stats(body: str):
 
 PSQL = [
     "psql",
-    "-h", os.environ.get("PGHOST", "localhost"),
+    "-h", os.environ.get("CANARY_PG_HOST", os.environ.get("PGHOST", "localhost")),
     "-U", os.environ.get("PGUSER", "pguser"),
     "-d", os.environ.get("PGDATABASE", "nexus"),
     "-tAc",
@@ -208,8 +208,8 @@ def build_requests():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--incumbent", default="http://localhost:3114")
-    ap.add_argument("--port", default="http://localhost:4114")
+    ap.add_argument("--incumbent", default=os.environ.get("CANARY_BASE", "http://localhost:3114"))
+    ap.add_argument("--port", default=os.environ.get("TWIN_BASE", "http://localhost:4114"))
     args = ap.parse_args()
 
     reqs = build_requests()

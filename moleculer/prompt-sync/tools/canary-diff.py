@@ -18,14 +18,17 @@ Cases:
 Byte-identical after the declared normalizations = pass.
 """
 import json
+import os
 import subprocess
 import sys
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 
-A = "http://localhost:3501"
-B = "http://localhost:4501"
+A = os.environ.get("CANARY_BASE", "http://localhost:3501").rstrip("/")
+B = os.environ.get("TWIN_BASE", "http://localhost:4501").rstrip("/")
+REDIS_HOST = os.environ.get("REDIS_HOST", "localhost")
+REDIS_PORT = os.environ.get("REDIS_PORT", "6379")
 
 results = []
 failures = 0
@@ -63,7 +66,7 @@ def main():
     # Enumerate roles present in the shared cache (read-only redis-cli).
     def scan(pattern, prefix):
         out = subprocess.run(
-            ["redis-cli", "--scan", "--pattern", pattern],
+            ["redis-cli", "-h", REDIS_HOST, "-p", REDIS_PORT, "--scan", "--pattern", pattern],
             capture_output=True, text=True,
         ).stdout
         return sorted(

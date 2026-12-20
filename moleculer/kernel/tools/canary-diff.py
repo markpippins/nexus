@@ -15,8 +15,10 @@ Usage:
 import argparse
 import http.client
 import json
+import os
 import sys
 import time
+from urllib.parse import urlparse
 
 SAMPLE_EVENT_ID = "5706bda7-a8cb-4950-8278-66769f5d7e16"
 SAMPLE_RECEIPT_ID = "a7b6886b-3d14-4678-8603-2559585e2dc7"
@@ -25,8 +27,16 @@ SAMPLE_AGG = ("intent", "test-intent-001")
 RANDOM_UUID = "00000000-0000-4000-8000-00000000dead"
 
 
-def request(port, method, path, body=None, timeout=10):
-    conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+def _endpoint(env_name, default_port):
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return "localhost", default_port
+    p = urlparse(raw if "://" in raw else "http://" + raw)
+    return p.hostname or "localhost", p.port or default_port
+
+
+def request(host, port, method, path, body=None, timeout=10):
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         headers = {}
         payload = None
@@ -45,7 +55,7 @@ def request(port, method, path, body=None, timeout=10):
         conn.close()
 
 
-def sse_first_bytes(port, window):
+def sse_first_bytes(host, port, window):
     """Read the SSE stream for `window` seconds, return raw body bytes.
 
     Uses HTTP/1.0 deliberately: no chunked transfer-encoding, so the body is
@@ -53,8 +63,8 @@ def sse_first_bytes(port, window):
     can legitimately differ between Express and the gateway stream pipe)."""
     import socket
 
-    s = socket.create_connection(("localhost", port), timeout=window + 2)
-    s.sendall(b"GET /api/kernel/events/stream HTTP/1.0\r\nHost: localhost\r\n\r\n")
+    s = socket.create_connection((host, port), timeout=window + 2)
+    s.sendall(f"GET /api/kernel/events/stream HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
     s.settimeout(window)
     buf = b""
     end = time.time() + window
@@ -108,8 +118,14 @@ CASES = [
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port-a", type=int, default=8100)
-    ap.add_argument("--port-b", type=int, default=4100)
+    host_a, port_a = _endpoint("CANARY_BASE", 8100)
+    host_b, port_b = _endpoint("TWIN_BASE", 4100)
+    host_a = os.environ.get("CANARY_HOST", host_a)
+    host_b = os.environ.get("TWIN_HOST", host_b)
+    ap.add_argument("--host-a", default=host_a)
+    ap.add_argument("--host-b", default=host_b)
+    ap.add_argument("--port-a", type=int, default=port_a)
+    ap.add_argument("--port-b", type=int, default=port_b)
     ap.add_argument("--window", type=float, default=2.0)
     args = ap.parse_args()
 
@@ -118,11 +134,11 @@ def main():
 
     for label, method, path, body, is_sse in CASES:
         try:
-            ra = request(args.port_a, method, path, body)
+            ra = request(args.host_a, args.port_a, method, path, body)
         except Exception as e:
             ra = ("ERR", f"{type(e).__name__}: {e}")
         try:
-            rb = request(args.port_b, method, path, body)
+            rb = request(args.host_b, args.port_b, method, path, body)
         except Exception as e:
             rb = ("ERR", f"{type(e).__name__}: {e}")
         if ra == rb:
@@ -137,8 +153,8 @@ def main():
     # SSE: compare the captured body bytes (ready event + any event frames
     # arriving within the window). HTTP/1.0 keeps this framing-independent.
     try:
-        ta = sse_first_bytes(args.port_a, args.window)
-        tb = sse_first_bytes(args.port_b, args.window)
+        ta = sse_first_bytes(args.host_a, args.port_a, args.window)
+        tb = sse_first_bytes(args.host_b, args.port_b, args.window)
         if ta == tb:
             same += 1
             print("  ok    sse-ready-frame")

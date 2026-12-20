@@ -179,6 +179,7 @@ etc/
 !typescript/tackle-srv/package-lock.json
 !typescript/resolution-srv/package-lock.json
 !moleculer/nexus-broker/package-lock.json
+!moleculer/mesh-registry/package-lock.json
 !moleculer/search/package-lock.json
 !moleculer/substance/package-lock.json
 # 2026-12-07 — census unit 1 (moleculer-web). These 13 services were the only

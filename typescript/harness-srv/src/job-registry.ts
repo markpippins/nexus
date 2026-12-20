@@ -11,7 +11,7 @@
  *
  * 1. A registry write must never fail a run. The harness exists to run agents;
  *    a database hiccup must not turn a working run into a failed one. The
- *    `safe*` wrappers log and swallow, and the caller does not await them.
+ *    `safe*` wrappers log failures without changing the execution verdict.
  * 2. The SQL is exported and the query function is injectable, so the tests
  *    pin the exact statements and parameters without a database.
  */
@@ -96,7 +96,7 @@ export const FINISH_JOB_SQL = `
     duration_ms = $5,
     finished_at = $6::timestamptz,
     updated_at  = now()
-  WHERE job_id = $1
+  WHERE job_id = $1 AND state IN ('accepted', 'running')
 `;
 
 export const LIST_JOBS_SQL = `
@@ -171,7 +171,7 @@ function toIso(value: unknown): string {
 }
 
 /**
- * Fire-and-forget start write. Never throws: a registry failure is logged and
+ * Ordered start write. Never throws: a registry failure is logged and
  * the run continues.
  */
 export async function safeRecordJobStart(
@@ -187,16 +187,25 @@ export async function safeRecordJobStart(
   }
 }
 
-/** Fire-and-forget finish write. Never throws. */
+/** Retry the same terminal fact. Never free capacity on an uncertain exit. */
 export async function safeRecordJobFinish(
   rec: JobFinishRecord,
-  query: QueryFn = defaultQuery
+  query: QueryFn = defaultQuery,
+  delays: readonly number[] = [100, 500, 2000]
 ): Promise<void> {
-  try {
-    await recordJobFinish(rec, query);
-  } catch (err) {
-    console.warn(
-      `[job-registry] could not record finish for job ${rec.job_id}: ${String(err)}`
-    );
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await recordJobFinish(rec, query);
+      return;
+    } catch (err) {
+      if (attempt >= delays.length) {
+        console.warn(
+          `[job-registry] capacity reconciliation required for job ${rec.job_id} ` +
+          `(${rec.state} at ${rec.finished_at}): ${String(err)}`
+        );
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+    }
   }
 }

@@ -31,7 +31,7 @@ Multi-framework Java platform tier encompassing **Spring Boot**, **Quarkus**, an
 
 ### 2. Standalone Spring & Multi-Framework Modules
 - **`jvm/spring/atlas/`** (`:8090`) — Graph-views persistence backend.
-- **`jvm/spring/nexus-core/`** (`:8092` on conformance host **`thallium` `192.168.1.82`**) — 9-module standalone JVM reproduction (`nexus-core-app`, `nexus-core-aegis`, `nexus-core-broker`, `nexus-core-meep`, `nexus-core-search` mounted at `/search/api`, `nexus-core-shrapnel`, `nexus-core-solscript`, `nexus-core-writequeue`, `nexus-core-wrp`). Per **Machine Topology Doctrine** (`jvm/ARCHITECTURE.md` Ruling 1), `titanium` does not co-host `nexus-core` alongside the TypeScript fleet.
+- **`jvm/spring/nexus-core/`** (`:8092` on conformance host **`thallium` `192.168.1.131`**) — 9-module standalone JVM reproduction (`nexus-core-app`, `nexus-core-aegis`, `nexus-core-broker`, `nexus-core-meep`, `nexus-core-search` mounted at `/search/api`, `nexus-core-shrapnel`, `nexus-core-solscript`, `nexus-core-writequeue`, `nexus-core-wrp`). Per **Machine Topology Doctrine** (`jvm/ARCHITECTURE.md` Ruling 1), `titanium` does not co-host `nexus-core` alongside the TypeScript fleet.
 - **`jvm/quarkus/broker-gateway/`** (`:8091`) — Quarkus implementation of the broker gateway (`/api/health`).
 - **`jvm/helidon/user-access-service/`** (`:9093`) — Ratified JVM login & user authority (Helidon MP `4.3.2`).
 
@@ -46,7 +46,7 @@ Multi-framework Java platform tier encompassing **Spring Boot**, **Quarkus**, an
 | `8085` | `spring/service-registry` | Spring Boot | `titanium` · ONLINE (shared across all distributions) |
 | `8090` | `spring/atlas` | Spring Boot | `titanium` · ONLINE |
 | `8091` | `quarkus/broker-gateway` | Quarkus | `titanium` · ONLINE |
-| `8092` | `spring/nexus-core/nexus-core-app` | Spring Boot | **`thallium` (`192.168.1.82`)** · ONLINE (`helium` JVM lane retired) |
+| `8092` | `spring/nexus-core/nexus-core-app` | Spring Boot | **`thallium` (`192.168.1.131`)** · ONLINE (`helium` JVM lane retired) |
 | `8094` | `spring/service-broker/search-service` | Spring Boot | STAGED (post-fat-jar standalone search; currently embedded on `:8081`) |
 | `8099` | `spring/peb-kernel/peb-bootstrap` | Spring Boot | DORMANT (`:8098` is owned by live Python `peb-kernel`) |
 | `9093` | `helidon/user-access-service` | Helidon MP | `titanium` · ONLINE (ratified JVM login/user authority) |

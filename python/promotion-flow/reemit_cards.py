@@ -11,7 +11,7 @@ Stage-3 remains guard-blocked.
 """
 import sys
 
-from stage1_shortlist import open_question_count, suggest_destination
+from promotion_cards import LEGEND, render_decision_cards
 from promotion_common import (
     FORUM, agent_record, forum_comment, get, load_manifests, log, now_iso,
     post, save_manifest,
@@ -19,32 +19,13 @@ from promotion_common import (
 
 
 def render_manifest_cards(manifest):
-    blocks = []
-    for c in manifest.get("candidates", []):
-        if c.get("promoted") or c.get("struck"):
-            continue
-        cid = str(c["id"])
-        short = cid[:8]
-        oq = open_question_count(cid)
-        dest = suggest_destination(c, oq)
-        mapped = c.get("system_name") and c["system_name"] != "(none)"
-        mapping = f"{c.get('system_name')} :: {c.get('subsystem_name')}" if mapped else "(unmapped)"
-        header = (
-            f"**Card `{short}`** — {(c.get('title') or '')[:70]} "
-            f"(CPF {c.get('readiness', 0):.2f} | mapping: {mapping} | dest: {dest})"
-        )
-        blocks.append(
-            f"{header}\n"
-            f"- ( ) {short}: Requirement\n"
-            f"- ( ) {short}: Sandbox\n"
-            f"- ( ) {short}: Strike\n"
-            f"- ( ) Other for {short} — remap as \"System :: Subsystem\"\n"
-        )
-    return "\n".join(blocks)
+    if manifest.get("superseded_by"):
+        return ""
+    return render_decision_cards(manifest.get("candidates", []))
 
 
 def main():
-    manifests = [m for m in load_manifests() if not m.get("executed")]
+    manifests = [m for m in load_manifests() if not m.get("executed") and not m.get("superseded_by")]
     open_batches = [m for m in manifests if not m.get("card_format") and not m.get("reemitted")]
     if not open_batches:
         log("no deferred batches needing card re-emission")
@@ -65,11 +46,7 @@ def main():
         body = (
             f"**RE-EMISSION as DECISION CARDS** (ruling e4e9082e as amended by decision "
             f"319defa5) — this batch was DEFERRED under the prose-command format. The same "
-            f"items are re-rendered below as per-item radio cards: **Requirement** (promote "
-            f"to requirements), **Sandbox** (greenfield build-out in nexus/sandbox), "
-            f"**Strike**, or `Other` remap via `System :: Subsystem`. There is no Plan "
-            f"option — candidates promote only to requirements. Nothing has promoted, "
-            f"scaffolded, or struck.\n\n"
+            f"items are shown with applicable options. {LEGEND}\n\n"
             f"{render_manifest_cards(m)}"
         )
         st2, resp = forum_comment(thread_id, body)

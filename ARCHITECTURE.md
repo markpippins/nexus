@@ -79,7 +79,7 @@ Managed via `bin/start-nexus-services.sh` (68 units: backends, MCP servers, even
 | `service-registry` | `8085` | `titanium` · Spring Boot | Shared cross-distribution service discovery & heartbeat registry |
 | `atlas` | `8090` | `titanium` · Spring Boot | Graph-views persistence service |
 | `quarkus-broker-gateway` | `8091` | `titanium` · Quarkus | Quarkus broker gateway implementation (`/api/health`) |
-| `nexus-core` (`thallium-search`) | `8092` | **`thallium` (`192.168.1.82`)** · Spring Boot | 9-module JVM `nexus-core` reproduction (`aegis`, `broker`, `meep`, `search`, `shrapnel`, `solscript`, `writequeue`, `wrp`) |
+| `nexus-core` (`thallium-search`) | `8092` | **`thallium` (`192.168.1.131`)** · Spring Boot | 9-module JVM `nexus-core` reproduction (`aegis`, `broker`, `meep`, `search`, `shrapnel`, `solscript`, `writequeue`, `wrp`); DB on `iridium` (`192.168.1.208:5432`) |
 | `helidon-user-access-service` | `9093` | `titanium` · Helidon MP | Ratified JVM user/login authority (`jvm/ARCHITECTURE.md` Ruling 4) |
 | `ci-gateway` / `sonar-sync` / `jenkins-sync` | `9095`–`9097` | `titanium` · Ballerina | External CI/Sonar/Jenkins API isolation moat (`ballerina/*`) |
 | `operator-svc` | `3018` | `titanium` · Python | Operator host personality & lease proxy |
@@ -104,7 +104,7 @@ Managed by `bin/start-nexus-uis.sh` (see [`ui/README.md`](ui/README.md) for fram
 
 ## 3. Database Schemas (`nexus` PostgreSQL DB — Live Census)
 
-PostgreSQL (`pgvector_db`, `:5432`) is canonical. **`vanadium`** is the canonical off-machine PostgreSQL backup and CI runner target (`bin/pg-backup-to-vanadium.sh` & `vanadium-ci-backup.timer`, cut over from `barium` on `2026-09-05`/`2026-09-10`; always ask before replicating schema changes per `AGENTS.md` R9).
+PostgreSQL (`pgvector_db`, `:5432`) is canonical. After the 2026-12-19 topology reshuffle it runs on **`iridium` (`192.168.1.208:5432`)**; thallium, deuterium, and lithium connect to it over the LAN. **`vanadium`** is the canonical off-machine PostgreSQL backup and CI runner target (`bin/pg-backup-to-vanadium.sh` & `vanadium-ci-backup.timer`, cut over from `barium` on `2026-09-05`/`2026-09-10`; always ask before replicating schema changes per `AGENTS.md` R9).
 
 | Schema | Base Tables | Views | Purpose |
 |--------|:-----------:|:-----:|---------|
@@ -194,10 +194,10 @@ Tiers overlap deliberately. Moleculer (`20` twin apps) and the JVM tier (`jvm/sp
 
 | Tier | Location | Role |
 |---|---|---|
-| TypeScript | `typescript/<service>/` | Primary standalone service & MCP implementation on `titanium` |
-| Python | `python/<package>/` | Live kernel, harvesting, DSL, governance & conformance packages (`40` packages) |
-| Moleculer | `moleculer/<app>/` | 20 NATS/broker twin services parity-gated against incumbent `openapi.yaml` contracts |
-| JVM | `jvm/` | Spring Boot, Quarkus & Helidon services + 9-module `nexus-core` reproduction on `thallium :8092` |
+| TypeScript | `typescript/<service>/` | Primary standalone service & MCP implementation on `titanium`; legacy TS/Express UI tier (9 servers) on `iridium` |
+| Python | `python/<package>/` | Live kernel, harvesting, DSL, governance & conformance packages (`40` packages); service subset on `lithium` (`peb-kernel :8098`, `substance :3115`, `tts :8600`, cascade subscribers) |
+| Moleculer | `moleculer/<app>/` | 20 NATS/broker twin services on `deuterium` (`192.168.1.121:41xx/44xx/45xx`), parity-gated against incumbent `openapi.yaml` contracts on `iridium` |
+| JVM | `jvm/` | Spring Boot, Quarkus & Helidon services + 9-module `nexus-core` reproduction on `thallium :8092` (DB on `iridium`) |
 | Go / Rust | `go/wrp/ccnf-ref` · `rust/wrp/ccnf-verifier` | Reference CCNF normalization/replay oracle (Go) & independent bitwise verifier (Rust) |
 | Ballerina | `ballerina/<pkg>/` | Third-party CI/Sonar/Jenkins integration moat (`:9095`–`:9097`) |
 
@@ -212,7 +212,7 @@ We do not run every competing distribution on one machine (**One Distro Per Host
 
 **Liveness is opt-out.** Code is `live` unless *explicitly* moved into `legacy/`. That directory is the only path to not-live.
 
-**Host affinity is a placement, not a lifecycle.** A `not-preferred` implementation is not deprecated, not retired, and not headed for deletion. It is a live implementation this machine should not be running — often because another host (`thallium`, `helium`, or a canary container) runs that lane.
+**Host affinity is a placement, not a lifecycle.** A `not-preferred` implementation is not deprecated, not retired, and not headed for deletion. It is a live implementation this machine should not be running — often because another host (`thallium`, `deuterium`, `lithium`, `iridium`, or a canary container) runs that lane. (`helium` was retired from active Nexus duty in the 2026-12-19 reshuffle.)
 
 **`exempt` means required everywhere.** Tier-exempt components have a single canonical implementation required across hosts—such as the role vocabulary (`config/roles/roles.json`, verified by `bin/verify-roles.py`) and `python/timeclock` (`:3600`).
 

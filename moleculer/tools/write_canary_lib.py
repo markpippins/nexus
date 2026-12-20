@@ -91,13 +91,24 @@ def sql_lit(v: Any) -> str:
 
 # ── HTTP client ──────────────────────────────────────────────────────────
 
+def _host_for(name: str) -> str:
+    base = os.environ.get("CANARY_BASE" if name == "incumbent" else "TWIN_BASE", "")
+    if base:
+        from urllib.parse import urlparse
+        host = urlparse(base if "://" in base else "http://" + base).hostname
+        if host:
+            return host
+    return os.environ.get("CANARY_HOST" if name == "incumbent" else "TWIN_HOST", "localhost")
+
+
 class Twin:
     """One side of the A/B: an HTTP surface (incumbent or moleculer twin)."""
 
-    def __init__(self, name: str, port: int, secret: Optional[str] = None):
+    def __init__(self, name: str, port: int, secret: Optional[str] = None, host: Optional[str] = None):
         self.name = name
         self.port = port
         self.secret = secret
+        self.host = host or _host_for(name)
 
     def request(
         self,
@@ -108,7 +119,7 @@ class Twin:
         timeout: float = 20,
         raw: bool = False,
     ) -> tuple[int, Any]:
-        conn = http.client.HTTPConnection("localhost", self.port, timeout=timeout)
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         try:
             hdrs = dict(headers or {})
             payload = None
@@ -295,11 +306,11 @@ def require_secret() -> str:
     return secret
 
 
-def sse_first_frames(port: int, path: str, seconds: float = 3.0) -> bytes:
+def sse_first_frames(port: int, path: str, seconds: float = 3.0, host: str = "localhost") -> bytes:
     """Read the SSE stream for a window; return raw body bytes (HTTP/1.0, unframed)."""
-    s = socket.create_connection(("localhost", port), timeout=seconds + 2)
+    s = socket.create_connection((host, port), timeout=seconds + 2)
     try:
-        s.sendall(f"GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode())
+        s.sendall(f"GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
         s.settimeout(seconds)
         buf = b""
         end = time.time() + seconds

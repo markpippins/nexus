@@ -13,8 +13,10 @@ import sys
 import urllib.request
 import urllib.error
 
-INCUMBENT = "http://localhost:3160"
-TWIN = "http://localhost:4160"
+import os
+
+INCUMBENT = os.environ.get("CANARY_BASE", "http://localhost:3160").rstrip("/")
+TWIN = os.environ.get("TWIN_BASE", "http://localhost:4160").rstrip("/")
 
 READ_CASES = [
     # (label, path)

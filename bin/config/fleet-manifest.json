@@ -26,7 +26,7 @@
       "hostname": "cesium",
       "description": "pi4 — powered down (fleet consolidation in progress)",
       "status": "OFFLINE",
-      "ip_address": "192.168.1.64",
+      "ip_address": "192.168.1.253",
       "environment": "Development",
       "services": [],
       "os": "Linux",
@@ -34,11 +34,17 @@
     },
     {
       "hostname": "deuterium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
-      "ip_address": "192.168.1.91",
+      "description": "pi4 — moleculer canary twins (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis containers; DB on iridium:5432",
+      "status": "ACTIVE",
+      "ip_address": "192.168.1.121",
       "environment": "Development",
-      "services": [],
+      "services": [
+        "moleculer-twin",
+        "moleculer-mesh",
+        "mongo",
+        "nats",
+        "redis"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
@@ -52,29 +58,19 @@
       "server_type": "Physical"
     },
     {
-      "hostname": "helium",
-      "description": "read-only JVM experimental node (banana-pi) — nexus-core :8092 (Spring Boot) + helium-mongo; calendar emitter",
-      "status": "ACTIVE",
-      "ip_address": "192.168.1.229",
-      "environment": "Production",
-      "services": [
-        "nexus-core"
-      ],
-      "os": "Linux",
-      "server_type": "Physical"
-    },
-    {
       "hostname": "iridium",
-      "description": "pi4 — active dev node; Docker (portainer, omni-tools, super-productivity), Ollama, code-server, Cockpit, VNC/RDP; legacy nexus pipeline watchers via cron",
+      "description": "pi4 — PostgreSQL nexus DB (:5432), legacy TS/Express UI tier docker compose (9 servers: wind, tackle, kernel, peb, cascade, harness, execution, prompt-sync, role-memory), plus dev services (portainer, omni-tools, super-productivity, Ollama, code-server, Cockpit, VNC/RDP)",
       "status": "ACTIVE",
       "ip_address": "192.168.1.208",
       "environment": "Development",
       "services": [
         "cockpit",
         "code-server",
+        "legacy-tier",
         "ollama",
         "omni-tools",
         "portainer",
+        "postgres",
         "super-productivity",
         "wayvnc",
         "xrdp"
@@ -84,11 +80,20 @@
     },
     {
       "hostname": "lithium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
-      "ip_address": "192.168.1.131",
+      "description": "pi4 — python services: peb-kernel :8098, substance :3115, tts-daemon :8600, wrp-bridge-daemon, cascade admission subscriber + write-queue reconciler; local NATS/Redis; DB on iridium:5432",
+      "status": "ACTIVE",
+      "ip_address": "192.168.1.153",
       "environment": "Development",
-      "services": [],
+      "services": [
+        "peb-kernel",
+        "substance",
+        "tts-daemon",
+        "wrp-bridge",
+        "cascade-admission-subscriber",
+        "write-queue-reconciler",
+        "nats",
+        "redis"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
@@ -106,7 +111,7 @@
       "hostname": "radium",
       "description": "pi4 — powered down (fleet consolidation in progress)",
       "status": "OFFLINE",
-      "ip_address": "192.168.1.124",
+      "ip_address": "192.168.1.82",
       "environment": "Development",
       "services": [],
       "os": "Linux",
@@ -134,11 +139,14 @@
     },
     {
       "hostname": "thallium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
-      "ip_address": "192.168.1.82",
+      "description": "pi4 — JVM nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats; pg/mongo/redis stopped",
+      "status": "ACTIVE",
+      "ip_address": "192.168.1.131",
       "environment": "Development",
-      "services": [],
+      "services": [
+        "nexus-core",
+        "nats"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
@@ -186,6 +194,7 @@
     "hostnames": [
       "beryllium",
       "bohrium",
+      "helium",
       "strontium"
     ]
   }

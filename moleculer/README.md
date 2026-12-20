@@ -10,6 +10,7 @@ lives beside its incumbent and is cut over only behind a contract gate.
 | `search/` | 4050 | broker search service (JVM `service-broker/search-service`) | `typespec/v1/moleculer/typescript/` (route-count only) | M1 slices 1 done; 2–4 open |
 | `solscript/` | 4060 | — (facade over `@nexus/solscript`) | `typespec/v1/solscript/typescript/operations.tsp` | app built; no manifest row |
 | `nexus-broker/` | 4080 | worker tier (`worker.pty` retired pty-srv) | `typespec/v1/nexus-broker/typescript/` (known drift) | partial cutovers |
+| `mesh-registry/` | 4102 | — (new platform service; no incumbent) | `typespec/v1/mesh-registry/typescript/` + own `openapi.yaml` via `tools/api-docs/check_drift.py` | shadow-mode app implemented; writes disabled by default; no production cutover |
 | `kernel/` | 4100 | `typescript/kernel-srv` (:8100) | **`typescript/kernel-srv/openapi.yaml`** via `tools/api-docs/check_drift.py` | port complete, canary-diffed 25/25, not cut over |
 | `nebula/` | 4101 | `typescript/nebula-srv` (:3101) | **`typescript/nebula-srv/openapi.yaml`** via `tools/api-docs/check_drift.py` | port complete, dispatch-through-Express (verbatim 9.5k-line routes.ts under CommonJS, as the incumbent compiles); canary is churn-stable reads + proven-safe validation negatives only — the POST negatives reject BEFORE any DB work by the incumbent's own validation order; not cut over (migrate gate + lease sweep stay incumbent-owned) |
 | `conduit/` | 4104 | `typescript/conduit-srv` (:3104) | **`typescript/conduit-srv/openapi.yaml`** via `tools/api-docs/check_drift.py` | port complete, dispatch-through-Express; canary is reads + validation negatives only because four routes mutate shared pipeline state; not cut over |
@@ -37,18 +38,19 @@ lives beside its incumbent and is cut over only behind a contract gate.
 
 ## Follow-up tooling and docs (wave 2 prep)
 
-| Area | File | Purpose |
-|---|---|---|
-| Shared write-cutover compare | `moleculer/tools/shadow_write.py`, `CUTOVER-WRITES.md` | Spec-driven A/B + shadow write comparison with cleanup, normalization, and fail-fast reports (follow-up 2). |
-| CI twin matrix | `.github/workflows/broker-e2e.yml`, `bin/tests/test_moleculer_followup_guards.py` | `moleculer-twins` matrix runs all 25 Jest twins, including `search` (follow-up 3). |
-| Shared canary harness | `moleculer/tools/canary_harness.py` | Discover twins from `ports.yaml`, run each app's canary script, write one JSON report (follow-up 4). |
-| Shared dispatch helper | `moleculer/shared/dispatch.ts`, `moleculer/tools/sync_dispatch_express.py` | Canonical dispatch-through-Express source; `--check` guards byte-identical copies in every twin (follow-up 5). |
-| Cutover preconditions | `moleculer/cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md` | Per-twin excluded-subsystem owners and standard cutover gates (follow-up 6). |
-| Next-wave assessment | `NEXT-WAVE.md` | Remaining unported services ranked by cutover value (follow-up 8). |
-| Mesh/registry candidate scope | `MESH-REGISTRY-CANDIDATE.md` | Cutover gap, proposed actions/events/port, and open questions for the bin-only mesh/registry capabilities (`mesh-register`, `mesh-monitor`, `mesh-reconcile`, `heartbeat-sidecar`). |
-| Benchmark | `moleculer/tools/benchmark_twin.py`, `benchmarks/2026-12-17-peb-kernel.md` | Twin vs incumbent latency/RSS comparison and the first measured baseline (follow-up 9). |
-| Incumbent retirement | `INCUMBENT-RETIREMENT.md` | Steps to retire an incumbent after cutover (follow-up 10). |
-| Synthetic canary monitor | `moleculer/tools/canary_monitor.py`, `CANARY-MONITOR.md`, `moleculer/tools/systemd/` | Scheduled parity sweep with JSONL history and systemd templates (follow-up 11). |
+| Area | File | Purpose | Status |
+|---|---|---|---|
+| Shared write-cutover compare (follow-up 2) | `moleculer/tools/shadow_write.py`, `CUTOVER-WRITES.md` | Spec-driven A/B + shadow write comparison with cleanup, normalization, and fail-fast reports (follow-up 2). | Implemented (PR #1268) |
+| CI twin matrix (follow-up 3) | `.github/workflows/broker-e2e.yml`, `bin/tests/test_moleculer_followup_guards.py` | `moleculer-twins` matrix runs all Jest twins, including `search` (follow-up 3). | Implemented (PR #1268; completed with `search` in PR #1282) |
+| Shared canary harness (follow-up 4) | `moleculer/tools/canary_harness.py` | Discover twins from `ports.yaml`, run each app's canary script, write one JSON report (follow-up 4). | Implemented (PR #1268; regression fixes in PR #1271) |
+| Shared dispatch helper (follow-up 5) | `moleculer/shared/dispatch.ts`, `moleculer/tools/sync_dispatch_express.py` | Canonical dispatch-through-Express source; `--check` guards byte-identical copies in every twin (follow-up 5). | Implemented (PR #1268) |
+| Cutover preconditions (follow-up 6) | `moleculer/cutover-preconditions.yaml`, `CUTOVER-PRECONDITIONS.md` | Per-twin excluded-subsystem owners and standard cutover gates (follow-up 6). | Implemented (PR #1268) |
+| Copied CodeQL backfill ledgers (follow-up 7) | `moleculer/codeql-backfill-ledger.yaml`, `tools/security/backfill-ledger.yaml`, `bin/tests/test_moleculer_followup_guards.py` | `substance` / `assembly` / `nebula` backfills marked `backfilled` with landed evidence; security ledger updated (follow-up 7). | Implemented (PR #1268) |
+| Next-wave assessment (follow-up 8) | `NEXT-WAVE.md` | Remaining unported services ranked by cutover value (follow-up 8). | Implemented (PR #1268) |
+| Mesh/registry app (candidate) | `moleculer/mesh-registry/`, `typespec/v1/mesh-registry/`, `MESH-REGISTRY-CANDIDATE.md`, `MESH-REGISTRY-RECOMMENDATION.md` | Shadow-mode implementation of the mesh/registry candidate under architect ruling `42da3426-2d83-433d-a0ba-b8f598c3cd1f`: `mesh.probe`, owned `mesh.catalog.sync`, read-only `mesh.reconcile`, `mesh.status`, and owned heartbeat/deregister loops; own TypeSpec/OpenAPI contract; writes disabled by default; no production cutover. Candidate scope and decision review are resolved by this implementation. | Implemented (PR #1300; shadow mode only) |
+| Benchmark (follow-up 9) | `moleculer/tools/benchmark_twin.py`, `benchmarks/2026-12-17-peb-kernel.md` | Twin vs incumbent latency/RSS comparison and the first measured baseline (follow-up 9). | Implemented (PR #1268) |
+| Incumbent retirement (follow-up 10) | `INCUMBENT-RETIREMENT.md` | Checklist to retire an incumbent after cutover (follow-up 10). | Checklist implemented (PR #1268); **retirement execution deferred** — architect ruling `42da3426-2d83-433d-a0ba-b8f598c3cd1f` Q8 (no production cutover authorized) |
+| Synthetic canary monitor (follow-up 11) | `moleculer/tools/canary_monitor.py`, `CANARY-MONITOR.md`, `moleculer/tools/systemd/` | Scheduled parity sweep with JSONL history and systemd templates (follow-up 11). | Implemented (PR #1268) |
 
 ## Contract coverage
 

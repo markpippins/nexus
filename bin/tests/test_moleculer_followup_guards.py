@@ -135,6 +135,23 @@ class TestFollowupDocsAndLedgers(unittest.TestCase):
             if rel.endswith(".md") and rel != "benchmarks/2026-12-17-peb-kernel.md":
                 self.assertIn(rel, readme, f"{rel} not linked from moleculer/README.md")
 
+    def test_followup_table_covers_all_items_and_deferred_ruling(self):
+        readme = (MOL / "README.md").read_text()
+        table = readme.split("## Follow-up tooling and docs", 1)[1].split("## Contract coverage", 1)[0]
+        for number in range(2, 12):
+            self.assertIn(f"follow-up {number})", table.lower(), f"README follow-up table missing follow-up {number}")
+        self.assertIn("Mesh/registry app", table)
+        self.assertIn("retirement execution deferred", table.lower())
+        self.assertIn("42da3426-2d83-433d-a0ba-b8f598c3cd1f", table)
+
+        recommendation = (MOL / "MESH-REGISTRY-RECOMMENDATION.md").read_text()
+        status = recommendation.split("## Follow-up status", 1)[1].split("## Requested rulings", 1)[0]
+        for number in range(2, 12):
+            self.assertIn(f"| Follow-up {number} |", status, f"recommendation follow-up status missing follow-up {number}")
+        self.assertIn("| Follow-up 10 |", status)
+        self.assertIn("deferred", status.lower())
+        self.assertIn("42da3426-2d83-433d-a0ba-b8f598c3cd1f", status)
+
     def test_codeql_ledger_backfills_recorded(self):
         entries = yaml.safe_load((MOL / "codeql-backfill-ledger.yaml").read_text())["entries"]
         by_service = {e["service"]: e for e in entries}

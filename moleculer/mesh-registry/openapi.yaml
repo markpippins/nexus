@@ -1,0 +1,73 @@
+openapi: 3.0.3
+info:
+  title: Mesh Registry API
+  version: 1.0.0
+  description: >-
+    Own contract for the moleculer/mesh-registry platform service. Not an
+    incumbent mirror; the TypeSpec source is
+    typespec/v1/mesh-registry/typescript/.
+servers:
+  - url: http://localhost:4102
+paths:
+  /api/health:
+    get:
+      summary: Liveness probe.
+      responses:
+        "200":
+          description: Service is alive.
+  /api/status:
+    get:
+      summary: Mesh registry snapshot (shadow/live mode, inventory, probe, reconcile, sync state).
+      responses:
+        "200":
+          description: Status snapshot.
+  /api/probe:
+    post:
+      summary: Probe the declared service inventory (read-only).
+      responses:
+        "200":
+          description: Probe results and transitions.
+  /api/catalog/sync:
+    post:
+      summary: Register owned identities through Registry HTTP APIs. Shadow mode by default.
+      responses:
+        "200":
+          description: Sync plan or results.
+  /api/reconcile:
+    post:
+      summary: Read-only three-way compare of inventory, Registry, Terrain, and sysadmin config.
+      responses:
+        "200":
+          description: Reconciliation report.
+  /api/heartbeat:
+    post:
+      summary: Send one heartbeat for an owned identity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: Heartbeat result (fail-soft).
+  /api/deregister:
+    post:
+      summary: Gracefully deregister an owned identity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: Deregister result (fail-soft).

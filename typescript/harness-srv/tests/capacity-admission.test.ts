@@ -93,20 +93,20 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log("== fail open ==");
+  console.log("== queue on outage ==");
   {
     const empty = await checkCapacityAdmission(
       { role: "devops" },
       async () => ({ rows: [] })
     );
-    assert(empty.ok === true, "missing decision row fails open");
+    assert(!empty.ok && empty.status === 503, "missing decision row queues");
     const broken = await checkCapacityAdmission(
       { role: "devops" },
       async () => {
         throw new Error("db down");
       }
     );
-    assert(broken.ok === true, "query error fails open");
+    assert(!broken.ok && broken.status === 503, "query error queues");
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

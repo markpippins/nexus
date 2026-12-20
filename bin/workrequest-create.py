@@ -15,7 +15,10 @@ scheduled WorkRequest lane queue:
 The helper calls resolution.work_request_create(...) through psycopg2. The SQL
 function validates role, request kind, JSON shape, and actor, then inserts one
 APPROVED resolution.work_request and one resolution.request_role_eligibility
-row atomically. Output is one JSON object with the new request id and role.
+row atomically. Top-level creation requires an authorized creator role (planner
+or architect by default), rejects duplicate open requests, and enforces the
+open independent-root cap. Output is one JSON object with the new request id
+and role.
 """
 
 from __future__ import annotations
@@ -113,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--created-by",
         default=os.environ.get("HARNESS_ROLE") or os.environ.get("USER") or "workrequest-create",
-        help="actor name (default: HARNESS_ROLE or USER or workrequest-create)",
+        help="authorized creator role: planner or architect by default (default: HARNESS_ROLE or USER or workrequest-create)",
     )
     parser.add_argument(
         "--dsn",

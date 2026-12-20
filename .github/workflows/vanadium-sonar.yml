@@ -49,6 +49,7 @@ jobs:
         id: sonar-preflight
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         # DBA resilience fix (record f8b7f689): the job runs on label
         # [self-hosted, Linux]; when the vanadium runner is offline
         # (laptop off the home network) the titanium runner picks it up,
@@ -57,26 +58,37 @@ jobs:
         # PR and on main. The preflight must receive SONAR_HOST_URL just like
         # the scan step; otherwise the probe reports a workflow-contract error
         # and silently skips all coverage/scanner work even on the home LAN.
-        # The probe checks DNS, TCP, and the SonarQube liveness endpoint.
-        # NOT READY -> ::warning:: annotation and every
-        # scan step below is skipped (job green). Reachable -> proceed
-        # exactly as before; the quality gate still fails real problems.
+        # The probe checks DNS, TCP, the SonarQube liveness endpoint, and the
+        # authenticated settings endpoint used by a real scan.
+        # Exit 0 -> ready=true, run the scan exactly as before; the quality
+        # gate still fails real problems.
+        # Exit 2 -> server/network unreachability: ::warning:: annotation and
+        # every scan step below is skipped (job green).
+        # Exit 3/1 -> missing/rejected SONAR_TOKEN, bad URL, or probe failure:
+        # fail this step and the job. Never convert this to a green skip.
         run: |
           set -e
-          if python3 bin/ci/sonar_preflight.py; then
+          status=0
+          python3 bin/ci/sonar_preflight.py || status=$?
+          if [ "$status" -eq 0 ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$status" -eq 2 ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::sonar pre-flight failed (exit $status) — not a reachability skip"
+            exit "$status"
           fi
 
-      - name: Reset coverage directory
+      - name: Reset coverage directory and scanner workspace
         if: steps.sonar-preflight.outputs.ready == 'true'
         # The vanadium runner is persistent, so a previous run's
         # coverage/python.xml survives a failed pytest and is then ingested as
         # current coverage for this scan. Start every scan from an empty tree so
         # a stale report can never stand in for a report this run did not make.
+        # Also remove .scannerwork: its report-task.txt names the previous
+        # scan's ceTaskId, and gate alignment must bind to THIS scan only.
         run: |
-          rm -rf coverage
+          rm -rf coverage .scannerwork
           mkdir -p coverage
 
       - name: Generate Python coverage (pytest-cov → Cobertura XML for Sonar)
@@ -163,6 +175,21 @@ jobs:
             exit 1
           fi
 
+      - name: Generate promotion-flow coverage (Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Parser and gate scripts check their own exit status under __main__.
+        # Run each separately and keep the import-time threshold lookup offline.
+        env:
+          DOCKER_HOST: unix:///dev/null
+          COVERAGE_FILE: coverage/.coverage-promotion
+        run: |
+          set -e
+          for suite in test_promotion_cards test_stage3_parser test_gate_hardening test_st01_guard; do
+            python3 -m coverage run --append "python/promotion-flow/$suite.py"
+          done
+          python3 -m coverage xml --include='python/promotion-flow/*' -o coverage/python-promotion.xml
+          test -s coverage/python-promotion.xml
+
       - name: Generate rover coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # python/rover is product code in sonar.sources but had no coverage
@@ -240,10 +267,14 @@ jobs:
             python/tackle/tests/test_workrequest_lane.py \
             python/tackle/tests/test_execution_read_payload_parity.py \
             python/tackle/tests/test_planner_build_plan.py \
+            python/tackle/tests/test_planner_mcp_server.py \
+            python/tackle/tests/test_tackle_core.py \
+            python/tackle/tests/test_workrequest_task_binding.py \
             --cov=tackle.agent_scheduler_runner \
             --cov=tackle.intent_requirement_promote \
             --cov=tackle.workrequest_lane \
             --cov=tackle.planner_build_plan \
+            --cov=tackle.planner_mcp_server \
             --cov-report=xml:coverage/python-tackle.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-tackle.xml ]; then
@@ -324,14 +355,37 @@ jobs:
         # the rest of conduit's DB surface stays uncovered by design.
         run: |
           mkdir -p coverage
-          PYTHONPATH=python/conduit \
+          PYTHONPATH=python:python/conduit \
             python3 -m pytest \
             python/conduit/tests/test_expiry_generation_payload.py \
+            python/conduit/tests/test_bridge_sync.py \
+            python/conduit/tests/test_wrp_kernel.py \
+            python/conduit/tests/test_execution_work_evidence.py \
+            python/conduit/tests/test_work_evidence_prompt.py \
+            python/conduit/tests/test_list_ready_legacy_eligible.py \
             --cov=python/conduit \
             --cov-report=xml:coverage/python-conduit.xml \
             --cov-report=term-missing -q
           if [ ! -s coverage/python-conduit.xml ]; then
             echo "::error::coverage/python-conduit.xml missing or empty — Sonar would record no conduit coverage"
+            exit 1
+          fi
+
+      - name: Generate SOLScript coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # The Shrapnel concept bridge (plan 0015) is in sonar.python.coverage
+        # report paths but had no report, leaving 110 new-code lines at 0%.
+        # Its DB-aware suite runs the pure bridge cases without a database.
+        run: |
+          mkdir -p coverage
+          cd python/SOLScript
+          python3 -m pytest tests/test_shrapnel_concept_bridge.py \
+            --cov=solscript.shrapnel_concept_bridge \
+            --cov-report=xml:../../coverage/python-solscript.xml \
+            --cov-report=term-missing -q
+          cd ../..
+          if [ ! -s coverage/python-solscript.xml ]; then
+            echo "::error::coverage/python-solscript.xml missing or empty — Sonar would record no SOLScript coverage"
             exit 1
           fi
 
@@ -553,25 +607,6 @@ jobs:
           fi
           "$HOME/bin/sonar-scanner" --version
 
-      - name: Align new_coverage quality-gate condition with project coverage (nexus)
-        # The parse/decide logic lives in bin/ci/sonar_gate_condition.py so that
-        # bin/tests pins the SonarQube 9.9 and 10.x response shapes. It was
-        # inline bash until 2026-12-14 and needed four repairs in one day.
-        # Policy and change log: see the script docstring (threshold =
-        # min(80, floor(new_coverage))).
-        #
-        # Only a main push or a manual run mutates shared server configuration;
-        # a pull-request run must never change the gate it is evaluated against.
-        # A missing admin permission is a warning, not a red build: the scan
-        # still runs and the diagnostic step below prints what the gate saw.
-        if: steps.sonar-preflight.outputs.ready == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-          SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}
-        run: |
-          python3 bin/ci/sonar_gate_condition.py --project nexus
-
       - name: SonarQube scan (vanadium CI)
         if: steps.sonar-preflight.outputs.ready == 'true'
         env:
@@ -585,8 +620,9 @@ jobs:
           # Community Edition, which rejects PR-analysis properties at
           # validation before any analysis occurs (observed on PR #57 and
           # #58). Scan runs in plain project mode; sonar-project.properties
-          # governs scope; the quality gate still enforces
-          # (sonar.qualitygate.wait=true).
+          # governs scope. The scan does NOT wait on the quality gate: the
+          # gate is checked below against THIS scan's analysis id after main
+          # runs have aligned the threshold from that same analysis.
         run: |
           # SONAR_TOKEN env var is honored by the scanner; do not also pass
           # -Dsonar.login (duplicate-token warning).
@@ -603,32 +639,62 @@ jobs:
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.projectKey=nexus \
             -Dsonar.projectBaseDir="$GITHUB_WORKSPACE" \
-            -Dsonar.qualitygate.wait=true \
-            -Dsonar.qualitygate.timeout=600
+            -Dsonar.working.directory="$GITHUB_WORKSPACE/.scannerwork"
+
+      - name: Align new_coverage quality-gate condition with this scan's analysis (nexus)
+        # Runs AFTER the scan and reads this scan's report-task.txt (ceTaskId ->
+        # analysisId -> project_status?analysisId). It never reads the
+        # project-wide latest measure: Community shares project key nexus for
+        # main and every PR, so the latest analysis can belong to another
+        # branch. Policy and change log: see bin/ci/sonar_gate_condition.py
+        # (threshold = min(80, floor(new_coverage))).
+        #
+        # Only a main push or a manual run mutates shared server configuration;
+        # a pull-request run must never change the gate it is evaluated against.
+        # A missing admin permission is a warning, not a red build.
+        if: steps.sonar-preflight.outputs.ready == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_GATE_ADMIN_TOKEN: ${{ secrets.SONAR_GATE_ADMIN_TOKEN }}
+        run: |
+          python3 bin/ci/sonar_gate_condition.py --project nexus \
+            --report-task "$GITHUB_WORKSPACE/.scannerwork/report-task.txt"
+
+      - name: Verify quality gate for this scan's analysis (nexus)
+        # Replaces the scanner's qualitygate.wait so the gate verdict is always
+        # evaluated against the analysis this run just submitted. On a main
+        # push or manual run, the alignment step above already set the
+        # new_coverage threshold from this analysis. SonarQube stores the gate
+        # verdict at analysis time, so changing the threshold afterwards does
+        # not re-evaluate this analysis; --check-gate re-applies any changed
+        # condition from the current gate definition to this analysis's own
+        # actual values.
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          python3 bin/ci/sonar_gate_condition.py --project nexus \
+            --report-task "$GITHUB_WORKSPACE/.scannerwork/report-task.txt" \
+            --check-gate
 
       - name: Report quality gate conditions (diagnostic on failure)
         if: failure() && steps.sonar-preflight.outputs.ready == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        # The scanner reports only "QUALITY GATE STATUS: FAILED" plus a redacted
-        # dashboard link, so a red sonar check is not actionable from CI alone
-        # (cost two full scan cycles on PR #1035 to establish that the failure
-        # was a specific new-code condition and not the scan itself). Query the
-        # gate API and print every condition. Read-only: this step cannot change
-        # the verdict, it only makes the failing metric visible in the log.
+        # A red sonar check is not actionable from CI alone (cost two full scan
+        # cycles on PR #1035 to establish that the failure was a specific
+        # new-code condition and not the scan itself). Print every condition for
+        # THIS scan's analysis (same report-task binding as alignment/check) so
+        # another branch's later analysis cannot make the diagnostic lie.
         run: |
           set +e
-          echo "── quality gate conditions (project nexus) ──"
-          curl -sS -u "$SONAR_TOKEN": \
-            "$SONAR_HOST_URL/api/qualitygates/project_status?projectKey=nexus" \
-            -o /tmp/qg.json || echo "gate API unreachable"
-          python3 -c 'import json; d=json.load(open("/tmp/qg.json")).get("projectStatus", {}); print("status:", d.get("status")); [print("  %-6s %s=%s (threshold %s)" % (c.get("status"), c.get("metricKey"), c.get("actualValue"), c.get("errorThreshold"))) for c in d.get("conditions", [])]' || echo "gate status unreadable"
-          # Show the project average too: the new_coverage threshold follows it.
-          curl -sS -u "$SONAR_TOKEN:" \
-            "$SONAR_HOST_URL/api/measures/component?component=nexus&metricKeys=coverage,new_coverage" \
-            -o /tmp/meas.json || echo "measures API unreachable"
-          python3 -c 'import json; ms=json.load(open("/tmp/meas.json")).get("component",{}).get("measures",[]); v=lambda m: m.get("value") or m.get("period",{}).get("value","n/a"); d={m["metric"]:v(m) for m in ms}; print("  project coverage:", d.get("coverage","n/a"), "| new-code coverage:", d.get("new_coverage","n/a"))' || echo "measures unreadable"
+          echo "── quality gate conditions for this scan's analysis (project nexus) ──"
+          python3 bin/ci/sonar_gate_condition.py --project nexus \
+            --report-task "$GITHUB_WORKSPACE/.scannerwork/report-task.txt" \
+            --check-gate || true
           # A failed gate is often a single unreviewed security hotspot. Name them
           # so the fix is a code change rather than a dashboard hunt.
           echo "── security hotspots awaiting review (new-code period) ──"
