@@ -167,6 +167,40 @@ def test_build_prompt_ignores_same_role_suggestion_and_accepts_alias():
     assert "--suggested-role builder" in aliased
 
 
+def test_assistance_review_command_requires_an_explicit_disposition():
+    ctx = {"source_work_request_id": "root", "source_outcome_id": "abc", "source_outcome_type": "blocked"}
+    prompt = lane.build_prompt("reviewer", claim_row(role="reviewer", context=ctx))
+    template = prompt.split("--evidence-json '", 1)[1].split("'", 1)[0]
+    assert json.loads(template)["disposition"] == "<resolved|unresolved>"
+    assert "Otherwise use unresolved" in prompt
+    assert "A summary alone cannot release the parent" in prompt
+    assert "Keep `list_url`" not in prompt
+
+
+def test_assistance_review_preserves_url_evidence_requirements():
+    ctx = {"source_work_request_id": "root", "source_outcome_id": "abc", "source_outcome_type": "blocked",
+           "list_url": "https://example.org/list"}
+    prompt = lane.build_prompt("reviewer", claim_row(role="reviewer", context=ctx))
+    template = json.loads(prompt.split("--evidence-json '", 1)[1].split("'", 1)[0])
+    assert {"list_url", "matched", "disposition", "result"} <= template.keys()
+    assert "Keep `list_url`" in prompt
+
+
+def test_ordinary_followups_and_decisions_keep_their_own_evidence_contract():
+    ctx = {"source_work_request_id": "root", "source_outcome_id": "abc", "source_outcome_type": "blocked"}
+    for role, kind, context in [
+        ("reviewer", "attestation", {**ctx, "source_outcome_type": "completed"}),
+        ("reviewer", "attestation", {**ctx, "source_outcome_id": ""}),
+        ("reviewer", "attestation", {**ctx, "source_work_request_id": ""}),
+        ("reviewer", "build", ctx),
+        ("architect", "decision", ctx),
+        ("tester", "attestation", ctx),
+    ]:
+        prompt = lane.build_prompt(role, claim_row(role=role, request_kind=kind, context=context))
+        assert "--evidence-json '<json object>'" in prompt
+        assert "disposition" not in prompt
+
+
 def test_build_prompt_accepts_dict_context():
     prompt = lane.build_prompt("devops", claim_row(context={"objective": "dict objective"}))
     assert "Objective: dict objective" in prompt
