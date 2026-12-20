@@ -54,10 +54,13 @@ EVALUATOR_FILES = [
 
 LAW_NAME = "doctrine-corpus+witnessed-run-classifier"
 LAW_VERSION = "w3.06+advisory"
+# witnessedRunSource.ts was deleted in f8b15606c (F-0 #258); its adapter logic
+# was folded into witnessedRun.ts. Only [doctrineLookup.registry.ts,
+# witnessedRun.ts] are authoritative law sources. Architect decision
+# 293c4831-1d5a-4f53-8092-5488c75c151e; T3-evidence a4f5c382.
 LAW_FILES = [
     "typescript/projection-core/src/runtime/doctrineLookup.registry.ts",
     "typescript/projection-core/src/runtime/witnessedRun.ts",
-    "typescript/projection-core/src/runtime/witnessedRunSource.ts",
 ]
 
 
