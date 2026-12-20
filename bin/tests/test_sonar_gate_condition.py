@@ -25,7 +25,9 @@ that path without a network:
   queries carry this analysisId and never /api/measures/component; noop and
   dry-run send no POST; lookup/measure/show/HTTP failures warn and never raise
   or fail the build; absent condition bootstraps at cap then aligns
-- check-gate: exits 0 only for OK, 2 for ERROR or unresolved analysis
+- check-gate: exits 0 only for OK, 2 for ERROR or unresolved analysis; a
+  condition changed after the analysis (post-scan alignment) is re-evaluated
+  for this analysis with the current gate definition, and can still fail
 - HTTP contract: basic auth header and form-encoded body reach a local server
 - CLI: env fallbacks, missing host/token/analysis -> exit 1, ::warning:: stdout
 - wiring: alignment runs after the scan, passes report-task, check-gate step
@@ -449,6 +451,63 @@ class ConditionShapeTest(unittest.TestCase):
         self.assertEqual(sgc.condition_threshold(condition), "75")
 
 
+class EffectiveConditionTest(unittest.TestCase):
+    def test_lt_satisfied_at_floor_threshold(self):
+        self.assertEqual(sgc.evaluate_condition("75.4", "LT", "75"), "OK")
+        self.assertEqual(sgc.evaluate_condition("75.4", "LT", "76"), "ERROR")
+        self.assertEqual(sgc.evaluate_condition("75.0", "LT", "75"), "OK")
+
+    def test_gt_and_missing_values(self):
+        self.assertEqual(sgc.evaluate_condition("1", "GT", "1"), "OK")
+        self.assertEqual(sgc.evaluate_condition("2", "GT", "1"), "ERROR")
+        self.assertEqual(sgc.evaluate_condition("NO_VALUE", "LT", "75"), "")
+        self.assertEqual(sgc.evaluate_condition("75.4", "XX", "75"), "")
+
+    def test_changed_threshold_is_re_evaluated_bound_to_analysis_value(self):
+        payload = project_status_payload("75.4", status="ERROR", threshold="76")
+        rows = sgc.effective_conditions(payload, show_99(error="75"))
+        self.assertEqual(rows, [("new_coverage", "75.4", "75", "OK")])
+
+    def test_unchanged_threshold_keeps_stored_verdict(self):
+        payload = project_status_payload("75.4", status="ERROR", threshold="76")
+        rows = sgc.effective_conditions(payload, show_99(error="76"))
+        self.assertEqual(rows, [("new_coverage", "75.4", "76", "ERROR")])
+
+    def test_other_changed_condition_is_re_evaluated(self):
+        payload = {
+            "projectStatus": {
+                "status": "ERROR",
+                "conditions": [
+                    {
+                        "status": "ERROR",
+                        "metricKey": "new_duplicated_lines_density",
+                        "comparator": "GT",
+                        "actualValue": "1.87572",
+                        "errorThreshold": "1",
+                    }
+                ],
+            }
+        }
+        show = {
+            "conditions": [
+                {
+                    "metric": "new_duplicated_lines_density",
+                    "op": "GT",
+                    "error": "3",
+                }
+            ]
+        }
+        rows = sgc.effective_conditions(payload, show)
+        self.assertEqual(
+            rows, [("new_duplicated_lines_density", "1.87572", "3", "OK")]
+        )
+
+    def test_absent_gate_definition_keeps_stored_rows(self):
+        payload = project_status_payload("75.4", status="ERROR", threshold="76")
+        rows = sgc.effective_conditions(payload, None)
+        self.assertEqual(rows, [("new_coverage", "75.4", "76", "ERROR")])
+
+
 class PlanTest(unittest.TestCase):
     def test_absent_condition_creates(self):
         decision = sgc.plan({"conditions": []}, 75)
@@ -670,10 +729,64 @@ class CheckGateTest(unittest.TestCase):
         _use_fake(
             self,
             project_status=project_status_payload("71.9", status="ERROR", threshold="76"),
+            show=show_99(error="76"),
         )
         code, text = self.call_check()
         self.assertEqual(code, sgc.EXIT_GATE_FAILED)
         self.assertIn("ERROR", text)
+
+    def test_aligned_threshold_does_not_fail_stale_gate_status(self):
+        # The first main run after alignment: CE stored ERROR at threshold 76
+        # before alignment set the current condition to 75. The check must use
+        # this analysis's actualValue 75.4 against the current 75 threshold.
+        sonar = _use_fake(
+            self,
+            project_status=project_status_payload("75.4", status="ERROR", threshold="76"),
+            show=show_99(error="75"),
+        )
+        code, text = self.call_check()
+        self.assertEqual(code, 0)
+        self.assertIn("status for analysis", text)
+        self.assertIn("OK", text)
+        self.assertIn("threshold 75", text)
+        self.assertIn("re-evaluated changed conditions", text)
+        self.assertIn(f"analysisId={ANALYSIS_ID}", " ".join(sonar.get_urls()))
+
+    def test_aligned_threshold_keeps_other_failures(self):
+        payload = project_status_payload("75.4", status="OK", threshold="76")
+        payload["projectStatus"]["conditions"].append(
+            {
+                "status": "ERROR",
+                "metricKey": "new_reliability_rating",
+                "comparator": "GT",
+                "actualValue": "2",
+                "errorThreshold": "1",
+            }
+        )
+        _use_fake(
+            self,
+            project_status=payload,
+            show={
+                "conditions": [
+                    {"metric": "new_coverage", "op": "LT", "error": "75"},
+                    {"metric": "new_reliability_rating", "op": "GT", "error": "1"},
+                ]
+            },
+        )
+        code, text = self.call_check()
+        self.assertEqual(code, sgc.EXIT_GATE_FAILED)
+        self.assertIn("ERROR", text)
+        self.assertIn("new_reliability_rating=2", text)
+
+    def test_unreadable_gate_definition_falls_back_to_stored_status(self):
+        _use_fake(
+            self,
+            project_status=project_status_payload("75.4", status="ERROR", threshold="76"),
+            show="not json",
+        )
+        code, text = self.call_check()
+        self.assertEqual(code, sgc.EXIT_GATE_FAILED)
+        self.assertIn("using stored gate status", text)
 
     def test_unresolved_analysis_returns_gate_failed(self):
         _use_fake(self)
