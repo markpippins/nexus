@@ -29,6 +29,7 @@
       "test_v237_workrequest_revision_refinement.py",
       "test_v238_workrequest_admission_governor.py",
       "test_v239_workrequest_recursive_budgets.py",
+      "test_v244_workrequest_trailing_capacity.py",
       "test_v243_workrequest_assistance_resume.py",
       "test_v240_workrequest_recovery_observability.py",
       "test_v241_workrequest_top_level_guardrails.py",
