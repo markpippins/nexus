@@ -1,3 +1,5 @@
+import { pool } from "./db.js";
+
 /**
  * capacity-admission.ts — shared concurrency admission governor (V238).
  *
@@ -17,20 +19,35 @@ export type QueryFn = (
   values?: unknown[]
 ) => Promise<{ rows: any[] }>;
 
-// Lazy db load keeps this module importable by DB-free tsx test scripts (the
-// freebuff-admission pattern: pure module, no top-level connection clients).
-const defaultQuery: QueryFn = async (text, values) => {
-  const { pool } = await import("./db.js");
-  return pool.query(text, values as any[]);
-};
-
 export const CAPACITY_ADMISSION_SQL =
   "SELECT allowed, denied_dimension, denied_key, limit_value, active_count, reason, event_id " +
   "FROM resolution.work_request_admission_check(" +
   "$1::text, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::uuid)";
 
+// A single statement keeps the governor lock until registration. Materialize
+// binding only for allowed lane claims. A stale claim or a failed registry
+// insert rolls the whole decision back, before any prompt or process exists.
+export const RESERVE_CAPACITY_SQL = `
+  WITH decision AS MATERIALIZED (${CAPACITY_ADMISSION_SQL}),
+  binding AS MATERIALIZED (
+    SELECT resolution.work_request_claim_bind_job($10, $11, $1)
+    FROM decision WHERE allowed AND $10 IS NOT NULL
+  ),
+  reservation AS (
+    INSERT INTO nebula.harness_jobs
+      (job_id, role, model, harness_id, prompt_file, state, started_at, updated_at)
+    SELECT $11, $1, $3, $12, $13, 'accepted', now(), now()
+    FROM decision WHERE allowed AND ($10 IS NULL OR EXISTS (SELECT 1 FROM binding))
+    RETURNING job_id
+  )
+  SELECT d.* FROM decision d
+   WHERE NOT d.allowed OR EXISTS (SELECT 1 FROM reservation)
+`;
+
 export interface CapacityAdmissionParams {
   role: string;
+  // Lane claims bind to this row. Direct launches reserve a new slot.
+  reservation: { jobId: string; harnessId: string; promptFile: string };
   requestId?: string | null;
   providerModel?: string | null;
   campaign?: string | null;
@@ -45,9 +62,10 @@ export interface CapacityAdmissionParams {
 
 export type CapacityAdmissionResult =
   | { ok: true }
+  | { ok: false; status: 409; code: "claim_validation_failed"; reason: string }
   | {
       ok: false;
-      status: 429;
+      status: 429 | 503;
       code: "capacity_denied";
       outcome: "CAPACITY_DENIED";
       reason: string;
@@ -61,8 +79,11 @@ export type CapacityAdmissionResult =
 /** Run the shared SQL admission decision for one harness launch. */
 export async function checkCapacityAdmission(
   params: CapacityAdmissionParams,
-  query: QueryFn = defaultQuery
+  query: QueryFn = (sql, args) => pool.query(sql, args)
 ): Promise<CapacityAdmissionResult> {
+  if (params.claimId != null && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(params.claimId)) {
+    return { ok: false, status: 409, code: "claim_validation_failed", reason: "claim_not_found" };
+  }
   const values = [
     String(params.role ?? "").trim(),
     params.requestId ?? null,
@@ -77,14 +98,10 @@ export async function checkCapacityAdmission(
   ];
 
   try {
-    const result = await query(CAPACITY_ADMISSION_SQL, values);
+    const { jobId, harnessId, promptFile } = params.reservation;
+    const result = await query(RESERVE_CAPACITY_SQL, [...values, jobId, harnessId, promptFile]);
     const row = result?.rows?.[0];
-    if (!row) {
-      // No decision row means the authority is unavailable: fail open so a
-      // missing migration cannot take every harness path down. The claim /
-      // role / config gates still apply.
-      return { ok: true };
-    }
+    if (typeof row?.allowed !== "boolean") throw new Error("missing admission decision");
     if (row.allowed === true) {
       return { ok: true };
     }
@@ -100,9 +117,16 @@ export async function checkCapacityAdmission(
       active: row.active_count ?? null,
       event_id: row.event_id ?? null,
     };
-  } catch (err: any) {
-    // Fail open on an availability error in the admission authority; the
-    // database outage will surface in the normal launch path.
-    return { ok: true };
+  } catch (error) {
+    const conflict = /work_request_claim_bind_job: ([a-z_]+)/.exec(String(error));
+    if (conflict && params.claimId) {
+      return { ok: false, status: 409, code: "claim_validation_failed", reason: conflict[1] };
+    }
+    // No launch or retry charge when the capacity authority is unavailable.
+    return {
+      ok: false, status: 503, code: "capacity_denied", outcome: "CAPACITY_DENIED",
+      reason: "admission_unavailable", dimension: null, dimension_key: null,
+      limit: null, active: null, event_id: null,
+    };
   }
 }
