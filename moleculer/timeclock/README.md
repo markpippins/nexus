@@ -54,6 +54,10 @@ precedence mirrors `db.py`: `CONDUIT_PG_DSN` (URI or keyword style), then
 4. **JSON parse error detail text**: `ctx.error` carries the Node parser's
    message instead of CPython's `json` message; the 422 envelope shape is
    identical.
+5. **CORS allowlist**: both twin and incumbent read comma-separated
+   `TIMECLOCK_CORS_ORIGINS` (default `*`, preserving any-origin echo) and do
+   not enable credentials, avoiding the permissive `origin: true` form
+   flagged by `js/cors-permissive-configuration`.
 
 ## Canary posture: reads + validation negatives ONLY
 
