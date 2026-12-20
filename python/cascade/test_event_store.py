@@ -13,9 +13,12 @@ Usage::
     python3 -m pytest test_event_store.py -v
 """
 
+from unittest import mock
+
 import pytest
 
 from event_store import (
+    EventStore,
     LedgerEvent,
     LedgerEventType,
     LedgerState,
@@ -294,6 +297,32 @@ class TestEventFolding:
         assert state.current_state == WorkRequestState.PROPOSED
         assert state.version == 3
         assert state.last_event_id == "evt-003"
+
+
+class TestEventStoreAppendEventAlias:
+    def test_append_event_forwards_to_append(self):
+        store = EventStore.__new__(EventStore)
+        stamped = _make_event(1, LedgerEventType.WORKREQUEST_CREATED.value)
+        with mock.patch.object(store, "append", return_value=stamped) as append:
+            result = store.append_event(
+                "wr-001",
+                "WORKREQUEST.CREATED",
+                payload={"title": "x"},
+                actor_type="agent",
+                actor_id="dev",
+                correlation_id="corr-1",
+                causation_id="cause-1",
+            )
+        assert result is stamped
+        append.assert_called_once_with(
+            "wr-001",
+            "WORKREQUEST.CREATED",
+            payload={"title": "x"},
+            actor_type="agent",
+            actor_id="dev",
+            correlation_id="corr-1",
+            causation_id="cause-1",
+        )
 
 
 class TestLedgerEvent:

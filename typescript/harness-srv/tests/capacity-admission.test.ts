@@ -5,6 +5,7 @@
  */
 import {
   CAPACITY_ADMISSION_SQL,
+  RESERVE_CAPACITY_SQL,
   checkCapacityAdmission,
 } from "../src/capacity-admission";
 
@@ -64,6 +65,32 @@ async function main(): Promise<void> {
       JSON.stringify(calls[0].values?.slice(1)) === JSON.stringify([null, null, null, null, null, null, null, null, null]),
       "missing dimensions pass null"
     );
+  }
+
+  console.log("== unclaimed launch reservation ==");
+  {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    const query = async (sql: string, values?: unknown[]) => {
+      calls.push({ sql, values });
+      return { rows: [{ allowed: true }] };
+    };
+    const result = await checkCapacityAdmission(
+      {
+        role: "devops",
+        reservation: {
+          jobId: "job-1",
+          harnessId: "harn-opencode",
+          promptFile: "/tmp/prompt-1.md",
+        },
+      },
+      query
+    );
+    assert(result.ok === true, "reservation decision returns ok");
+    assert(calls.length === 1 && calls[0].sql === RESERVE_CAPACITY_SQL, "reservation SQL called");
+    assert(calls[0].values?.length === 13, "reservation params appended");
+    assert(calls[0].values?.[10] === "job-1", "job id passed eleventh");
+    assert(calls[0].values?.[11] === "harn-opencode", "harness id passed twelfth");
+    assert(calls[0].values?.[12] === "/tmp/prompt-1.md", "prompt file passed thirteenth");
   }
 
   console.log("== denial mapping ==");
