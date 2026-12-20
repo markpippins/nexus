@@ -73,6 +73,8 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 # ── Path setup ──────────────────────────────────────────────────────
@@ -229,6 +231,12 @@ def _durable_replay(intent: dict[str, Any], db, write_id: str) -> tuple[str, str
     """
     cur = db.cursor()
     try:
+        # Serialize contenders even before a staging row exists. The next
+        # statement gets a fresh READ COMMITTED snapshot after the wait.
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            ("cascade.write_queue:" + write_id,),
+        )
         cur.execute(
             """
             SELECT a.write_id, a.outcome,
@@ -294,16 +302,63 @@ def _classify(intent: dict[str, Any], db, write_id: str) -> tuple[str, str | Non
 
 def _current_target_version(db, target: str) -> str | None:
     """Look up the current version of a target surface, if knowable."""
+    cur = db.cursor()
     try:
-        cur = db.cursor()
+        # Some stores have no proposition version. Probe the catalog instead
+        # of aborting the delivery transaction with an undefined column.
+        cur.execute(
+            "SELECT 1 FROM pg_attribute "
+            "WHERE attrelid = to_regclass('resolution.proposition') "
+            "AND attname = 'version' AND NOT attisdropped"
+        )
+        if not cur.fetchone():
+            return None
         cur.execute(
             "SELECT COALESCE(MAX(version), '0') FROM resolution.proposition "
             "WHERE 1=1"
         )
         row = cur.fetchone()
         return str(row[0]) if row else None
+    finally:
+        cur.close()
+
+
+@contextmanager
+def _restore_on_failure(intent: dict[str, Any]) -> Iterator[None]:
+    """Undo the hydrated interpreter's local state change if persistence fails."""
+    interp = _HYDRATED_INTERPRETER
+    if interp is None or (intent.get("target"), intent.get("verb")) != (
+        "solscript.proposition", "transition-entity"
+    ):
+        yield
+        return
+    payload = intent.get("payload") or {}
+    entity_id = str(payload.get("entityId") or payload.get("entity_id") or "")
+    entity = interp.entities.get(entity_id)
+    attributes = entity.attributes.copy() if entity is not None else {}
+    previous_event = interp.last_transition_event
+    try:
+        yield
     except Exception:
-        return None
+        if entity is not None:
+            entity.attributes.clear()
+            entity.attributes.update(attributes)
+        interp.last_transition_event = previous_event
+        raise
+
+
+def _reconcile(
+    intent: dict[str, Any], db, write_id: str
+) -> tuple[str, str | None, str | None]:
+    """Commit the decision before remembering, publishing or acknowledging it."""
+    with _restore_on_failure(intent), db:
+        outcome, detail = _classify(intent, db, write_id)
+        if outcome != RESULT:
+            return outcome, detail, None
+        applied, detail = _apply(intent, db)
+        if not applied:
+            return PARTIAL_APPLICATION, detail, None
+        return RESULT, None, write_id
 
 
 def _apply(intent: dict[str, Any], db) -> tuple[bool, str]:
@@ -317,13 +372,9 @@ def _apply(intent: dict[str, Any], db) -> tuple[bool, str]:
         surface). The staging row is the audit record.
       - anything else → staging-only (safe no-op for unmapped targets).
 
-    Never throws into the caller; returns (applied, detail).
+    Storage errors must propagate to the transaction owner for rollback and NAK.
     """
-    try:
-        _stage_applied(intent, db)
-    except Exception as e:
-        db.rollback()
-        return False, f"stage failed: {e}"
+    _stage_applied(intent, db)
 
     target = str(intent.get("target") or "")
     verb = str(intent.get("verb") or "")
@@ -360,7 +411,7 @@ def _stage_applied(intent: dict[str, Any], db) -> None:
         (intent.get("writeId"), intent.get("target"), intent.get("verb"),
          json.dumps(intent.get("payload", {})), "pending"),
     )
-    db.commit()
+    cur.close()
 
 
 def _apply_transition_entity(intent: dict[str, Any], db) -> tuple[bool, str]:
@@ -420,40 +471,39 @@ def _apply_transition_entity(intent: dict[str, Any], db) -> tuple[bool, str]:
     # reconciliation finished and produced a result (outcome "result", and the
     # refusal/commit KeychainEvent IS the produced canonical event). Returning
     # False here is reserved for machinery failures (interpreter unavailable,
-    # missing ids, outbox write failure); mislabeling a clean governed refusal
-    # as partial_application would contradict "only part of the mutation
-    # applied". Empirically observed 2026-09-25 on the first live governed arc.
+    # missing ids). Storage failures raise for redelivery. A clean refusal
+    # is a complete decision, as observed on the first live arc on 2026-09-25.
     #
     # Record the durable KeychainEvent to the canonical outbox surface.
-    try:
-        cur = db.cursor()
-        cur.execute(
-            "INSERT INTO resolution.keychain_event_outbox ("
-            " source_namespace, source_event_id, event_kind, outcome, "
-            " schema_version, aggregate_id, causation_id, correlation_id, "
-            " actor, effective_at, read_set, payload) "
-            "VALUES (%s,%s,%s,%s,1,%s,%s,%s,%s,now(),%s,%s)",
-            (
-                "write-queue",
-                intent.get("writeId"),
-                "transition_entity",
-                outcome,
-                entity_id,
-                None,
-                intent.get("correlationId"),
-                str((intent.get("actor") or {}).get("role", "")),
-                json.dumps(results),
-                _event_json(event),
-            ),
-        )
-        cur.execute(
-            "UPDATE resolution.write_queue_applied SET outcome=%s WHERE write_id=%s",
-            (outcome, intent.get("writeId")),
-        )
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        return False, f"outbox write failed: {e}"
+    cur = db.cursor()
+    cur.execute(
+        "INSERT INTO resolution.keychain_event_outbox ("
+        " source_namespace, source_event_id, event_kind, outcome, "
+        " schema_version, aggregate_id, causation_id, correlation_id, "
+        " actor, effective_at, read_set, payload) "
+        "VALUES (%s,%s,%s,%s,1,%s,%s,%s,%s,now(),%s,%s)",
+        (
+            "write-queue",
+            intent.get("writeId"),
+            "transition_entity",
+            outcome,
+            entity_id,
+            None,
+            intent.get("correlationId"),
+            str((intent.get("actor") or {}).get("role", "")),
+            json.dumps(results),
+            _event_json(event),
+        ),
+    )
+    if cur.rowcount != 1:
+        raise RuntimeError("transition must record exactly one outbox event")
+    cur.execute(
+        "UPDATE resolution.write_queue_applied SET outcome=%s WHERE write_id=%s",
+        (outcome, intent.get("writeId")),
+    )
+    if cur.rowcount != 1:
+        raise RuntimeError("transition must finalize exactly one staged write")
+    cur.close()
 
     # Decided outcome → completed reconciliation, regardless of commit/refuse.
     return True, f"{outcome}: {results}"
@@ -504,7 +554,7 @@ async def run_reconciler() -> None:
     # A consumer without durable replay evidence cannot safely handle writes.
     # Let the service supervisor retry startup instead of hot-looping on NAK.
     pg_conn = psycopg2.connect(DATABASE_URL)
-    pg_conn.autocommit = True
+    pg_conn.set_session(isolation_level="READ COMMITTED", autocommit=False)
 
     # Hydrate the governed-transition interpreter once at startup. On a
     # schema-only store this logs the unhydrated verdict and moves on; with
@@ -552,16 +602,7 @@ async def run_reconciler() -> None:
         # ── Process; unexpected failure = nak (loud redelivery, at-least-
         # once; staging is idempotent via write_id PK) ──────────────────
         try:
-            outcome, detail = _classify(intent, pg_conn, write_id)
-            if outcome == RESULT:
-                applied, apply_detail = _apply(intent, pg_conn)
-                produced = write_id if applied else None
-                if not applied:
-                    outcome = PARTIAL_APPLICATION
-                    detail = apply_detail
-            else:
-                produced = None
-
+            outcome, detail, produced = _reconcile(intent, pg_conn, write_id)
             _remember(write_id)
             processed += 1
             _log("write %s (%s) → %s %s", write_id[:8], intent.get("verb"), outcome, detail or "")

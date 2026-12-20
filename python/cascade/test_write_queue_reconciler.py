@@ -28,6 +28,11 @@ class FakeDb:
         self.outbox = []
         self.updates = []
         self.last_sql = ""
+        self.statements = []
+        self.transactions = []
+        self.versioned = True
+        self.updated_rows = 1
+        self.inserted_events = 1
         self.replay_row = (None, None, False, None, None)
         # Pre-existence verdict for the reconciler's to_regclass assert
         # (True = canonical DDL provisioned the staging table).
@@ -36,11 +41,15 @@ class FakeDb:
     def cursor(self):
         return FakeCursor(self)
 
-    def commit(self):
-        pass
+    def set_session(self, **settings):
+        self.settings = settings
 
-    def rollback(self):
-        pass
+    def __enter__(self):
+        self.transactions.append("begin")
+        return self
+
+    def __exit__(self, exc_type, *_):
+        self.transactions.append("rollback" if exc_type else "commit")
 
     def close(self):
         pass
@@ -52,17 +61,22 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         self.db.last_sql = sql
+        self.db.statements.append((sql, params))
         if "INSERT INTO" in sql and "write_queue_applied" in sql:
             self.db.applied.append(params)
         if "INSERT INTO" in sql and "keychain_event_outbox" in sql:
             self.db.outbox.append(params)
+            self.rowcount = self.db.inserted_events
         if "UPDATE" in sql and "write_queue_applied" in sql:
             self.db.updates.append(params)
+            self.rowcount = self.db.updated_rows
 
     def close(self):
         pass
 
     def fetchone(self):
+        if "pg_attribute" in self.db.last_sql:
+            return (1,) if self.db.versioned else None
         if "AS same_intent" in self.db.last_sql:
             return self.db.replay_row
         if "to_regclass" in self.db.last_sql:
@@ -485,6 +499,55 @@ class TestSubscriber(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((event["outcome"], event["writeId"], event["producedEventId"]),
                          (wqr.RESULT, "corr", "corr"))
 
+    async def test_decision_locks_before_lookup_and_commits_before_ack(self):
+        self.db.versioned = False
+        msg = self.message({"intent": dict(BASE_INTENT, payload={"entityId": "e", "transitionId": "t"})})
+        msg.ack.side_effect = lambda: self.assertEqual(self.db.transactions, ["begin", "commit"])
+        await self.consume(msg)
+        self.assertEqual(self.db.settings, {"isolation_level": "READ COMMITTED", "autocommit": False})
+        statements = self.db.statements
+        self.assertIn("pg_advisory_xact_lock", statements[0][0])
+        self.assertEqual(statements[0][1], ("cascade.write_queue:tr-1",))
+        self.assertIn("AS same_intent", statements[1][0])
+        self.assertFalse(any("MAX(version)" in sql for sql, _ in statements))
+        self.assertEqual(len(self.db.outbox), 1)
+        msg.ack.assert_awaited_once()
+        msg.nak.assert_not_awaited()
+
+    async def test_suppressed_event_insert_cannot_finalize_or_ack(self):
+        self.db.inserted_events = 0
+        msg = self.message({"intent": dict(BASE_INTENT, payload={"entityId": "e", "transitionId": "t"})})
+        await self.consume(msg)
+        self.assertEqual(self.db.transactions, ["begin", "rollback"])
+        self.assertEqual(self.db.updates, [])
+        msg.nak.assert_awaited_once()
+        msg.ack.assert_not_awaited()
+        self.nc.publish.assert_not_awaited()
+
+    async def test_failed_finalization_rolls_back_and_restores_interpreter_before_nak(self):
+        from types import SimpleNamespace
+        entity = SimpleNamespace(attributes={"state": "draft"})
+        interpreter = MagicMock(entities={"e": entity}, last_transition_event=None)
+
+        def transition(*args, **kwargs):
+            entity.attributes["state"] = "approved"
+            interpreter.last_transition_event = {"outcome": "committed"}
+            return True, []
+
+        interpreter.transition_entity.side_effect = transition
+        self.db.updated_rows = 0
+        msg = self.message({"intent": dict(BASE_INTENT, payload={"entityId": "e", "transitionId": "t"})})
+        with patch.object(wqr, "_HYDRATED_INTERPRETER", interpreter):
+            await self.consume(msg)
+        interpreter.transition_entity.assert_called_once()
+        self.assertEqual(self.db.transactions, ["begin", "rollback"])
+        self.assertEqual(entity.attributes, {"state": "draft"})
+        self.assertIsNone(interpreter.last_transition_event)
+        self.assertEqual(len(self.db.outbox), 1)  # Attempted before the failing UPDATE.
+        msg.nak.assert_awaited_once()
+        msg.ack.assert_not_awaited()
+        self.nc.publish.assert_not_awaited()
+
     async def test_invalid_entries_terminate_without_redelivery(self):
         messages = [self.message(entry) for entry in (b"{", {}, {"intent": {}})]
         await self.consume(*messages)
@@ -510,10 +573,8 @@ class TestStagingTableAssert(unittest.TestCase):
             db.applied_table_exists = False
             intent = dict(BASE_INTENT)
             intent["writeId"] = "tr-missing"
-            ok, detail = wqr._apply(intent, db)
-        self.assertFalse(ok, "absent canonical surface must refuse to apply")
-        self.assertIn("write_queue_applied", detail)
-        self.assertIn("self-provision", detail)
+            with self.assertRaisesRegex(RuntimeError, "write_queue_applied.*self-provision"):
+                wqr._apply(intent, db)
         self.assertEqual(db.applied, [], "no staging insert when the surface is absent")
 
     def test_present_table_stages_normally(self):
