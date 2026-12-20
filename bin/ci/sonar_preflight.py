@@ -20,7 +20,7 @@ pre-preflight workflow: the scan runs and the quality gate still fails the
 job for real code problems. Only unreachability is downgraded to green —
 never a red quality gate, never an auth failure.
 
-Probe layers (all three must pass for "ready"):
+Probe layers (all four must pass for "ready"):
   1. DNS:      socket.getaddrinfo on the host
   2. TCP:      connect to host:port with a short timeout
   3. HTTP:     GET {host_url}/api/system/status (SonarQube liveness and
@@ -31,6 +31,14 @@ Probe layers (all three must pass for "ready"):
                a server still coming up, which cannot accept a scan. A 200
                whose body is unreadable, not JSON, or has no "status" is
                also not-ready — the gate fails toward skipping.
+  4. HTTP:     authenticated GET {host_url}/api/settings/values.protobuf
+               using HTTP Basic auth with SONAR_TOKEN as username and an
+               empty password. Require HTTP 200 and a non-empty body. This
+               is the endpoint that returned HTTP 500 during the 2026-12-20
+               SonarQube database outage while /api/system/status still said
+               UP; probing it catches that server-side failure before the
+               scan starts. A missing token or 401/403 is a configuration/auth
+               problem; 5xx or network failures are reported honestly.
 
 Why readiness and not just reachability (2026-11-26): the actions runner is
 started by systemd before SonarQube finishes booting, so after any reboot the
@@ -54,6 +62,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import socket
@@ -71,6 +80,7 @@ TCP_TIMEOUT = 3.0
 HTTP_TIMEOUT = 5.0
 
 STATUS_PATH = "/api/system/status"
+SETTINGS_PATH = "/api/settings/values.protobuf"
 
 #: The only value of the status body's "status" field that means "ready to
 #: scan". STARTING/DOWN/MAINTENANCE (and anything unrecognized) do not.
@@ -122,7 +132,70 @@ def _read_reported_status(resp) -> tuple[str | None, str]:
     return status.strip().upper(), ""
 
 
-def probe_sonar(host_url: str) -> tuple[bool, str]:
+def _basic_auth_header(token: str) -> str:
+    """Build the HTTP Basic header SonarQube accepts for a token.
+
+    SonarQube treats the token as the username with an empty password.
+    The caller must never log the returned header or the token.
+    """
+    return "Basic " + base64.b64encode(f"{token}:".encode("utf-8")).decode("ascii")
+
+
+def probe_settings(host_url: str, token: str | None) -> tuple[bool, str]:
+    """Probe the authenticated settings endpoint used by a real scan.
+
+    Returns (ready, reason). Never includes the token in the reason.
+    """
+    settings_url = host_url.rstrip("/") + SETTINGS_PATH
+    if not token:
+        return (
+            False,
+            f"SonarQube settings endpoint at {settings_url} cannot be authenticated: "
+            "SONAR_TOKEN is not set (configuration/auth problem)",
+        )
+    try:
+        req = urllib.request.Request(
+            settings_url,
+            headers={"Authorization": _basic_auth_header(token)},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            if resp.status != 200:
+                return (
+                    False,
+                    f"SonarQube settings endpoint returned HTTP {resp.status} at {settings_url}",
+                )
+            try:
+                body = resp.read()
+            except Exception as exc:  # noqa: BLE001 - probe must never crash the job
+                return (
+                    False,
+                    f"SonarQube settings endpoint body at {settings_url} could not be read: {exc!r}",
+                )
+            if not body:
+                return (
+                    False,
+                    f"SonarQube settings endpoint returned an empty body at {settings_url}",
+                )
+            return True, f"settings endpoint OK at {settings_url}"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return (
+                False,
+                f"SonarQube settings endpoint at {settings_url} rejected authentication "
+                f"(HTTP {exc.code}) — configuration/auth problem: verify SONAR_TOKEN",
+            )
+        return (
+            False,
+            f"SonarQube settings endpoint answered HTTP {exc.code} at {settings_url}",
+        )
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        return False, f"HTTP settings check failed for {settings_url}: {exc}"
+    except Exception as exc:  # noqa: BLE001 - probe must never crash the job
+        return False, f"unexpected pre-flight error checking {settings_url}: {exc!r}"
+
+
+def probe_sonar(host_url: str, token: str | None = None) -> tuple[bool, str]:
     """Return (ready, reason) for the SonarQube server at host_url.
 
     reason is always a human-readable one-liner suitable for the workflow
@@ -185,7 +258,12 @@ def probe_sonar(host_url: str) -> tuple[bool, str]:
             f"SonarQube at {host_url} reports status {reported}, not UP "
             f"(still starting, or not serving scans yet)",
         )
-    return True, f"SonarQube reachable at {host_url} (status UP)"
+
+    # Layer 4: authenticated settings endpoint (catches DB/settings 500s)
+    settings_ready, settings_reason = probe_settings(host_url, token)
+    if not settings_ready:
+        return False, settings_reason
+    return True, f"SonarQube reachable at {host_url} (status UP; {settings_reason})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -207,7 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_USAGE
 
-    ready, reason = probe_sonar(host_url)
+    token = os.environ.get("SONAR_TOKEN")
+    ready, reason = probe_sonar(host_url, token)
     print(f"sonar-preflight: {reason}")
     if not ready:
         # GitHub workflow-command warning annotation: shows on the PR, does

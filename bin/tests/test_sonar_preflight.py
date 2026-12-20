@@ -33,6 +33,7 @@ Run:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -125,43 +126,165 @@ class ProbeTcpLayerTest(unittest.TestCase):
 
 
 class ProbeHttpLayerTest(unittest.TestCase):
-    def _http_ctx(self, status=200, exc=None, body=b'{"status":"UP"}', read_exc=None):
-        """Patch create_connection to succeed and urlopen to yield/exc."""
-        if exc is not None:
-            opener = mock.Mock(side_effect=exc)
-        else:
-            resp = mock.Mock()
-            resp.status = status
-            resp.read = (
-                mock.Mock(return_value=body)
-                if read_exc is None
-                else mock.Mock(side_effect=read_exc)
-            )
-            resp.__enter__ = mock.Mock(return_value=resp)
-            resp.__exit__ = mock.Mock(return_value=False)
-            opener = mock.Mock(return_value=resp)
+    TOKEN = "test-sonar-token"
+    SETTINGS_BODY = b"sonar.forceAuthentication=true\n"
 
+    def _make_response(self, status=200, body=b'{"status":"UP"}', read_exc=None):
+        resp = mock.Mock()
+        resp.status = status
+        resp.read = (
+            mock.Mock(return_value=body)
+            if read_exc is None
+            else mock.Mock(side_effect=read_exc)
+        )
+        resp.__enter__ = mock.Mock(return_value=resp)
+        resp.__exit__ = mock.Mock(return_value=False)
+        return resp
+
+    def _http_ctx(
+        self,
+        status=200,
+        exc=None,
+        body=b'{"status":"UP"}',
+        read_exc=None,
+        settings_status=200,
+        settings_exc=None,
+        settings_body=SETTINGS_BODY,
+        settings_read_exc=None,
+        captured=None,
+    ):
+        """Patch create_connection to succeed and urlopen to serve status/settings."""
+
+        def _urlopen(req, timeout=None):
+            url = getattr(req, "full_url", str(req))
+            if captured is not None:
+                captured.append(req)
+            if url.endswith(pf.SETTINGS_PATH):
+                if settings_exc is not None:
+                    raise settings_exc
+                return self._make_response(
+                    status=settings_status,
+                    body=settings_body,
+                    read_exc=settings_read_exc,
+                )
+            if exc is not None:
+                raise exc
+            return self._make_response(status=status, body=body, read_exc=read_exc)
+
+        opener = mock.Mock(side_effect=_urlopen)
         ctx = mock.patch.object(pf.socket, "getaddrinfo"), mock.patch.object(
             pf.socket, "create_connection"
         ), mock.patch.object(pf.urllib.request, "urlopen", opener)
         return ctx
 
-    def _probe(self, **kwargs):
+    def _probe(self, token=TOKEN, **kwargs):
         with contextlib.ExitStack() as stack:
             for cm in self._http_ctx(**kwargs):
                 stack.enter_context(cm)
-            return pf.probe_sonar("http://vanadium:9000")
+            return pf.probe_sonar("http://vanadium:9000", token)
 
     def test_status_200_ready(self):
-        with contextlib.ExitStack() as stack:
-            for cm in self._http_ctx(status=200):
-                stack.enter_context(cm)
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
+        ready, reason = self._probe()
         self.assertTrue(ready)
         self.assertIn("reachable", reason)
         # readiness is named in the reason, not just the HTTP code
         self.assertTrue(reason.startswith("SonarQube"))
         self.assertIn("status UP", reason)
+        self.assertIn("settings endpoint OK", reason)
+
+    def test_settings_request_uses_basic_auth_and_never_leaks_token(self):
+        captured = []
+        ready, reason = self._probe(captured=captured)
+        self.assertTrue(ready)
+        self.assertNotIn(self.TOKEN, reason)
+        settings_reqs = [
+            req for req in captured if req.full_url.endswith(pf.SETTINGS_PATH)
+        ]
+        self.assertEqual(len(settings_reqs), 1)
+        self.assertEqual(
+            settings_reqs[0].get_header("Authorization"),
+            pf._basic_auth_header(self.TOKEN),
+        )
+
+    def test_basic_auth_header_encodes_token_as_username(self):
+        header = pf._basic_auth_header("abc:123")
+        self.assertTrue(header.startswith("Basic "))
+        decoded = base64.b64decode(header.split(" ", 1)[1]).decode("utf-8")
+        self.assertEqual(decoded, "abc:123:")
+
+    def test_settings_500_not_ready(self):
+        err = urllib.error.HTTPError(
+            "http://vanadium:9000" + pf.SETTINGS_PATH,
+            500,
+            "internal server error",
+            {},
+            io.BytesIO(b""),
+        )
+        ready, reason = self._probe(settings_exc=err)
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("500", reason)
+
+    def test_settings_401_not_ready_config_auth_problem(self):
+        err = urllib.error.HTTPError(
+            "http://vanadium:9000" + pf.SETTINGS_PATH,
+            401,
+            "unauthorized",
+            {},
+            io.BytesIO(b""),
+        )
+        ready, reason = self._probe(settings_exc=err)
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("401", reason)
+        self.assertIn("configuration/auth problem", reason)
+        self.assertIn("SONAR_TOKEN", reason)
+        self.assertNotIn(self.TOKEN, reason)
+
+    def test_settings_403_not_ready_config_auth_problem(self):
+        err = urllib.error.HTTPError(
+            "http://vanadium:9000" + pf.SETTINGS_PATH,
+            403,
+            "forbidden",
+            {},
+            io.BytesIO(b""),
+        )
+        ready, reason = self._probe(settings_exc=err)
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("403", reason)
+        self.assertIn("configuration/auth problem", reason)
+
+    def test_settings_missing_token_not_ready(self):
+        ready, reason = self._probe(token=None)
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("SONAR_TOKEN", reason)
+        self.assertIn("configuration/auth problem", reason)
+
+    def test_settings_timeout_not_ready(self):
+        ready, reason = self._probe(settings_exc=TimeoutError("timed out"))
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("HTTP settings check failed", reason)
+
+    def test_settings_empty_body_not_ready(self):
+        ready, reason = self._probe(settings_body=b"")
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("empty body", reason)
+
+    def test_settings_unreadable_body_not_ready(self):
+        ready, reason = self._probe(settings_read_exc=OSError("connection reset"))
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("could not be read", reason)
+
+    def test_settings_non_200_response_not_ready(self):
+        ready, reason = self._probe(settings_status=502)
+        self.assertFalse(ready)
+        self.assertIn(pf.SETTINGS_PATH, reason)
+        self.assertIn("502", reason)
 
     def test_status_200_but_starting_is_not_ready(self):
         """The measured post-reboot body: 200, still booting."""
@@ -265,6 +388,35 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(probe.call_args[0][0], "http://env-host:9000")
         self.assertNotIn("::warning::", out)
 
+    def test_env_token_passed_to_probe_and_not_printed(self):
+        token = "super-secret-sonar-token"
+        with mock.patch.object(
+            pf, "probe_sonar", return_value=(True, "ok (probe stub)")
+        ) as probe:
+            code, out, _ = self._run_cli(
+                [],
+                env={
+                    "SONAR_HOST_URL": "http://env-host:9000",
+                    "SONAR_TOKEN": token,
+                },
+            )
+        self.assertEqual(code, pf.EXIT_READY)
+        self.assertEqual(probe.call_args[0][1], token)
+        self.assertNotIn(token, out)
+
+    def test_cli_missing_token_exit_2_with_warning_annotation(self):
+        ctx = ProbeHttpLayerTest()._http_ctx()
+        with contextlib.ExitStack() as stack:
+            for cm in ctx:
+                stack.enter_context(cm)
+            code, out, _ = self._run_cli(
+                ["--host-url", "http://vanadium:9000"], env={}
+            )
+        self.assertEqual(code, pf.EXIT_NOT_READY)
+        self.assertIn("::warning::sonar skipped", out)
+        self.assertIn(pf.SETTINGS_PATH, out)
+        self.assertIn("SONAR_TOKEN", out)
+
     def test_cli_flag_overrides_env(self):
         with mock.patch.object(
             pf, "probe_sonar", return_value=(True, "ok (probe stub)")
@@ -321,7 +473,8 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertIn(
             "id: sonar-preflight\n"
             "        env:\n"
-            "          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}",
+            "          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}\n"
+            "          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}",
             wf,
         )
         # The scan must NOT set sonar.projectVersion. Setting it makes the

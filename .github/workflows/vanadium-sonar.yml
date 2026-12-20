@@ -49,6 +49,7 @@ jobs:
         id: sonar-preflight
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         # DBA resilience fix (record f8b7f689): the job runs on label
         # [self-hosted, Linux]; when the vanadium runner is offline
         # (laptop off the home network) the titanium runner picks it up,
@@ -57,7 +58,8 @@ jobs:
         # PR and on main. The preflight must receive SONAR_HOST_URL just like
         # the scan step; otherwise the probe reports a workflow-contract error
         # and silently skips all coverage/scanner work even on the home LAN.
-        # The probe checks DNS, TCP, and the SonarQube liveness endpoint.
+        # The probe checks DNS, TCP, the SonarQube liveness endpoint, and the
+        # authenticated settings endpoint used by a real scan.
         # NOT READY -> ::warning:: annotation and every
         # scan step below is skipped (job green). Reachable -> proceed
         # exactly as before; the quality gate still fails real problems.
