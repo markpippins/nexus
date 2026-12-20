@@ -1,0 +1,72 @@
+{
+  "targetHost": "localhost",
+  "twinHealthPaths": {
+    "timeclock": "/healthz",
+    "peb-kernel": "/healthz",
+    "resolution": "/api/meta"
+  },
+  "entries": [
+    {
+      "name": "terrain",
+      "port": 8084,
+      "kind": "application",
+      "probeScope": "http",
+      "healthPath": "/api/v1/platform/health",
+      "metadata": { "owner": "terrain" }
+    },
+    {
+      "name": "service-registry",
+      "port": 8085,
+      "kind": "application",
+      "probeScope": "http",
+      "healthPath": "/actuator/health",
+      "metadata": { "owner": "service-registry" }
+    },
+    {
+      "name": "broker-gateway",
+      "port": 8081,
+      "kind": "application",
+      "probeScope": "http",
+      "healthPath": "/actuator/health"
+    },
+    {
+      "name": "role-memory-srv",
+      "port": 3500,
+      "kind": "application",
+      "probeScope": "http",
+      "healthPath": "/health"
+    },
+    {
+      "name": "nebula-mcp",
+      "kind": "mcp_server",
+      "probeScope": "host",
+      "healthCmd": "systemctl --user is-active nebula-mcp.service"
+    },
+    {
+      "name": "terrain-mcp",
+      "kind": "mcp_server",
+      "probeScope": "host",
+      "healthCmd": "systemctl --user is-active terrain-mcp.service"
+    },
+    {
+      "name": "wrp-bridge-daemon",
+      "kind": "application",
+      "probeScope": "host",
+      "healthCmd": "systemctl --user is-active wrp-bridge-daemon.service"
+    },
+    {
+      "name": "redis",
+      "port": 6379,
+      "kind": "infrastructure",
+      "probeScope": "host",
+      "healthCmd": "docker exec atomic-redis-dev redis-cli ping | grep -q PONG"
+    },
+    {
+      "name": "mongodb",
+      "port": 27017,
+      "kind": "infrastructure",
+      "probeScope": "host",
+      "healthCmd": "docker exec atomic-mongodb mongo --eval 'db.runCommand({ping:1})' --quiet 2>/dev/null | grep -q ok"
+    }
+  ]
+}

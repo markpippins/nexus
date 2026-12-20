@@ -29,6 +29,13 @@ infra:
     readme_gate: "`typespec/v1/nexus-broker/typescript/` (known drift)"
     readme_status: "partial cutovers"
     map_row: "| 4080 | `nexus-broker` worker tier (`worker.harness`, `worker.pty`, `worker.execution`, `keychain-snapshot`) | `broker` | `harness-srv :3420`, `execution-srv :3110`, `pty-srv :3121` (**retired M3** → `worker.pty-transport` WS `:3130`) | ONLINE — partial cutovers |"
+  - port: 4102
+    name: "mesh-registry"
+    namespace: "mesh-registry"
+    readme_counterpart: "— (new platform service; no incumbent)"
+    readme_gate: "`typespec/v1/mesh-registry/typescript/` + own `openapi.yaml` via `tools/api-docs/check_drift.py`"
+    readme_status: "shadow-mode app implemented; writes disabled by default; no production cutover"
+    map_row: "| 4102 | `mesh-registry` (`mesh.*` broker actions + `api` gateway) | `mesh-registry` | — (no incumbent; replaces bin-only mesh/registry scripts capability-by-capability) | SHADOW — implemented under architect ruling 42da3426, writes off by default, **not cut over** |"
 
 canary:
   - port: 4100
