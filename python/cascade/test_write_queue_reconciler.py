@@ -9,10 +9,11 @@ Covers the pure classification/parsing logic of write_queue_reconciler.py
   - clean entries classify as result (safe to apply)
   - _apply records to the applied table (idempotent on writeId)
 """
+import json
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -27,6 +28,7 @@ class FakeDb:
         self.outbox = []
         self.updates = []
         self.last_sql = ""
+        self.replay_row = (None, None, False, None, None)
         # Pre-existence verdict for the reconciler's to_regclass assert
         # (True = canonical DDL provisioned the staging table).
         self.applied_table_exists = True
@@ -57,9 +59,12 @@ class FakeCursor:
         if "UPDATE" in sql and "write_queue_applied" in sql:
             self.db.updates.append(params)
 
+    def close(self):
+        pass
+
     def fetchone(self):
-        # The staging pre-existence assert (to_regclass) is the only SELECT
-        # the staging path issues; everything else gets the legacy ("0",).
+        if "AS same_intent" in self.db.last_sql:
+            return self.db.replay_row
         if "to_regclass" in self.db.last_sql:
             return ("t",) if self.db.applied_table_exists else (None,)
         return ("0",)
@@ -150,6 +155,71 @@ class TestClassify(unittest.TestCase):
                 self.assertEqual(outcome, wqr.STALE_VERSION)
             finally:
                 wqr._current_target_version = orig
+
+
+class TestDurableReplay(unittest.TestCase):
+    def test_no_subscription_without_durable_database(self):
+        import asyncio
+
+        postgres, nats = MagicMock(), MagicMock()
+        postgres.connect.side_effect = ConnectionError("postgres offline")
+        with patch.dict(sys.modules, {"psycopg2": postgres, "nats": nats,
+                                      "nats.js": MagicMock(), "nats.js.api": MagicMock()}):
+            with self.assertRaisesRegex(ConnectionError, "postgres offline"):
+                asyncio.run(wqr.run_reconciler())
+        nats.connect.assert_not_called()
+
+    def test_terminal_decisions_are_duplicates_after_restart(self):
+        with _Ctx():
+            db = FakeDb()
+            for decision in ("committed", "refused", "rejected"):
+                with self.subTest(decision=decision):
+                    db.replay_row = ("tr-1", decision, True, "transition_entity", decision)
+                    outcome, detail = wqr._classify(BASE_INTENT, db, "tr-1")
+                    self.assertEqual(outcome, wqr.DUPLICATE_SUBMISSION)
+                    self.assertIn(decision, detail)
+
+    def test_different_content_wins_over_seen_cache(self):
+        with _Ctx():
+            db = FakeDb()
+            wqr._remember("tr-1")
+            db.replay_row = ("tr-1", "refused", False, "transition_entity", "refused")
+            for fields in ({"verb": "other"}, {"target": "other"}, {"payload": {"changed": True}}):
+                outcome, _ = wqr._classify(dict(BASE_INTENT, **fields), db, "tr-1")
+                self.assertEqual(outcome, wqr.CONFLICTING_MUTATION)
+
+    def test_pending_without_event_bypasses_cache(self):
+        with _Ctx():
+            db = FakeDb()
+            db.replay_row = ("tr-1", "pending", True, None, None)
+            wqr._remember("tr-1")
+            intent = dict(BASE_INTENT, baseVersion=None)
+            self.assertEqual(wqr._classify(intent, db, "tr-1")[0], wqr.RESULT)
+
+    def test_inconsistent_evidence_cannot_trigger_a_second_decision(self):
+        with _Ctx():
+            db = FakeDb()
+            for row in [
+                ("tr-1", "pending", True, "transition_entity", "refused"),
+                ("tr-1", "committed", True, None, None),
+                (None, None, False, "transition_entity", "refused"),
+                ("tr-1", "refused", True, "transition_entity", "committed"),
+                ("tr-1", "refused", True, "other", "refused"),
+            ]:
+                with self.subTest(row=row):
+                    db.replay_row = row
+                    self.assertEqual(wqr._classify(BASE_INTENT, db, "tr-1")[0], wqr.CONFLICTING_MUTATION)
+
+    def test_capability_precedes_lookup_and_errors_reach_nak_handler(self):
+        with _Ctx():
+            db = MagicMock()
+            db.cursor.return_value.execute.side_effect = RuntimeError("lookup failed")
+            denied = dict(BASE_INTENT, requiredCapability="other")
+            self.assertEqual(wqr._classify(denied, db, "tr-1")[0], wqr.MISSING_CAPABILITY)
+            db.cursor.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+                wqr._classify(BASE_INTENT, db, "tr-1")
+            db.cursor.return_value.close.assert_called_once()
 
 
 class TestApply(unittest.TestCase):
@@ -333,6 +403,96 @@ class TestHydration(unittest.TestCase):
         self.assertIn("refused", detail)
         self.assertEqual(len(db.outbox), 1, "refusal KeychainEvent durably recorded")
         self.assertEqual(db.outbox[0][3], "refused")
+
+
+class TestSubscriber(unittest.IsolatedAsyncioTestCase):
+    """Drive the real subscription callback with offline transports."""
+
+    def setUp(self):
+        self.db = FakeDb()
+        self.pg = MagicMock()
+        self.pg.connect.return_value = self.db
+        self.nc = AsyncMock()
+        self.js = AsyncMock()
+        self.nc.jetstream = MagicMock(return_value=self.js)
+        self.nats = MagicMock(connect=AsyncMock(return_value=self.nc))
+        self.api = MagicMock()
+
+    @staticmethod
+    def message(entry):
+        raw = entry if isinstance(entry, bytes) else json.dumps(entry).encode()
+        return AsyncMock(data=raw, subject=wqr.SUBJECT)
+
+    async def consume(self, *messages):
+        async def deliver():
+            for msg in messages:
+                await self.js.subscribe.await_args.kwargs["cb"](msg)
+
+        drivers = {"psycopg2": self.pg, "nats": self.nats, "nats.js.api": self.api}
+        with _Ctx(), patch.dict(sys.modules, drivers), patch.object(wqr, "hydrate_interpreter"), \
+                patch.object(wqr, "_shutdown", AsyncMock(wait=AsyncMock(side_effect=deliver))):
+            await wqr.run_reconciler()
+        self.assertTrue(self.js.subscribe.await_args.kwargs["manual_ack"])
+        self.assertEqual(self.api.ConsumerConfig.call_args.kwargs["ack_policy"], self.api.AckPolicy.EXPLICIT)
+        self.js.subscribe.return_value.unsubscribe.assert_awaited_once()
+        self.nc.drain.assert_awaited_once()
+
+    def published(self):
+        return [json.loads(call.args[1])["payload"] for call in self.nc.publish.await_args_list]
+
+    async def test_database_required_before_subscription(self):
+        self.pg.connect.side_effect = ConnectionError("offline")
+        with self.assertRaises(ConnectionError):
+            await self.consume()
+        self.nats.connect.assert_not_awaited()
+
+    async def test_lookup_failure_naks_then_redelivery_acks_durable_decision(self):
+        self.db.replay_row = ("tr-1", "refused", True, "transition_entity", "refused")
+        failed, retried = [self.message({"intent": BASE_INTENT}) for _ in range(2)]
+        with patch.object(self.db, "cursor", side_effect=[ConnectionError("lookup"), FakeCursor(self.db)]), \
+                patch.object(wqr, "_apply") as apply:
+            await self.consume(failed, retried)
+        failed.nak.assert_awaited_once()
+        failed.ack.assert_not_awaited()
+        retried.ack.assert_awaited_once()
+        retried.nak.assert_not_awaited()
+        apply.assert_not_called()
+        self.assertEqual([p["outcome"] for p in self.published()], [wqr.DUPLICATE_SUBMISSION])
+        self.assertIsNone(self.published()[0]["producedEventId"])
+
+    async def test_conflict_acknowledged_without_mutation(self):
+        self.db.replay_row = ("tr-1", "committed", False, "transition_entity", "committed")
+        msg = self.message({"intent": BASE_INTENT})
+        with patch.object(wqr, "_apply") as apply:
+            await self.consume(msg)
+        apply.assert_not_called()
+        msg.ack.assert_awaited_once()
+        self.assertEqual(self.published()[0]["outcome"], wqr.CONFLICTING_MUTATION)
+
+    async def test_correlated_pending_delivery_uses_same_staging_and_outbox_key(self):
+        self.js.consumer_info.side_effect = LookupError("new durable")
+        self.db.replay_row = ("corr", "pending", True, None, None)
+        intent = dict(BASE_INTENT, writeId=None, payload={"entityId": "e", "transitionId": "t"})
+        msg = self.message({"payload": {"intent": intent, "correlationId": "corr"}})
+        with patch.object(wqr, "_get_interpreter") as factory:
+            factory.return_value.transition_entity.return_value = (False, [])
+            factory.return_value.last_transition_event = {"outcome": "refused"}
+            await self.consume(msg)
+        msg.ack.assert_awaited_once()
+        self.assertEqual(self.db.applied[0][0], "corr")
+        self.assertEqual(self.db.outbox[0][1], "corr")
+        event, = self.published()
+        self.assertEqual((event["outcome"], event["writeId"], event["producedEventId"]),
+                         (wqr.RESULT, "corr", "corr"))
+
+    async def test_invalid_entries_terminate_without_redelivery(self):
+        messages = [self.message(entry) for entry in (b"{", {}, {"intent": {}})]
+        await self.consume(*messages)
+        for msg in messages:
+            msg.term.assert_awaited_once()
+            msg.ack.assert_not_awaited()
+            msg.nak.assert_not_awaited()
+        self.nc.publish.assert_not_awaited()
 
 
 class TestStagingTableAssert(unittest.TestCase):
