@@ -28,6 +28,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
@@ -299,7 +300,7 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
             "Resume with these dependency answers as evidence. Do not repeat resolved questions.",
             json.dumps(ctx["assistance_answers"], sort_keys=True),
         ])
-    if ctx.get("source_outcome_type") == "blocked":
+    if ctx.get("source_outcome_type") == "blocked" and ctx.get("source_work_request_id"):
         lines.append(f"Assistance for WorkRequest {ctx['source_work_request_id']}.")
         if role == "architect":
             lines.append(f"Subject revision: {ctx.get('subject_revision_id') or 'unversioned'}. "
@@ -370,10 +371,25 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
     ])
     if description:
         lines.extend(["", "Description:", description])
+    # V243 only resumes a blocked parent on a structured Reviewer answer.
+    review_assistance = (
+        role == "reviewer"
+        and request_kind == "attestation"
+        and ctx.get("source_outcome_type") == "blocked"
+        and bool(source_outcome_id)
+        and bool(ctx.get("source_work_request_id"))
+    )
+    evidence_template = "<json object>"
+    if review_assistance:
+        evidence_sample.update({
+            "disposition": "<resolved|unresolved>",
+            "result": "<conclusion and supporting evidence>",
+        })
+        evidence_template = json.dumps(evidence_sample, sort_keys=True)
     outcome_command = (
         f"  python3 bin/workrequest-outcome.py --request-id {request_id} "
         f"--claim-id {claim_id} --outcome-type <completed|blocked|failed> "
-        "--summary \"<short result>\" --evidence-json '<json object>'"
+        f"--summary \"<short result>\" --evidence-json {shlex.quote(evidence_template)}"
     )
     if suggested_role:
         outcome_command += f" --suggested-role {suggested_role}"
@@ -402,7 +418,13 @@ def build_prompt(role: str, claim: dict, task: dict[str, Any] | None = None) -> 
                 + " and a specific question in evidence JSON under question. "
                 "The lane will wait for the answer."
             )
-    if evidence_sample:
+    if review_assistance:
+        lines.append(
+            "- Set disposition in --evidence-json to resolved only if the evidence "
+            "clears the dependency. Otherwise use unresolved. A summary alone "
+            "cannot release the parent. Summarize the supporting evidence in result."
+        )
+    if list_url or detail_url:
         lines.extend([
             "- Evidence JSON MUST be one JSON object with these exact keys and actual values (replace angle-bracket placeholders):",
             "  " + json.dumps(evidence_sample, sort_keys=True),
