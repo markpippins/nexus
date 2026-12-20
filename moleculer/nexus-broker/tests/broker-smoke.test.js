@@ -250,6 +250,23 @@ test('GET /api/workers/harness health action responds', async () => {
   assert.equal(body.status, 'ok')
 })
 
+test('GET /api/workers/harness/health alias answers the same action', async () => {
+  const [bare, alias] = await Promise.all([
+    fetch(`${BASE}/workers/harness`),
+    fetch(`${BASE}/workers/harness/health`),
+  ])
+  assert.equal(alias.status, 200)
+  const aliasBody = await alias.json()
+  // The alias must not fork the contract: same status/DB fields as the
+  // bare route, so a health probe on either path means the same thing.
+  assert.equal(aliasBody.status, 'ok')
+  assert.equal(aliasBody.db, true)
+  assert.ok(Number.isInteger(aliasBody.active_sessions))
+  const bareBody = await bare.json()
+  assert.equal(aliasBody.status, bareBody.status)
+  assert.equal(aliasBody.db, bareBody.db)
+})
+
 test('GET /api/keychain-snapshot/status exposes the event-driven D6 contract', async () => {
   const res = await fetch(`${BASE}/keychain-snapshot/status`)
   assert.equal(res.status, 200)
