@@ -664,6 +664,7 @@ process.on('uncaughtException', (err: Error & { code?: string }) => {
 app.post("/run", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
+  let reserved = false;
 
   try {
     const {
@@ -761,6 +762,19 @@ app.post("/run", async (req, res) => {
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || resolved.role;
     const effectiveModel = resolved.model?.opencode_model_id;
+
+    if (!resolveOnly) {
+      const decision = await checkCapacityAdmission({
+        role: resolved.role, providerModel: effectiveModel ?? null,
+        reservation: { jobId, harnessId: effectiveHarnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+      });
+      if (!decision.ok) {
+        return res.status(decision.status).json({
+          job_id: jobId, error: decision.code, outcome: decision.outcome, admission: decision,
+        });
+      }
+      reserved = true;
+    }
 
     await log(
       "info",
@@ -992,6 +1006,14 @@ app.post("/run", async (req, res) => {
     // Clean up prompt file
     await unlink(promptFile).catch(() => {});
 
+    if (reserved) {
+      await safeRecordJobFinish({
+        job_id: jobId, state: exitCode === 0 ? "completed" : "failed",
+        model_used: modelUsed || null, exit_code: exitCode,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+      reserved = false;
+    }
     // 6. Emit harness.completed event
     await emitEvent({
       event_type: exitCode === 0 ? "harness.completed" : "harness.failed",
@@ -1078,6 +1100,13 @@ app.post("/run", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     // Emit harness.error event
     await emitEvent({
       event_type: "harness.error",
@@ -1160,6 +1189,7 @@ app.post("/resolve-context", async (req, res) => {
 app.post("/run-direct", async (req, res) => {
   const jobId = uuidv4();
   const startTime = Date.now();
+  let reserved = false;
 
   try {
     const {
@@ -1343,6 +1373,10 @@ app.post("/run-direct", async (req, res) => {
       role,
       providerModel: effectiveModel ?? null,
       claimId: subjectClaimId,
+      // A lane claim already occupies its slot. Other launches need one now.
+      ...(!subjectClaimId && {
+        reservation: { jobId, harnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+      }),
     });
     if (!capacityAdmission.ok) {
       await log(
@@ -1379,6 +1413,7 @@ app.post("/run-direct", async (req, res) => {
       });
     }
 
+    reserved = !subjectClaimId;
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
 
@@ -1836,6 +1871,13 @@ app.post("/run-direct", async (req, res) => {
       events: { started: startedEventId },
     });
   } catch (error: any) {
+    if (reserved) {
+      activeSessions.delete(jobId);
+      await safeRecordJobFinish({
+        job_id: jobId, state: "failed", model_used: null, exit_code: 1,
+        duration_ms: Date.now() - startTime, finished_at: new Date().toISOString(),
+      });
+    }
     await emitEvent({
       event_type: "harness.error",
       source: "harness-srv.run-direct",

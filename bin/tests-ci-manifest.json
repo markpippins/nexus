@@ -31,6 +31,7 @@
       "test_v239_workrequest_recursive_budgets.py",
       "test_v240_workrequest_recovery_observability.py",
       "test_v241_workrequest_top_level_guardrails.py",
+      "test_v242_workrequest_capacity_reconciliation.py",
       "test_migration_ledger_drift.py",
       "test_roles_registry_parity.py",
       "test_verify_roles_transitional.py"

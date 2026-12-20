@@ -37,6 +37,7 @@ vi.mock("../job-registry", () => ({
 }));
 
 import app from "../app";
+import { resolveContext } from "../db";
 import { checkCapacityAdmission } from "../capacity-admission";
 import { bindWorkRequestClaim } from "../workrequest-claims";
 import { safeRecordJobStart } from "../job-registry";
@@ -126,4 +127,21 @@ describe("POST /run-direct capacity admission", () => {
     expect(bindMock).toHaveBeenCalledTimes(1);
     expect(recordStartMock).not.toHaveBeenCalled();
   });
+});
+
+
+it("denies Wind execution before any spawn or lifecycle receipt", async () => {
+  vi.mocked(resolveContext).mockResolvedValue({
+    role: "architect", harness_id: "test", model: null, task: {}, prompt: "",
+  } as unknown as Awaited<ReturnType<typeof resolveContext>>);
+  capacityMock.mockResolvedValue({
+    ok: false, status: 429, code: "capacity_denied", outcome: "CAPACITY_DENIED",
+    dimension: "global", dimension_key: "*", reason: "capacity_denied",
+    limit: 1, active: 1, event_id: null,
+  });
+  const result = await request(app).post("/run").send({ wind_task_id: CLAIM_ID, work_dir: "/home/codex/dev/nexus" });
+  expect(result.status).toBe(429);
+  expect(capacityMock).toHaveBeenCalledWith(expect.objectContaining({
+    role: "architect", reservation: expect.objectContaining({ jobId: result.body.job_id }),
+  }));
 });

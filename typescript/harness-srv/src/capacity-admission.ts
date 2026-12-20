@@ -29,8 +29,23 @@ export const CAPACITY_ADMISSION_SQL =
   "FROM resolution.work_request_admission_check(" +
   "$1::text, $2::uuid, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::uuid)";
 
+export const RESERVE_CAPACITY_SQL = `
+  WITH decision AS MATERIALIZED (${CAPACITY_ADMISSION_SQL}),
+  reservation AS (
+    INSERT INTO nebula.harness_jobs
+      (job_id, role, model, harness_id, prompt_file, state, started_at, updated_at)
+    SELECT $11, $1, $3, $12, $13, 'accepted', now(), now()
+    FROM decision WHERE allowed
+    RETURNING job_id
+  )
+  SELECT d.* FROM decision d
+   WHERE NOT d.allowed OR EXISTS (SELECT 1 FROM reservation)
+`;
+
 export interface CapacityAdmissionParams {
   role: string;
+  // Unclaimed launches reserve a durable slot in the decision transaction.
+  reservation?: { jobId: string; harnessId: string; promptFile: string };
   requestId?: string | null;
   providerModel?: string | null;
   campaign?: string | null;
@@ -47,7 +62,7 @@ export type CapacityAdmissionResult =
   | { ok: true }
   | {
       ok: false;
-      status: 429;
+      status: 429 | 503;
       code: "capacity_denied";
       outcome: "CAPACITY_DENIED";
       reason: string;
@@ -77,14 +92,14 @@ export async function checkCapacityAdmission(
   ];
 
   try {
-    const result = await query(CAPACITY_ADMISSION_SQL, values);
+    const reservation = params.reservation;
+    const result = reservation
+      ? await query(RESERVE_CAPACITY_SQL, [
+          ...values, reservation.jobId, reservation.harnessId, reservation.promptFile,
+        ])
+      : await query(CAPACITY_ADMISSION_SQL, values);
     const row = result?.rows?.[0];
-    if (!row) {
-      // No decision row means the authority is unavailable: fail open so a
-      // missing migration cannot take every harness path down. The claim /
-      // role / config gates still apply.
-      return { ok: true };
-    }
+    if (typeof row?.allowed !== "boolean") throw new Error("missing admission decision");
     if (row.allowed === true) {
       return { ok: true };
     }
@@ -100,9 +115,12 @@ export async function checkCapacityAdmission(
       active: row.active_count ?? null,
       event_id: row.event_id ?? null,
     };
-  } catch (err: any) {
-    // Fail open on an availability error in the admission authority; the
-    // database outage will surface in the normal launch path.
-    return { ok: true };
+  } catch {
+    // No launch or retry charge when the capacity authority is unavailable.
+    return {
+      ok: false, status: 503, code: "capacity_denied", outcome: "CAPACITY_DENIED",
+      reason: "admission_unavailable", dimension: null, dimension_key: null,
+      limit: null, active: null, event_id: null,
+    };
   }
 }
