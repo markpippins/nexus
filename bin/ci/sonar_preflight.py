@@ -17,8 +17,9 @@ GitHub ::warning:: annotation, prints a one-line skip reason, and every
 subsequent scan step is skipped via an `if:` on the captured output — the
 job concludes green. When reachable, behavior is byte-identical to the
 pre-preflight workflow: the scan runs and the quality gate still fails the
-job for real code problems. Only unreachability is downgraded to green —
-never a red quality gate, never an auth failure.
+job for real code problems. Only server or network unreachability is
+downgraded to green — never a red quality gate, never a missing or rejected
+SONAR_TOKEN, and never another configuration failure.
 
 Probe layers (all four must pass for "ready"):
   1. DNS:      socket.getaddrinfo on the host
@@ -37,8 +38,10 @@ Probe layers (all four must pass for "ready"):
                is the endpoint that returned HTTP 500 during the 2026-12-20
                SonarQube database outage while /api/system/status still said
                UP; probing it catches that server-side failure before the
-               scan starts. A missing token or 401/403 is a configuration/auth
-               problem; 5xx or network failures are reported honestly.
+               scan starts. A missing or blank token or 401/403 is a
+               configuration/auth failure and fails the job; 5xx or network
+               failures are server/network unreachability and may be skipped
+               green.
 
 Why readiness and not just reachability (2026-11-26): the actions runner is
 started by systemd before SonarQube finishes booting, so after any reboot the
@@ -49,11 +52,13 @@ a code failure. Requiring UP makes the probe wait the boot out instead.
 CLI:
   sonar_preflight.py               # reads SONAR_HOST_URL (required)
   sonar_preflight.py --host-url URL
-Exit codes: 0 = ready (run the scan), 2 = not ready (skip + warn).
-Anything unexpected inside the probe is treated as NOT READY (fail-safe
-toward skipping: a flaky pre-flight must not invent scan failures), except
-missing host-url, which is always a hard error (exit 1) because it means
-the workflow/script contract is broken, not the network.
+Exit codes:
+  0 = ready (run the scan)
+  2 = server/network unreachable (skip green + warning)
+  3 = configuration/auth failure or unexpected probe error (fail the job)
+  1 = usage error / missing SONAR_HOST_URL (fail the job)
+Only exit 2 allows the workflow to skip the scan and stay green. Missing or
+rejected SONAR_TOKEN is a hard configuration/auth failure, never a green skip.
 
 Run:
   python3 -m pytest bin/tests/test_sonar_preflight.py -v
@@ -87,8 +92,50 @@ SETTINGS_PATH = "/api/settings/values.protobuf"
 STATUS_UP = "UP"
 
 EXIT_READY = 0
-EXIT_NOT_READY = 2
 EXIT_USAGE = 1
+EXIT_NOT_READY = 2
+EXIT_CONFIG_ERROR = 3
+
+#: Probe outcomes. OUTCOME_SKIP is the only non-ready outcome that the
+#: workflow may turn into a green skip (server or network unreachability).
+OUTCOME_READY = "ready"
+OUTCOME_SKIP = "skip"
+OUTCOME_FAIL = "fail"
+
+
+class ProbeResult:
+    """Result of a pre-flight probe.
+
+    ``outcome`` distinguishes a green reachability skip from a hard
+    configuration/auth failure. Iteration yields ``(ready, reason)`` for
+    compatibility with callers that unpack the old two-item shape.
+    """
+
+    __slots__ = ("outcome", "reason")
+
+    def __init__(self, outcome: str, reason: str):
+        self.outcome = outcome
+        self.reason = reason
+
+    @property
+    def ready(self) -> bool:
+        return self.outcome == OUTCOME_READY
+
+    def __iter__(self):
+        yield self.ready
+        yield self.reason
+
+
+def _ready(reason: str) -> ProbeResult:
+    return ProbeResult(OUTCOME_READY, reason)
+
+
+def _skip(reason: str) -> ProbeResult:
+    return ProbeResult(OUTCOME_SKIP, reason)
+
+
+def _fail(reason: str) -> ProbeResult:
+    return ProbeResult(OUTCOME_FAIL, reason)
 
 
 def _split_host_port(host_url: str) -> tuple[str, int]:
@@ -141,18 +188,29 @@ def _basic_auth_header(token: str) -> str:
     return "Basic " + base64.b64encode(f"{token}:".encode("utf-8")).decode("ascii")
 
 
-def probe_settings(host_url: str, token: str | None) -> tuple[bool, str]:
+def _settings_url(host_url: str) -> str:
+    return host_url.rstrip("/") + SETTINGS_PATH
+
+
+def _missing_token_result(host_url: str) -> ProbeResult:
+    settings_url = _settings_url(host_url)
+    return _fail(
+        f"SonarQube settings endpoint at {settings_url} cannot be authenticated: "
+        "SONAR_TOKEN is not set (configuration/auth problem)"
+    )
+
+
+def probe_settings(host_url: str, token: str | None) -> ProbeResult:
     """Probe the authenticated settings endpoint used by a real scan.
 
-    Returns (ready, reason). Never includes the token in the reason.
+    Returns a ProbeResult. Missing/rejected credentials are OUTCOME_FAIL
+    (a hard configuration/auth failure). 5xx, network failures, empty or
+    unreadable bodies are OUTCOME_SKIP (server/network unreachability).
+    Never includes the token in the reason.
     """
-    settings_url = host_url.rstrip("/") + SETTINGS_PATH
-    if not token:
-        return (
-            False,
-            f"SonarQube settings endpoint at {settings_url} cannot be authenticated: "
-            "SONAR_TOKEN is not set (configuration/auth problem)",
-        )
+    settings_url = _settings_url(host_url)
+    if not token or not token.strip():
+        return _missing_token_result(host_url)
     try:
         req = urllib.request.Request(
             settings_url,
@@ -161,66 +219,79 @@ def probe_settings(host_url: str, token: str | None) -> tuple[bool, str]:
         )
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
             if resp.status != 200:
-                return (
-                    False,
-                    f"SonarQube settings endpoint returned HTTP {resp.status} at {settings_url}",
+                reason = (
+                    f"SonarQube settings endpoint returned HTTP {resp.status} "
+                    f"at {settings_url}"
                 )
+                if resp.status in (401, 403):
+                    return _fail(
+                        reason
+                        + " — configuration/auth problem: verify SONAR_TOKEN"
+                    )
+                if 400 <= resp.status < 500:
+                    return _fail(reason)
+                return _skip(reason)
             try:
                 body = resp.read()
             except Exception as exc:  # noqa: BLE001 - probe must never crash the job
-                return (
-                    False,
-                    f"SonarQube settings endpoint body at {settings_url} could not be read: {exc!r}",
+                return _skip(
+                    f"SonarQube settings endpoint body at {settings_url} "
+                    f"could not be read: {exc!r}"
                 )
             if not body:
-                return (
-                    False,
-                    f"SonarQube settings endpoint returned an empty body at {settings_url}",
+                return _skip(
+                    f"SonarQube settings endpoint returned an empty body at {settings_url}"
                 )
-            return True, f"settings endpoint OK at {settings_url}"
+            return _ready(f"settings endpoint OK at {settings_url}")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            return (
-                False,
+            return _fail(
                 f"SonarQube settings endpoint at {settings_url} rejected authentication "
-                f"(HTTP {exc.code}) — configuration/auth problem: verify SONAR_TOKEN",
+                f"(HTTP {exc.code}) — configuration/auth problem: verify SONAR_TOKEN"
             )
-        return (
-            False,
-            f"SonarQube settings endpoint answered HTTP {exc.code} at {settings_url}",
+        reason = (
+            f"SonarQube settings endpoint answered HTTP {exc.code} at {settings_url}"
         )
+        if 500 <= exc.code < 600:
+            return _skip(reason)
+        return _fail(reason)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return False, f"HTTP settings check failed for {settings_url}: {exc}"
+        return _skip(f"HTTP settings check failed for {settings_url}: {exc}")
     except Exception as exc:  # noqa: BLE001 - probe must never crash the job
-        return False, f"unexpected pre-flight error checking {settings_url}: {exc!r}"
+        return _fail(f"unexpected pre-flight error checking {settings_url}: {exc!r}")
 
 
-def probe_sonar(host_url: str, token: str | None = None) -> tuple[bool, str]:
-    """Return (ready, reason) for the SonarQube server at host_url.
+def probe_sonar(host_url: str, token: str | None = None) -> ProbeResult:
+    """Return a ProbeResult for the SonarQube server at host_url.
 
     reason is always a human-readable one-liner suitable for the workflow
     annotation. Never raises: unexpected conditions are reported as
-    not-ready with the exception text embedded (fail-safe toward skip).
+    OUTCOME_FAIL (not a green skip) with the exception text embedded.
     """
     try:
         host, port = _split_host_port(host_url)
     except (ValueError, AttributeError) as exc:
-        return False, f"invalid SONAR_HOST_URL: {exc}"
+        return _fail(f"invalid SONAR_HOST_URL: {exc}")
+
+    # A missing token is a configuration failure regardless of network state.
+    # It must fail the job, never become a green unreachability skip.
+    if not token or not token.strip():
+        return _missing_token_result(host_url)
 
     # Layer 1: DNS
     try:
         socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        return False, f"DNS resolution failed for {host}: {exc}"
+        return _skip(f"DNS resolution failed for {host}: {exc}")
     except OSError as exc:
-        return False, f"DNS lookup error for {host}: {exc}"
+        return _skip(f"DNS lookup error for {host}: {exc}")
 
     # Layer 2: TCP
     try:
         with socket.create_connection((host, port), timeout=TCP_TIMEOUT):
             pass
     except OSError as exc:
-        return False, f"TCP connect to {host}:{port} failed: {exc}"
+        return _skip(f"TCP connect to {host}:{port} failed: {exc}")
 
     # Layer 3: HTTP readiness (SonarQube status endpoint; no auth needed)
     status_url = host_url.rstrip("/") + STATUS_PATH
@@ -228,42 +299,49 @@ def probe_sonar(host_url: str, token: str | None = None) -> tuple[bool, str]:
         req = urllib.request.Request(status_url, method="GET")
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
             if resp.status != 200:
-                return (
-                    False,
-                    f"SonarQube status endpoint returned HTTP {resp.status} at {status_url}",
+                reason = (
+                    f"SonarQube status endpoint returned HTTP {resp.status} "
+                    f"at {status_url}"
                 )
+                if 500 <= resp.status < 600:
+                    return _skip(reason)
+                return _fail(reason)
             reported, problem = _read_reported_status(resp)
     except urllib.error.HTTPError as exc:
-        # A non-200 from the server means the server IS answering — that is
-        # a real SonarQube-side condition, reported (and left to fail the
-        # scan honestly) rather than swallowed as unreachable.
-        return (
-            False,
-            f"SonarQube status endpoint answered HTTP {exc.code} at {status_url}",
-        )
+        # A 5xx means the server is answering but unavailable (server
+        # unreachability -> green skip). Other status errors (e.g. a 404 from
+        # a wrong SONAR_HOST_URL) are configuration/server-contract failures
+        # and must not become a green skip.
+        reason = f"SonarQube status endpoint answered HTTP {exc.code} at {status_url}"
+        if 500 <= exc.code < 600:
+            return _skip(reason)
+        return _fail(reason)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return False, f"HTTP status check failed for {status_url}: {exc}"
+        return _skip(f"HTTP status check failed for {status_url}: {exc}")
     except Exception as exc:  # noqa: BLE001 - probe must never crash the job
-        return False, f"unexpected pre-flight error: {exc!r}"
+        return _fail(f"unexpected pre-flight error: {exc!r}")
 
     if reported is None:
-        return (
-            False,
+        return _skip(
             f"SonarQube answered at {status_url} but {problem} "
-            f"— a 200 alone is not readiness",
+            f"— a 200 alone is not readiness"
         )
     if reported != STATUS_UP:
-        return (
-            False,
+        return _skip(
             f"SonarQube at {host_url} reports status {reported}, not UP "
-            f"(still starting, or not serving scans yet)",
+            f"(still starting, or not serving scans yet)"
         )
 
-    # Layer 4: authenticated settings endpoint (catches DB/settings 500s)
-    settings_ready, settings_reason = probe_settings(host_url, token)
-    if not settings_ready:
-        return False, settings_reason
-    return True, f"SonarQube reachable at {host_url} (status UP; {settings_reason})"
+    # Layer 4: authenticated settings endpoint (catches DB/settings 500s and
+    # bad credentials). Auth/config failures stay OUTCOME_FAIL; server/network
+    # failures are OUTCOME_SKIP.
+    settings_result = probe_settings(host_url, token)
+    if not settings_result.ready:
+        return settings_result
+    return _ready(
+        f"SonarQube reachable at {host_url} "
+        f"(status UP; {settings_result.reason})"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -286,14 +364,26 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
 
     token = os.environ.get("SONAR_TOKEN")
-    ready, reason = probe_sonar(host_url, token)
+    result = probe_sonar(host_url, token)
+    if isinstance(result, ProbeResult):
+        outcome, reason = result.outcome, result.reason
+    else:
+        # Compatibility for callers/tests that still stub a bare (ready, reason)
+        # tuple; a false result without classification is treated as a skip.
+        ready, reason = result
+        outcome = OUTCOME_READY if ready else OUTCOME_SKIP
     print(f"sonar-preflight: {reason}")
-    if not ready:
+    if outcome == OUTCOME_READY:
+        return EXIT_READY
+    if outcome == OUTCOME_SKIP:
         # GitHub workflow-command warning annotation: shows on the PR, does
-        # not fail the run.
+        # not fail the run. Only server/network unreachability gets here.
         print(f"::warning::sonar skipped — {reason}")
         return EXIT_NOT_READY
-    return EXIT_READY
+    # Configuration/auth failure or unexpected probe failure: red step. The
+    # workflow must not convert this into ready=false / a green skip.
+    print(f"::error::sonar pre-flight failed — {reason}")
+    return EXIT_CONFIG_ERROR
 
 
 if __name__ == "__main__":

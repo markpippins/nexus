@@ -10,21 +10,28 @@ probes DNS/TCP/HTTP and lets the workflow skip-with-warning instead.
 Pinned behaviors (hermetic — no network, no real hostnames):
 - URL parsing: scheme/host extraction, implicit ports (80/443), explicit
   ports, rejects non-http(s) schemes and hostless URLs
-- DNS layer: gaierror -> not ready, reason names the host
-- TCP layer: refusal and timeout -> not ready, reason names host:port
-- HTTP layer: 200 + "status":"UP" -> READY; non-200 HTTPError -> not
-  ready but the server answered (reason must say so — it is a real
-  server-side condition); URLError/timeout -> not ready
+- DNS layer: gaierror -> green skip (server/network unreachability), reason
+  names the host
+- TCP layer: refusal and timeout -> green skip, reason names host:port
+- HTTP layer: 200 + "status":"UP" -> READY; 5xx HTTPError -> green skip
+  (server unavailable); 4xx -> hard failure; URLError/timeout -> green skip
 - HTTP readiness: a 200 is not enough. 200 + any other status (STARTING,
-  DOWN, ...) -> not ready with the reported status in the reason; 200 with
-  an empty, non-JSON, status-less, or unreadable body -> not ready. This is
+  DOWN, ...) -> green skip with the reported status in the reason; 200 with
+  an empty, non-JSON, status-less, or unreadable body -> green skip. This is
   the post-reboot race: the runner starts before SonarQube finishes booting
   and answers 200 while still STARTING
-- Unexpected exceptions inside the probe -> not ready (fail-safe toward
-  skip), never raised
+- Settings endpoint auth: missing/blank SONAR_TOKEN and HTTP 401/403 ->
+  OUTCOME_FAIL (hard configuration/auth failure, never a green skip)
+- Settings endpoint server failures: HTTP 5xx, timeout, empty or unreadable
+  body -> OUTCOME_SKIP (green skip); HTTP 4xx (other than 401/403) -> fail
+- Invalid SONAR_HOST_URL and unexpected exceptions -> OUTCOME_FAIL (hard
+  failure, never raised, never a green skip)
 - CLI contract: --host-url overrides env; missing both -> exit 1 (usage,
-  stderr message); not-ready -> exit 2 with ::warning:: on stdout;
-  ready -> exit 0, no warning annotation
+  stderr message); server/network unreachable -> exit 2 with ::warning:: on
+  stdout; missing/rejected token or config failure -> exit 3 with ::error::
+  on stdout and no skip warning; ready -> exit 0, no annotation
+- Workflow contract: only exit 2 sets ready=false (green skip); exit 3 and
+  other non-zero exits fail the job
 - Probe is read-only: no writes, no side effects
 
 Run:
@@ -88,41 +95,49 @@ class UrlParsingTest(unittest.TestCase):
 
 
 class ProbeDnsLayerTest(unittest.TestCase):
+    TOKEN = "test-sonar-token"
+
     def test_dns_failure_not_ready(self):
         with mock.patch.object(
             pf.socket, "getaddrinfo", side_effect=socket.gaierror("name unknown")
         ):
-            ready, reason = pf.probe_sonar("http://vanadium-nope:9000")
-        self.assertFalse(ready)
-        self.assertIn("vanadium-nope", reason)
-        self.assertIn("DNS", reason)
+            result = pf.probe_sonar("http://vanadium-nope:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("vanadium-nope", result.reason)
+        self.assertIn("DNS", result.reason)
 
     def test_dns_oserror_not_ready(self):
         with mock.patch.object(
             pf.socket, "getaddrinfo", side_effect=OSError("no route")
         ):
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
-        self.assertIn("DNS", reason)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("DNS", result.reason)
 
 
 class ProbeTcpLayerTest(unittest.TestCase):
+    TOKEN = "test-sonar-token"
+
     def test_connection_refused_not_ready(self):
         with mock.patch.object(pf.socket, "getaddrinfo"), mock.patch.object(
             pf.socket, "create_connection", side_effect=ConnectionRefusedError()
         ):
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
-        self.assertIn("vanadium:9000", reason)
-        self.assertIn("TCP", reason)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("vanadium:9000", result.reason)
+        self.assertIn("TCP", result.reason)
 
     def test_tcp_timeout_not_ready(self):
         with mock.patch.object(pf.socket, "getaddrinfo"), mock.patch.object(
             pf.socket, "create_connection", side_effect=TimeoutError()
         ):
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
-        self.assertIn("TCP", reason)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("TCP", result.reason)
 
 
 class ProbeHttpLayerTest(unittest.TestCase):
@@ -220,12 +235,13 @@ class ProbeHttpLayerTest(unittest.TestCase):
             {},
             io.BytesIO(b""),
         )
-        ready, reason = self._probe(settings_exc=err)
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("500", reason)
+        result = self._probe(settings_exc=err)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("500", result.reason)
 
-    def test_settings_401_not_ready_config_auth_problem(self):
+    def test_settings_401_is_auth_failure(self):
         err = urllib.error.HTTPError(
             "http://vanadium:9000" + pf.SETTINGS_PATH,
             401,
@@ -233,15 +249,16 @@ class ProbeHttpLayerTest(unittest.TestCase):
             {},
             io.BytesIO(b""),
         )
-        ready, reason = self._probe(settings_exc=err)
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("401", reason)
-        self.assertIn("configuration/auth problem", reason)
-        self.assertIn("SONAR_TOKEN", reason)
-        self.assertNotIn(self.TOKEN, reason)
+        result = self._probe(settings_exc=err)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("401", result.reason)
+        self.assertIn("configuration/auth problem", result.reason)
+        self.assertIn("SONAR_TOKEN", result.reason)
+        self.assertNotIn(self.TOKEN, result.reason)
 
-    def test_settings_403_not_ready_config_auth_problem(self):
+    def test_settings_403_is_auth_failure(self):
         err = urllib.error.HTTPError(
             "http://vanadium:9000" + pf.SETTINGS_PATH,
             403,
@@ -249,56 +266,78 @@ class ProbeHttpLayerTest(unittest.TestCase):
             {},
             io.BytesIO(b""),
         )
-        ready, reason = self._probe(settings_exc=err)
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("403", reason)
-        self.assertIn("configuration/auth problem", reason)
+        result = self._probe(settings_exc=err)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("403", result.reason)
+        self.assertIn("configuration/auth problem", result.reason)
 
-    def test_settings_missing_token_not_ready(self):
-        ready, reason = self._probe(token=None)
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("SONAR_TOKEN", reason)
-        self.assertIn("configuration/auth problem", reason)
+    def test_settings_missing_token_is_auth_failure(self):
+        result = self._probe(token=None)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("SONAR_TOKEN", result.reason)
+        self.assertIn("configuration/auth problem", result.reason)
+
+    def test_settings_blank_token_is_auth_failure(self):
+        result = self._probe(token="   ")
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn("SONAR_TOKEN", result.reason)
+        self.assertIn("configuration/auth problem", result.reason)
 
     def test_settings_timeout_not_ready(self):
-        ready, reason = self._probe(settings_exc=TimeoutError("timed out"))
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("HTTP settings check failed", reason)
+        result = self._probe(settings_exc=TimeoutError("timed out"))
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("HTTP settings check failed", result.reason)
 
     def test_settings_empty_body_not_ready(self):
-        ready, reason = self._probe(settings_body=b"")
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("empty body", reason)
+        result = self._probe(settings_body=b"")
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("empty body", result.reason)
 
     def test_settings_unreadable_body_not_ready(self):
-        ready, reason = self._probe(settings_read_exc=OSError("connection reset"))
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("could not be read", reason)
+        result = self._probe(settings_read_exc=OSError("connection reset"))
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("could not be read", result.reason)
 
     def test_settings_non_200_response_not_ready(self):
-        ready, reason = self._probe(settings_status=502)
-        self.assertFalse(ready)
-        self.assertIn(pf.SETTINGS_PATH, reason)
-        self.assertIn("502", reason)
+        result = self._probe(settings_status=502)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("502", result.reason)
+
+    def test_settings_404_is_config_failure(self):
+        result = self._probe(settings_status=404)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn(pf.SETTINGS_PATH, result.reason)
+        self.assertIn("404", result.reason)
 
     def test_status_200_but_starting_is_not_ready(self):
         """The measured post-reboot body: 200, still booting."""
-        ready, reason = self._probe(
+        result = self._probe(
             body=b'{"version":"9.9.8.100196","status":"STARTING"}'
         )
-        self.assertFalse(ready)
-        self.assertIn("STARTING", reason)
-        self.assertIn("not UP", reason)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("STARTING", result.reason)
+        self.assertIn("not UP", result.reason)
 
     def test_status_200_but_down_is_not_ready(self):
-        ready, reason = self._probe(body=b'{"status":"DOWN"}')
-        self.assertFalse(ready)
-        self.assertIn("DOWN", reason)
+        result = self._probe(body=b'{"status":"DOWN"}')
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("DOWN", result.reason)
 
     def test_status_up_is_matched_case_insensitively(self):
         ready, _ = self._probe(body=b'{"status":"up"}')
@@ -337,10 +376,27 @@ class ProbeHttpLayerTest(unittest.TestCase):
                 )
             ):
                 stack.enter_context(cm)
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
         # The server answered — the reason must say HTTP, not "unreachable"
-        self.assertIn("503", reason)
+        self.assertIn("503", result.reason)
+
+    def test_status_404_is_config_failure(self):
+        err = urllib.error.HTTPError(
+            "http://vanadium:9000/api/system/status",
+            404,
+            "not found",
+            {},
+            io.BytesIO(b""),
+        )
+        with contextlib.ExitStack() as stack:
+            for cm in self._http_ctx(exc=err):
+                stack.enter_context(cm)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn("404", result.reason)
 
     def test_urlerror_not_ready(self):
         with contextlib.ExitStack() as stack:
@@ -348,22 +404,25 @@ class ProbeHttpLayerTest(unittest.TestCase):
                 exc=urllib.error.URLError("connection timed out")
             ):
                 stack.enter_context(cm)
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
-        self.assertIn("HTTP status check failed", reason)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_SKIP)
+        self.assertIn("HTTP status check failed", result.reason)
 
     def test_unexpected_exception_failsafe_not_ready(self):
         with contextlib.ExitStack() as stack:
             for cm in self._http_ctx(exc=RuntimeError("boom")):
                 stack.enter_context(cm)
-            ready, reason = pf.probe_sonar("http://vanadium:9000")
-        self.assertFalse(ready)
-        self.assertIn("unexpected", reason)
+            result = pf.probe_sonar("http://vanadium:9000", self.TOKEN)
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn("unexpected", result.reason)
 
     def test_invalid_url_not_ready_never_raises(self):
-        ready, reason = pf.probe_sonar("gopher://weird")
-        self.assertFalse(ready)
-        self.assertIn("invalid SONAR_HOST_URL", reason)
+        result = pf.probe_sonar("gopher://weird")
+        self.assertFalse(result.ready)
+        self.assertEqual(result.outcome, pf.OUTCOME_FAIL)
+        self.assertIn("invalid SONAR_HOST_URL", result.reason)
 
 
 class CliContractTest(unittest.TestCase):
@@ -381,7 +440,9 @@ class CliContractTest(unittest.TestCase):
 
     def test_env_fallback(self):
         with mock.patch.object(
-            pf, "probe_sonar", return_value=(True, "ok (probe stub)")
+            pf,
+            "probe_sonar",
+            return_value=pf.ProbeResult(pf.OUTCOME_READY, "ok (probe stub)"),
         ) as probe:
             code, out, _ = self._run_cli([], env={"SONAR_HOST_URL": "http://env-host:9000"})
         self.assertEqual(code, pf.EXIT_READY)
@@ -391,7 +452,9 @@ class CliContractTest(unittest.TestCase):
     def test_env_token_passed_to_probe_and_not_printed(self):
         token = "super-secret-sonar-token"
         with mock.patch.object(
-            pf, "probe_sonar", return_value=(True, "ok (probe stub)")
+            pf,
+            "probe_sonar",
+            return_value=pf.ProbeResult(pf.OUTCOME_READY, "ok (probe stub)"),
         ) as probe:
             code, out, _ = self._run_cli(
                 [],
@@ -404,22 +467,53 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(probe.call_args[0][1], token)
         self.assertNotIn(token, out)
 
-    def test_cli_missing_token_exit_2_with_warning_annotation(self):
-        ctx = ProbeHttpLayerTest()._http_ctx()
+    def test_cli_missing_token_fails_exit_3_with_error_annotation(self):
+        code, out, _ = self._run_cli(
+            ["--host-url", "http://vanadium:9000"], env={}
+        )
+        self.assertEqual(code, pf.EXIT_CONFIG_ERROR)
+        self.assertIn("::error::sonar pre-flight failed", out)
+        self.assertNotIn("::warning::sonar skipped", out)
+        self.assertIn(pf.SETTINGS_PATH, out)
+        self.assertIn("SONAR_TOKEN", out)
+
+    def test_cli_blank_token_fails_exit_3(self):
+        code, out, _ = self._run_cli(
+            ["--host-url", "http://vanadium:9000"], env={"SONAR_TOKEN": "   "}
+        )
+        self.assertEqual(code, pf.EXIT_CONFIG_ERROR)
+        self.assertIn("::error::sonar pre-flight failed", out)
+        self.assertNotIn("::warning::sonar skipped", out)
+
+    def test_cli_rejected_token_fails_exit_3_without_leaking_token(self):
+        token = ProbeHttpLayerTest.TOKEN
+        err = urllib.error.HTTPError(
+            "http://vanadium:9000" + pf.SETTINGS_PATH,
+            401,
+            "unauthorized",
+            {},
+            io.BytesIO(b""),
+        )
+        ctx = ProbeHttpLayerTest()._http_ctx(settings_exc=err)
         with contextlib.ExitStack() as stack:
             for cm in ctx:
                 stack.enter_context(cm)
             code, out, _ = self._run_cli(
-                ["--host-url", "http://vanadium:9000"], env={}
+                ["--host-url", "http://vanadium:9000"],
+                env={"SONAR_TOKEN": token},
             )
-        self.assertEqual(code, pf.EXIT_NOT_READY)
-        self.assertIn("::warning::sonar skipped", out)
-        self.assertIn(pf.SETTINGS_PATH, out)
+        self.assertEqual(code, pf.EXIT_CONFIG_ERROR)
+        self.assertIn("::error::sonar pre-flight failed", out)
+        self.assertIn("401", out)
         self.assertIn("SONAR_TOKEN", out)
+        self.assertNotIn("::warning::sonar skipped", out)
+        self.assertNotIn(token, out)
 
     def test_cli_flag_overrides_env(self):
         with mock.patch.object(
-            pf, "probe_sonar", return_value=(True, "ok (probe stub)")
+            pf,
+            "probe_sonar",
+            return_value=pf.ProbeResult(pf.OUTCOME_READY, "ok (probe stub)"),
         ) as probe:
             self._run_cli(
                 ["--host-url", "http://flag-host:9000"],
@@ -431,12 +525,15 @@ class CliContractTest(unittest.TestCase):
         with mock.patch.object(
             pf,
             "probe_sonar",
-            return_value=(False, "DNS resolution failed for vanadium: oh no"),
+            return_value=pf.ProbeResult(
+                pf.OUTCOME_SKIP, "DNS resolution failed for vanadium: oh no"
+            ),
         ):
             code, out, _ = self._run_cli(["--host-url", "http://vanadium:9000"])
         self.assertEqual(code, pf.EXIT_NOT_READY)
         self.assertIn("::warning::sonar skipped", out)
         self.assertIn("DNS resolution failed for vanadium", out)
+        self.assertNotIn("::error::", out)
 
     def test_starting_exits_2_with_the_reported_status_in_the_annotation(self):
         ctx = ProbeHttpLayerTest()._http_ctx(
@@ -445,19 +542,28 @@ class CliContractTest(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for cm in ctx:
                 stack.enter_context(cm)
-            code, out, _ = self._run_cli(["--host-url", "http://vanadium:9000"])
+            code, out, _ = self._run_cli(
+                ["--host-url", "http://vanadium:9000"],
+                env={"SONAR_TOKEN": ProbeHttpLayerTest.TOKEN},
+            )
         self.assertEqual(code, pf.EXIT_NOT_READY)
         self.assertIn("::warning::sonar skipped", out)
         self.assertIn("STARTING", out)
+        self.assertNotIn("::error::", out)
 
     def test_ready_exit_0_no_warning(self):
         with mock.patch.object(
-            pf, "probe_sonar", return_value=(True, "SonarQube reachable at X (status 200)")
+            pf,
+            "probe_sonar",
+            return_value=pf.ProbeResult(
+                pf.OUTCOME_READY, "SonarQube reachable at X (status 200)"
+            ),
         ):
             code, out, _ = self._run_cli(["--host-url", "http://vanadium:9000"])
         self.assertEqual(code, pf.EXIT_READY)
         self.assertIn("sonar-preflight:", out)
         self.assertNotIn("::warning::", out)
+        self.assertNotIn("::error::", out)
 
 
 class WorkflowWiringTest(unittest.TestCase):
@@ -486,11 +592,23 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertNotIn("SONAR_NEW_CODE_VERSION", wf)
         # scan + scanner-install steps are gated on the probe result
         self.assertIn("steps.sonar-preflight.outputs.ready", wf)
-        # not-ready path emits a warning annotation, job stays green
+        # Only exit 2 (server/network unreachability) sets ready=false and
+        # produces a green skip. Exit 3 (missing/rejected token or config
+        # failure) and every other non-zero exit fail the step/job.
         self.assertIn("::warning::", wf)
-        # probe failure cannot silently pass the gate: the workflow exits
-        # non-zero when the probe script itself crashes (set -e semantics
-        # via continuing-on-error NOT set on the preflight step)
+        self.assertIn("status=0", wf)
+        self.assertIn("python3 bin/ci/sonar_preflight.py || status=$?", wf)
+        self.assertIn(
+            'elif [ "$status" -eq 2 ]; then\n'
+            '            echo "ready=false" >> "$GITHUB_OUTPUT"\n'
+            '          else\n'
+            '            echo "::error::sonar pre-flight failed (exit $status) — not a reachability skip"\n'
+            '            exit "$status"\n'
+            '          fi',
+            wf,
+        )
+        self.assertNotIn("if python3 bin/ci/sonar_preflight.py; then", wf)
+        # probe failure cannot silently pass the gate: continuation is NOT set
         self.assertNotIn("continue-on-error: true", wf)
 
     def test_job_takes_any_self_hosted_linux_runner(self):
@@ -527,15 +645,35 @@ class ScriptExecutesTest(unittest.TestCase):
     def test_subprocess_unreachable_host_exit_2(self):
         # reserved documentation host is guaranteed non-routable and, more
         # importantly, not resolvable in the CI sandbox; the probe must come
-        # back not-ready (exit 2), not crash.
+        # back not-ready (exit 2), not crash. A token is present so this
+        # tests network unreachability, not missing-token config failure.
+        env = dict(os.environ)
+        env.pop("SONAR_HOST_URL", None)
+        env["SONAR_TOKEN"] = "test-sonar-token"
         r = subprocess.run(
             [sys.executable, SCRIPT, "--host-url", "http://sonar-preflight-invalid.invalid:9000"],
             capture_output=True,
             text=True,
+            env=env,
             timeout=30,
         )
         self.assertEqual(r.returncode, 2)
         self.assertIn("::warning::", r.stdout)
+
+    def test_subprocess_missing_token_exit_3_with_error_annotation(self):
+        # Missing token is checked before any network call, so this is
+        # deterministic and never touches DNS/TCP/HTTP.
+        env = {k: v for k, v in os.environ.items() if k not in ("SONAR_HOST_URL", "SONAR_TOKEN")}
+        r = subprocess.run(
+            [sys.executable, SCRIPT, "--host-url", "http://vanadium:9000"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("::error::sonar pre-flight failed", r.stdout)
+        self.assertNotIn("::warning::sonar skipped", r.stdout)
 
 
 if __name__ == "__main__":
