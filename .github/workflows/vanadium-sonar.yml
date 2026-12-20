@@ -518,7 +518,8 @@ jobs:
           # node_modules from another branch would not carry the committed
           # @vitest/coverage-v8.
           npm ci --no-audit --no-fund
-          npx vitest run src/attestation-idempotency.test.ts \
+          # Avoid competing loopback bursts from the three rate-limit suites.
+          npx vitest run --maxWorkers=1 src/attestation-idempotency.test.ts \
             src/routes-http-delete-provenance.test.ts \
             src/native-workrequests.test.ts \
             src/requirement-delete.test.ts \

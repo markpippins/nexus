@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoutes } from './routes';
+import { nativeWorkRequestLimiter } from './limiter';
 
 const id = '02c2e399-b3d2-4b4c-8d2a-9c855ea743bd';
 const list = '/api/resolution/work-requests';
@@ -13,6 +14,7 @@ let origin: string;
 
 beforeAll(async () => {
   const app = express();
+  app.disable('x-powered-by');
   app.use('/api', createRoutes({ query } as unknown as Pool));
   await new Promise<void>((resolve, reject) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
@@ -114,3 +116,19 @@ describe('native WorkRequest reads', () => {
     expect(await get(path, 503)).toEqual({ error: 'WorkRequest read unavailable' });
   });
 });
+
+it('shares a read budget across list, detail and feed before reaching the pool', async () => {
+  nativeWorkRequestLimiter.resetKey('127.0.0.1');
+  try {
+    query.mockResolvedValue({ rows: [] });
+    for (let i = 0; i < 300; i++) {
+      await get(i % 2 === 0 ? feed : list);
+    }
+    for (const path of [list + '/' + id, feed, list]) {
+      expect(await get(path, 429)).toEqual({ error: 'WorkRequest read rate limit exceeded' });
+    }
+    expect(query).toHaveBeenCalledTimes(300);
+  } finally {
+    nativeWorkRequestLimiter.resetKey('127.0.0.1');
+  }
+}, 20000);

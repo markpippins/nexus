@@ -17,3 +17,13 @@ export const attestationsLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "nebula-srv attestation lookup rate limit exceeded" },
 });
+
+// List, detail and the board feed all read the same authority. Switching
+// between those paths must not give a polling client a fresh budget.
+export const nativeWorkRequestLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "WorkRequest read rate limit exceeded" },
+});

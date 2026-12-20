@@ -10,7 +10,7 @@ import * as bs from './block-segmentation.service';
 import * as bsRedis from './services/block-segmentation-redis.service';
 import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
-import { attestationsLimiter } from './limiter';
+import { attestationsLimiter, nativeWorkRequestLimiter } from './limiter';
 import {
   camelCaseRow,
   AGENT_RECORD_LIST_COLUMNS,
@@ -3903,11 +3903,11 @@ export function createRoutes(pool: Pool): Router {
 
   const native = nativeReads(pool);
   // GET /api/feed — WorkRequest reducer board at the Nebula origin
-  router.get('/feed', native.feed);
+  router.get('/feed', nativeWorkRequestLimiter, native.feed);
   // GET /api/resolution/work-requests — native requests newest first
-  router.get('/resolution/work-requests', native.list);
+  router.get('/resolution/work-requests', nativeWorkRequestLimiter, native.list);
   // GET /api/resolution/work-requests/:id — current links and claim outcomes
-  router.get('/resolution/work-requests/:id', native.detail);
+  router.get('/resolution/work-requests/:id', nativeWorkRequestLimiter, native.detail);
 
   // GET /api/work-requests — legacy Nebula projection
   router.get('/work-requests', async (req: Request, res: Response) => {
