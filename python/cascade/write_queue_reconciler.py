@@ -43,6 +43,7 @@ WRITE_QUEUE_MAX_DELIVER (-1 = retry forever, loud).
 STARTUP SEMANTICS — FAIL-FAST (ruling thread f63bfbc7, Option A):
 On startup this process refuses to run without its prerequisites; it
 never retries or waits for them:
+  • PostgreSQL unavailable          → fail before subscribing; replay requires durable evidence
   • NATS unreachable at connect      → exit 1 (NoServersError)
   • WRITE_QUEUE stream missing       → exit 1 (NotFoundError on the
     consumer lookup/subscribe — exits, NOT a retry loop)
@@ -220,6 +221,41 @@ def _get_intent(entry: dict[str, Any]) -> dict[str, Any]:
     return intent
 
 
+def _durable_replay(intent: dict[str, Any], db, write_id: str) -> tuple[str, str] | None:
+    """Inspect both facts in one snapshot before invoking the interpreter.
+
+    A staged row alone is not a completed transition. Do not catch lookup
+    failures here: the subscriber must NAK rather than guess and reapply.
+    """
+    cur = db.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT a.write_id, a.outcome,
+                   a.target IS NOT DISTINCT FROM %s AND a.verb IS NOT DISTINCT FROM %s
+                       AND a.payload IS NOT DISTINCT FROM %s::jsonb AS same_intent,
+                   e.event_kind, e.outcome
+            FROM (VALUES (%s::text)) AS incoming(id)
+            LEFT JOIN resolution.write_queue_applied a ON a.write_id = incoming.id
+            LEFT JOIN resolution.keychain_event_outbox e
+              ON e.source_namespace = 'write-queue' AND e.source_event_id = incoming.id
+            """,
+            (intent.get("target"), intent.get("verb"), json.dumps(intent.get("payload", {})), write_id),
+        )
+        staged, outcome, same_intent, kind, decision = cur.fetchone()
+    finally:
+        cur.close()
+
+    if staged is not None and not same_intent:
+        return CONFLICTING_MUTATION, f"writeId {write_id} already stages different content"
+    if kind is None and (staged is None or outcome == "pending"):
+        return None  # New write or interrupted between staging and decision.
+    if (staged is not None and kind == "transition_entity"
+            and outcome == decision and decision in {"committed", "refused", "rejected"}):
+        return DUPLICATE_SUBMISSION, f"writeId {write_id} already decided: {decision}"
+    return CONFLICTING_MUTATION, f"writeId {write_id} has inconsistent staging/outbox evidence"
+
+
 def _classify(intent: dict[str, Any], db, write_id: str) -> tuple[str, str | None]:
     """Classify the write before applying. Returns (outcome, detail).
 
@@ -236,7 +272,15 @@ def _classify(intent: dict[str, Any], db, write_id: str) -> tuple[str, str | Non
     if required and required != held:
         return MISSING_CAPABILITY, f"reconciler holds '{held}', requires '{required}'"
 
-    if write_id in _seen:
+    governed = (intent.get("target"), intent.get("verb")) == ("solscript.proposition", "transition-entity")
+    if db is not None:
+        replay = _durable_replay(intent, db, write_id)
+        if replay is not None:
+            return replay
+
+    # A transient failure could have populated the process cache after
+    # staging only. Durable evidence takes precedence for governed writes.
+    if write_id in _seen and not (governed and db is not None):
         return DUPLICATE_SUBMISSION, f"writeId {write_id} already processed"
 
     base_version = intent.get("baseVersion")
@@ -457,18 +501,16 @@ async def run_reconciler() -> None:
         _log("FATAL: %s — install with: pip install nats-py", e)
         sys.exit(1)
 
-    pg_conn = None
-    try:
-        pg_conn = psycopg2.connect(DATABASE_URL)
-        pg_conn.autocommit = True
-    except Exception as e:
-        _log("PostgreSQL unavailable (%s) — proceeding without version/capability checks", e)
+    # A consumer without durable replay evidence cannot safely handle writes.
+    # Let the service supervisor retry startup instead of hot-looping on NAK.
+    pg_conn = psycopg2.connect(DATABASE_URL)
+    pg_conn.autocommit = True
 
     # Hydrate the governed-transition interpreter once at startup. On a
     # schema-only store this logs the unhydrated verdict and moves on; with
     # seed data the interpreter decides real committed/refused transitions.
     try:
-        await hydrate_interpreter(DATABASE_URL if pg_conn is not None else None)
+        await hydrate_interpreter(DATABASE_URL)
     except Exception as e:
         _log("interpreter hydration crashed (%s) — continuing unhydrated", e)
 
@@ -502,11 +544,10 @@ async def run_reconciler() -> None:
             await msg.term()
             return
 
-        # duplicate already handled this session → ack (nothing to do).
-        if write_id in _seen:
-            _log("duplicate writeId %s — skipping (dedup)", write_id[:8])
-            await msg.ack()
-            return
+        # Use the same identity for classification, staging and event recording
+        # even when the producer supplied only the envelope correlation ID.
+        if not intent.get("writeId"):
+            intent = dict(intent, writeId=write_id)
 
         # ── Process; unexpected failure = nak (loud redelivery, at-least-
         # once; staging is idempotent via write_id PK) ──────────────────
@@ -568,8 +609,7 @@ async def run_reconciler() -> None:
         _log("shutting down — %d entries processed", processed)
         await sub.unsubscribe()
         await nc.drain()
-        if pg_conn:
-            pg_conn.close()
+        pg_conn.close()
 
 
 def main() -> None:

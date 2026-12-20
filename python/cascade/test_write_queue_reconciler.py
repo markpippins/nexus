@@ -12,7 +12,7 @@ Covers the pure classification/parsing logic of write_queue_reconciler.py
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -27,6 +27,7 @@ class FakeDb:
         self.outbox = []
         self.updates = []
         self.last_sql = ""
+        self.replay_row = (None, None, False, None, None)
         # Pre-existence verdict for the reconciler's to_regclass assert
         # (True = canonical DDL provisioned the staging table).
         self.applied_table_exists = True
@@ -57,9 +58,12 @@ class FakeCursor:
         if "UPDATE" in sql and "write_queue_applied" in sql:
             self.db.updates.append(params)
 
+    def close(self):
+        pass
+
     def fetchone(self):
-        # The staging pre-existence assert (to_regclass) is the only SELECT
-        # the staging path issues; everything else gets the legacy ("0",).
+        if "AS same_intent" in self.db.last_sql:
+            return self.db.replay_row
         if "to_regclass" in self.db.last_sql:
             return ("t",) if self.db.applied_table_exists else (None,)
         return ("0",)
@@ -150,6 +154,71 @@ class TestClassify(unittest.TestCase):
                 self.assertEqual(outcome, wqr.STALE_VERSION)
             finally:
                 wqr._current_target_version = orig
+
+
+class TestDurableReplay(unittest.TestCase):
+    def test_no_subscription_without_durable_database(self):
+        import asyncio
+
+        postgres, nats = MagicMock(), MagicMock()
+        postgres.connect.side_effect = ConnectionError("postgres offline")
+        with patch.dict(sys.modules, {"psycopg2": postgres, "nats": nats,
+                                      "nats.js": MagicMock(), "nats.js.api": MagicMock()}):
+            with self.assertRaisesRegex(ConnectionError, "postgres offline"):
+                asyncio.run(wqr.run_reconciler())
+        nats.connect.assert_not_called()
+
+    def test_terminal_decisions_are_duplicates_after_restart(self):
+        with _Ctx():
+            db = FakeDb()
+            for decision in ("committed", "refused", "rejected"):
+                with self.subTest(decision=decision):
+                    db.replay_row = ("tr-1", decision, True, "transition_entity", decision)
+                    outcome, detail = wqr._classify(BASE_INTENT, db, "tr-1")
+                    self.assertEqual(outcome, wqr.DUPLICATE_SUBMISSION)
+                    self.assertIn(decision, detail)
+
+    def test_different_content_wins_over_seen_cache(self):
+        with _Ctx():
+            db = FakeDb()
+            wqr._remember("tr-1")
+            db.replay_row = ("tr-1", "refused", False, "transition_entity", "refused")
+            for fields in ({"verb": "other"}, {"target": "other"}, {"payload": {"changed": True}}):
+                outcome, _ = wqr._classify(dict(BASE_INTENT, **fields), db, "tr-1")
+                self.assertEqual(outcome, wqr.CONFLICTING_MUTATION)
+
+    def test_pending_without_event_bypasses_cache(self):
+        with _Ctx():
+            db = FakeDb()
+            db.replay_row = ("tr-1", "pending", True, None, None)
+            wqr._remember("tr-1")
+            intent = dict(BASE_INTENT, baseVersion=None)
+            self.assertEqual(wqr._classify(intent, db, "tr-1")[0], wqr.RESULT)
+
+    def test_inconsistent_evidence_cannot_trigger_a_second_decision(self):
+        with _Ctx():
+            db = FakeDb()
+            for row in [
+                ("tr-1", "pending", True, "transition_entity", "refused"),
+                ("tr-1", "committed", True, None, None),
+                (None, None, False, "transition_entity", "refused"),
+                ("tr-1", "refused", True, "transition_entity", "committed"),
+                ("tr-1", "refused", True, "other", "refused"),
+            ]:
+                with self.subTest(row=row):
+                    db.replay_row = row
+                    self.assertEqual(wqr._classify(BASE_INTENT, db, "tr-1")[0], wqr.CONFLICTING_MUTATION)
+
+    def test_capability_precedes_lookup_and_errors_reach_nak_handler(self):
+        with _Ctx():
+            db = MagicMock()
+            db.cursor.return_value.execute.side_effect = RuntimeError("lookup failed")
+            denied = dict(BASE_INTENT, requiredCapability="other")
+            self.assertEqual(wqr._classify(denied, db, "tr-1")[0], wqr.MISSING_CAPABILITY)
+            db.cursor.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+                wqr._classify(BASE_INTENT, db, "tr-1")
+            db.cursor.return_value.close.assert_called_once()
 
 
 class TestApply(unittest.TestCase):
