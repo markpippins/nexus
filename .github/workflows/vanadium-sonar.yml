@@ -49,6 +49,7 @@ jobs:
         id: sonar-preflight
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         # DBA resilience fix (record f8b7f689): the job runs on label
         # [self-hosted, Linux]; when the vanadium runner is offline
         # (laptop off the home network) the titanium runner picks it up,
@@ -57,16 +58,25 @@ jobs:
         # PR and on main. The preflight must receive SONAR_HOST_URL just like
         # the scan step; otherwise the probe reports a workflow-contract error
         # and silently skips all coverage/scanner work even on the home LAN.
-        # The probe checks DNS, TCP, and the SonarQube liveness endpoint.
-        # NOT READY -> ::warning:: annotation and every
-        # scan step below is skipped (job green). Reachable -> proceed
-        # exactly as before; the quality gate still fails real problems.
+        # The probe checks DNS, TCP, the SonarQube liveness endpoint, and the
+        # authenticated settings endpoint used by a real scan.
+        # Exit 0 -> ready=true, run the scan exactly as before; the quality
+        # gate still fails real problems.
+        # Exit 2 -> server/network unreachability: ::warning:: annotation and
+        # every scan step below is skipped (job green).
+        # Exit 3/1 -> missing/rejected SONAR_TOKEN, bad URL, or probe failure:
+        # fail this step and the job. Never convert this to a green skip.
         run: |
           set -e
-          if python3 bin/ci/sonar_preflight.py; then
+          status=0
+          python3 bin/ci/sonar_preflight.py || status=$?
+          if [ "$status" -eq 0 ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$status" -eq 2 ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::sonar pre-flight failed (exit $status) — not a reachability skip"
+            exit "$status"
           fi
 
       - name: Reset coverage directory and scanner workspace
@@ -640,7 +650,11 @@ jobs:
         # Replaces the scanner's qualitygate.wait so the gate verdict is always
         # evaluated against the analysis this run just submitted. On a main
         # push or manual run, the alignment step above already set the
-        # new_coverage threshold from this analysis.
+        # new_coverage threshold from this analysis. SonarQube stores the gate
+        # verdict at analysis time, so changing the threshold afterwards does
+        # not re-evaluate this analysis; --check-gate re-applies any changed
+        # condition from the current gate definition to this analysis's own
+        # actual values.
         if: steps.sonar-preflight.outputs.ready == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

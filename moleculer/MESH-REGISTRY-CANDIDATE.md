@@ -1,8 +1,11 @@
 # Mesh / registry capability — moleculer-tier candidate scope
 
-> Scoping document only. No implementation, no `moleculer/ports.yaml` row, and
-> no port allocation is proposed as settled here. Any new port needs an
-> architect ruling and a `ports.yaml` row first (Ruling 4).
+> **Status:** Implemented as the shadow-mode app [`mesh-registry/`](mesh-registry/README.md)
+> (port `:4102`, infra row in `moleculer/ports.yaml`) under architect ruling
+> record `42da3426-2d83-433d-a0ba-b8f598c3cd1f`, which accepted the review input
+> in [`MESH-REGISTRY-RECOMMENDATION.md`](MESH-REGISTRY-RECOMMENDATION.md). The
+> original scoping text is kept below as history; no production cutover was
+> performed.
 
 ## Scope
 
