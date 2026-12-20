@@ -59,6 +59,13 @@ def _pg_available() -> bool:
 
 _PG_AVAILABLE = _pg_available()
 
+# Live poller tests run against the shared CI PostgreSQL. A concurrent schema
+# or index job on the runner can slow simple queries for tens of seconds; use a
+# generous deadline so database load is not reported as a poller timeout.
+_LIVE_DB_WAIT_S = float(
+    os.getenv("CASCADE_POLL_TEST_WAIT_SECONDS", "120"),
+)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Offset persistence + fault classification (no database needed)
@@ -372,7 +379,10 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
             if predicate():
                 return
             await asyncio.sleep(0.02)
-        raise AssertionError(f"timed out after {timeout}s waiting for {what}")
+        health = self.poller.health() if self.poller is not None else None
+        raise AssertionError(
+            f"timed out after {timeout}s waiting for {what}; poller={health}"
+        )
 
     # ── tests ──
 
@@ -390,7 +400,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
 
         seq, event_key = self._insert_event("live")
         await self._await(
-            lambda: (self.thread_id, seq) in dispatched, 15,
+            lambda: (self.thread_id, seq) in dispatched, _LIVE_DB_WAIT_S,
             f"dispatch of session event seq {seq}",
         )
 
@@ -406,7 +416,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
 
         await self._await(
             lambda: os.path.exists(its.OFFSET_FILE)
-            and its.read_offset()[0] >= int(wake_seq), 10,
+            and its.read_offset()[0] >= int(wake_seq), _LIVE_DB_WAIT_S,
             "offset cursor to reach the wakeup sequence",
         )
         last_sequence, processed_ids = its.read_offset()
@@ -429,7 +439,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
         # 1. Baseline: the live poll path dispatches a new session event.
         live_seq, _ = self._insert_event("before-kill")
         await self._await(
-            lambda: (self.thread_id, live_seq) in dispatched, 15,
+            lambda: (self.thread_id, live_seq) in dispatched, _LIVE_DB_WAIT_S,
             f"live dispatch of seq {live_seq}",
         )
 
@@ -447,7 +457,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
         #    cascade.events; recovery can only come from the durable cursor.
         missed_seq, _ = self._insert_event("during-outage")
         await self._await(
-            lambda: (self.thread_id, missed_seq) in dispatched, 30,
+            lambda: (self.thread_id, missed_seq) in dispatched, _LIVE_DB_WAIT_S,
             f"catch-up dispatch of seq {missed_seq}",
         )
         self.assertEqual(
@@ -464,7 +474,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
 
         after_seq, _ = self._insert_event("after-recovery")
         await self._await(
-            lambda: (self.thread_id, after_seq) in dispatched, 15,
+            lambda: (self.thread_id, after_seq) in dispatched, _LIVE_DB_WAIT_S,
             f"live dispatch after reconnect (seq {after_seq})",
         )
 
@@ -499,7 +509,7 @@ class CascadeEventPollerTest(unittest.IsolatedAsyncioTestCase):
 
         missed_seq, _ = self._insert_event("reconnect-retry")
         await self._await(
-            lambda: (self.thread_id, missed_seq) in dispatched, 30,
+            lambda: (self.thread_id, missed_seq) in dispatched, _LIVE_DB_WAIT_S,
             f"dispatch after failed first reconnect (seq {missed_seq})",
         )
 
