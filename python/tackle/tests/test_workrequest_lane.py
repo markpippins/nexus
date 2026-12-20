@@ -109,6 +109,15 @@ def test_build_prompt_names_request_claim_acceptance_and_outcome_command():
     assert "Do not edit nebula.implementation_plans" in prompt
 
 
+def test_one_shot_boundary_surrounds_the_outcome_command():
+    prompt = lane.build_prompt("devops", claim_row())
+    assert prompt.startswith("One-shot harness run (AGENTS.md R13)")
+    assert "Skip interactive session routines" in prompt
+    assert "inbox and forum checks" in prompt
+    assert prompt.index("bin/workrequest-outcome.py") < prompt.index("stop immediately")
+    assert "No further tool calls" in prompt
+
+
 def test_build_prompt_requires_a_different_role_for_followup_suggestion():
     prompt = lane.build_prompt("reviewer", claim_row(role="reviewer"))
 
