@@ -28,7 +28,8 @@
  *
  * A run that prints no readable verdict, names no PR, was never pinned to a
  * checkout commit, or ends at a head that moved or whose rollup is not green
- * files NOTHING. A record is evidence the gate reads; a
+ * files NOTHING immediately. On a pending rollup the completion event retains
+ * a bound verdict for the retry worker. A record is evidence the gate reads; a
  * guessed one would merge on fiction, which is the failure the gate exists to
  * stop. Failures are returned, never thrown, so a filing problem cannot turn
  * a good verification into a failed job.
@@ -40,6 +41,32 @@
 
 import { execFile } from "child_process";
 import { promisify } from "util";
+
+/** Only an assistant answer is a verdict. Ignore tool output and echoed prompts. */
+function answerText(event: any): string | undefined {
+  if (event?.type === "text") return event.part?.text;
+  if (event?.type === "item.completed" && event.item?.type === "agent_message") {
+    return event.item.text ?? event.text;
+  }
+  if (event?.event === "result" && event.result?.status === "SUCCESS") return event.result.response;
+  return undefined;
+}
+
+export function testerAnswer(stdout: string): string {
+  let answer = "";
+  let structured = false;
+  for (const line of stdout.split("\n")) {
+    try {
+      const event = JSON.parse(line);
+      structured = true;
+      const text = answerText(event);
+      if (typeof text === "string" && text.trim()) answer = text;
+    } catch { /* Ignore non-protocol diagnostics. */ }
+  }
+  // Ollama emits its response as plain text. Never treat raw CLI envelopes
+  // as a verdict, even if none of them contained an assistant message.
+  return structured ? answer : stdout;
+}
 
 const execFileAsync = promisify(execFile) as unknown as (
   file: string,
@@ -225,14 +252,6 @@ const defaultGhRunner: GhRunner = async (args, cwd) => {
   return stdout;
 };
 
-/** Two shas name the same commit when they are equal or one is a prefix. */
-function sameCommit(a: string, b: string): boolean {
-  const left = a.trim().toLowerCase();
-  const right = b.trim().toLowerCase();
-  if (!/^[0-9a-f]{7,40}$/.test(left) || !/^[0-9a-f]{7,40}$/.test(right)) return false;
-  return left.startsWith(right) || right.startsWith(left);
-}
-
 function rollupEntryPassed(entry: any): boolean {
   // CheckRun carries status/conclusion; a StatusContext carries state. The
   // gate accepts SUCCESS/SKIPPED/NEUTRAL conclusions, so a path-filtered job
@@ -259,12 +278,24 @@ export async function gatherCiEvidence(
   cwd: string,
   gh: GhRunner = defaultGhRunner
 ): Promise<CiEvidence | null> {
-  const view = JSON.parse(
-    await gh(
-      ["pr", "view", String(pr), "--json", "headRefOid,statusCheckRollup"],
-      cwd
-    )
-  ) as { headRefOid?: string; statusCheckRollup?: any[] };
+  return successfulRun(await readPr(pr, cwd, gh), cwd, gh);
+}
+
+interface PrView {
+  headRefOid?: string;
+  headRefName?: string;
+  statusCheckRollup?: any[];
+  url?: string;
+  state?: string;
+}
+
+async function readPr(pr: number, cwd: string, gh: GhRunner): Promise<PrView> {
+  return JSON.parse(await gh([
+    "pr", "view", String(pr), "--json", "url,state,headRefName,headRefOid,statusCheckRollup",
+  ], cwd));
+}
+
+async function successfulRun(view: PrView, cwd: string, gh: GhRunner): Promise<CiEvidence | null> {
   const head = String(view?.headRefOid ?? "").trim().toLowerCase();
   const rollup = Array.isArray(view?.statusCheckRollup) ? view.statusCheckRollup : [];
   if (!/^[0-9a-f]{7,40}$/.test(head) || rollup.length === 0) return null;
@@ -384,6 +415,7 @@ const defaultPostRecord: PostRecord = async (nebulaUrl, body) => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -410,9 +442,19 @@ export interface FileAttestationParams {
   post?: PostRecord;
 }
 
+/** Minimal replay evidence. No prompt, raw stream, worktree or user command. */
+export interface PendingAttestation {
+  jobId: string;
+  pr: number;
+  repository: string;
+  branch: string;
+  head: string;
+  verdict: AttestationVerdict;
+}
+
 export type FileAttestationResult =
   | { filed: true; recordId: string; pr: number; head: string; verdict: AttestationVerdict }
-  | { filed: false; reason: string };
+  | { filed: false; reason: string; pending?: PendingAttestation };
 
 /**
  * File the tester run's attestation, or explain why nothing was filed.
@@ -462,58 +504,172 @@ export async function fileTesterAttestation(
     };
   }
 
-  let evidence: CiEvidence | null;
+  const pinned = String(params.verifiedHead ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(pinned)) {
+    return { filed: false, reason: "the full checkout head was not recorded when the run started" };
+  }
+  const gh = params.gh ?? defaultGhRunner;
   try {
-    evidence = await gatherCiEvidence(pr, params.cwd, params.gh ?? defaultGhRunner);
+    const view = await readPr(pr, params.cwd, gh);
+    const repository = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(view.url ?? "");
+    if (!repository || Number(repository[2]) !== pr) {
+      return { filed: false, reason: "missing or inconsistent PR repository" };
+    }
+    return await checkAndFile({
+      jobId: params.jobId, pr, repository: repository[1], branch, head: pinned, verdict,
+    }, view, { ...params, gh });
   } catch (error: any) {
     return { filed: false, reason: `CI evidence lookup failed: ${error?.message ?? error}` };
   }
-  if (evidence === null) {
-    return {
-      filed: false,
-      reason: `no green rollup and successful run at the head of PR #${pr} (nothing filed)`,
-    };
-  }
+}
 
-  // The record must cite the commit the run actually verified. When the PR
-  // head is no longer the commit the checkout held at run start, a push landed
-  // mid-run (or the checkout was already behind it), and the verdict is about
-  // code the run never saw — so nothing is filed, and the two shas are named.
-  const pinned = String(params.verifiedHead ?? "").trim().toLowerCase();
-  if (!/^[0-9a-f]{7,40}$/.test(pinned)) {
-    return {
-      filed: false,
-      reason:
-        "the checkout head was not recorded when the run started, " +
-        "so the record cannot bind to the commit the run saw (nothing filed)",
-    };
-  }
-  if (!sameCommit(pinned, evidence.head)) {
-    return {
-      filed: false,
-      reason:
-        `PR #${pr} head moved: the checkout was at ${pinned.slice(0, 8)} when the run ` +
-        `started, but the PR head is ${evidence.head.slice(0, 8)} now (nothing filed)`,
-    };
-  }
+interface FilingContext {
+  cwd: string;
+  gh: GhRunner;
+  model?: string | null;
+  nebulaUrl: string;
+  post?: PostRecord;
+}
 
-  const record = buildAttestation(
-    evidence,
-    verdict,
-    pr,
-    params.jobId,
-    params.model ?? null
-  );
+/** A stale binding or a red rollup retires the retry. A transport error can wait. */
+async function checkAndFile(
+  ticket: PendingAttestation, view: PrView, context: FilingContext,
+): Promise<FileAttestationResult> {
+  const { pr, repository, branch, head, verdict, jobId } = ticket;
+  if (view.state !== "OPEN" || view.headRefName !== branch ||
+      view.url !== `https://github.com/${repository}/pull/${pr}`) {
+    return { filed: false, reason: "PR closed or repository/branch binding changed" };
+  }
+  if (head !== view.headRefOid) {
+    return { filed: false, reason: `PR #${pr} head moved from ${head} to ${view.headRefOid}` };
+  }
+  const evidence = await successfulRun(view, context.cwd, context.gh);
+  if (!evidence) {
+    const checks = view.statusCheckRollup;
+    const waiting = Array.isArray(checks) &&
+      checks.every(entry => rollupEntryPassed(entry) ||
+        ["PENDING", "QUEUED", "WAITING", "REQUESTED", "IN_PROGRESS"].includes(entry?.status ?? entry?.state));
+    return {
+      filed: false, reason: `no green rollup and successful run at the head of PR #${pr} (nothing filed)`,
+      ...(waiting ? { pending: ticket } : {}),
+    };
+  }
+  const record = buildAttestation(evidence, verdict, pr, jobId, context.model ?? null);
   try {
-    const response = await (params.post ?? defaultPostRecord)(params.nebulaUrl, record);
-    return {
-      filed: true,
-      recordId: String(response?.id ?? ""),
-      pr,
-      head: evidence.head,
-      verdict,
-    };
+    const response = await (context.post ?? defaultPostRecord)(context.nebulaUrl, record);
+    return { filed: true, recordId: String(response?.id ?? ""), pr, head, verdict };
   } catch (error: any) {
-    return { filed: false, reason: `record post failed: ${error?.message ?? error}` };
+    return { filed: false, reason: `record post failed: ${error?.message ?? error}`, pending: ticket };
+  }
+}
+
+/** Recover using only the bound repository. The original checkout may have gone. */
+export async function retryTesterAttestation(
+  ticket: PendingAttestation, jobId: string, context: Omit<FilingContext, "cwd" | "gh"> & { gh?: GhRunner },
+): Promise<FileAttestationResult> {
+  if (!ticket || ticket.jobId !== jobId || !Number.isSafeInteger(ticket.pr) || ticket.pr < 1 ||
+      !/^[\w.-]+\/[\w.-]+$/.test(ticket.repository) || !ticket.branch ||
+      !/^[a-f0-9]{40}$/.test(ticket.head) || !Object.hasOwn(VERDICT_WORD, ticket.verdict)) {
+    return { filed: false, reason: "invalid pending Tester evidence" };
+  }
+  const gh: GhRunner = (args, cwd) =>
+    (context.gh ?? defaultGhRunner)([...args, "--repo", ticket.repository], cwd);
+  const cwd = process.cwd();
+  return checkAndFile(ticket, await readPr(ticket.pr, cwd, gh), { ...context, cwd, gh });
+}
+
+/**
+ * The completion event doubles as the outbox. Only a real terminal Tester
+ * job with its matching start and completion can authorize a retry. Select
+ * the latest verdict before excluding settled work, so an older approval
+ * cannot reappear after a newer hold. A record already committed by Nebula
+ * also closes the item if our process died between POST and acknowledgement.
+ */
+export const PENDING_TESTER_SQL = `
+WITH eligible AS (
+  SELECT j.job_id, COALESCE(j.model_used, j.model) AS model, j.finished_at,
+         e.event_id, e.payload #> '{attestation,pending}' AS ticket
+  FROM nebula.harness_jobs j
+  JOIN cascade.events e ON e.aggregate_type = 'harness_job' AND e.aggregate_id = j.job_id
+  JOIN cascade.events s ON s.event_id = e.causation_id AND s.aggregate_id = j.job_id
+  WHERE j.role = 'tester' AND j.state = 'completed' AND j.exit_code = 0
+    AND j.finished_at >= now() - interval '24 hours'
+    AND s.event_type = 'harness.started' AND s.actor_id = 'harness-srv'
+    AND s.aggregate_type = 'harness_job' AND s.payload->>'role' = 'tester'
+    AND s.source = e.source AND e.source LIKE 'harness-srv.run-direct.%'
+    AND e.event_type = 'harness.completed' AND e.actor_id = 'harness-srv'
+    AND e.payload @> '{"role":"tester","exit_code":0,"state":"completed","attestation":{"filed":false}}'
+    AND e.payload #>> '{attestation,pending,jobId}' = j.job_id
+), latest AS (
+  SELECT DISTINCT ON (ticket->>'repository', ticket->>'pr', ticket->>'head') *
+  FROM eligible
+  ORDER BY ticket->>'repository', ticket->>'pr', ticket->>'head', finished_at DESC, job_id
+)
+SELECT job_id, model, event_id, ticket FROM latest t
+WHERE NOT EXISTS (
+    SELECT 1 FROM cascade.events a
+    WHERE a.aggregate_type = 'harness_job' AND a.aggregate_id = t.job_id
+      AND a.event_type = 'harness.attestation.resolved' AND a.causation_id = t.event_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM nebula.agent_records r
+    WHERE r.role = 'tester' AND r.tags @> ARRAY['pr:' || (t.ticket->>'pr'),
+      'head:' || left(t.ticket->>'head', 8), 'type:approval']
+      AND (r.harness_job_id = t.job_id OR r.created_at >= t.finished_at)
+  )
+ORDER BY finished_at
+`;
+
+interface RetryClient {
+  query(sql: string): Promise<{ rows: any[] }>;
+  release(destroy?: boolean): void;
+}
+
+interface RetryContext {
+  connect(): Promise<RetryClient>;
+  resolved(jobId: string, eventId: string, outcome: FileAttestationResult): Promise<void>;
+  nebulaUrl: string;
+  gh?: GhRunner;
+  post?: PostRecord;
+}
+
+// A new Tester run may have finished while a prior item waited on GitHub.
+// Re-read the eligible set before posting, through the session that owns the
+// lock. A lost session or missing ticket must never result in a stale POST.
+function postIfCurrent(client: RetryClient, eventId: string, post: PostRecord): PostRecord {
+  return async (url, record) => {
+    const { rows } = await client.query(PENDING_TESTER_SQL);
+    if (!rows.some(row => row.event_id === eventId && row.job_id === record.harnessJobId)) {
+      throw new Error("attestation no longer pending");
+    }
+    return post(url, record);
+  };
+}
+
+// A session lock spans the check and POST, without holding a SQL transaction
+// open on GitHub latency. Discard the locked session even on a worker error.
+export async function pollTesterAttestations(context: RetryContext): Promise<void> {
+  const client = await context.connect();
+  try {
+    const lock = await client.query(
+      "SELECT pg_try_advisory_lock(hashtext('harness-srv.tester-attestation')) AS acquired"
+    );
+    if (!lock.rows[0]?.acquired) return;
+    const { rows } = await client.query(PENDING_TESTER_SQL);
+    for (const row of rows) {
+      try {
+        const outcome = await retryTesterAttestation(row.ticket, row.job_id, {
+          model: row.model, nebulaUrl: context.nebulaUrl, gh: context.gh,
+          post: postIfCurrent(client, row.event_id, context.post ?? defaultPostRecord),
+        });
+        if (outcome.filed || !outcome.pending) {
+          await context.resolved(row.job_id, row.event_id, outcome);
+        }
+      } catch (error) {
+        console.warn(`[tester] retry deferred for ${row.job_id}: ${String(error)}`);
+      }
+    }
+  } finally {
+    client.release(true);
   }
 }

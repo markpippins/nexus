@@ -15,7 +15,7 @@ import { writeFile, readFile, unlink, mkdir, appendFile } from "fs/promises";
 import { join, resolve } from "path";
 import { v4 as uuidv4 } from "uuid";
 import {
-  app, PORT, WORK_DIR, PROMPT_DIR, LOG_FILE, log, startWatchdog,
+  app, PORT, WORK_DIR, PROMPT_DIR, LOG_FILE, log, resumeTesterAttestations, startWatchdog,
 } from "./app";
 
 // ── Start ───────────────────────────────────────────────────────────
@@ -26,6 +26,7 @@ const server = app.listen(PORT, () => {
   console.log(`[harness-srv] prompt dir: ${PROMPT_DIR}`);
   log("info", `listening on port ${PORT} (work dir: ${WORK_DIR}, log: ${LOG_FILE})`);
   startWatchdog();
+  void resumeTesterAttestations();
 });
 
 server.on('error', (err: NodeJS.ErrnoException) => {
