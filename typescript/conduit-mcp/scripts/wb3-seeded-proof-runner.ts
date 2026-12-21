@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { seedDatabase } from "./seed-database";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
@@ -30,10 +31,7 @@ if (!NEXUS_DSN) throw new Error("WB3_NEXUS_DSN (read-only nexus) required");
 
 const SEED_DSN = process.env.CONDUIT_PG_DSN;
 if (!SEED_DSN) throw new Error("CONDUIT_PG_DSN (seed) required");
-const seedDb = new URL(SEED_DSN).pathname.replace(/^\//, "");
-if (!seedDb.startsWith("nexus_wb3_seed_")) {
-  throw new Error(`refusing to run: CONDUIT_PG_DSN does not name a nexus_wb3_seed_* database (${seedDb})`);
-}
+const seedDb = seedDatabase(SEED_DSN);
 
 const sha256 = (p: string) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 const nowIso = (d: Date | string | null) => (d == null ? null : new Date(d).toISOString());

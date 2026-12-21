@@ -548,6 +548,15 @@ jobs:
           fi
           echo "coverage/nebula.lcov: $(grep -c '^SF:' coverage/nebula.lcov) files"
 
+      - name: Test fixture cleanup, seed targeting and filesystem origin policy
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        run: |
+          typescript/harness-srv/node_modules/.bin/c8 --reporter=lcovonly --reports-dir=coverage/guards \
+            --include=typescript/secure-file-system-server/browser-origin.ts \
+            --include=typescript/conduit-mcp/scripts/seed-database.ts \
+            --include=typescript/nebula-srv/tests/fixture-cleanup.ts \
+            node --experimental-strip-types --test bin/tests/sonar-scope.test.mjs
+
       - name: Assemble TypeScript lcov report
         if: steps.sonar-preflight.outputs.ready == 'true'
         # One report path for sonar.javascript.lcov.reportPaths; each service's
@@ -556,13 +565,13 @@ jobs:
         # new_coverage for that service, which is the failure this wiring
         # exists to end.
         run: |
-          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov; do
+          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/guards/lcov.info; do
             if [ ! -s "$part" ]; then
               echo "::error::$part missing or empty — refusing to scan with partial TypeScript coverage"
               exit 1
             fi
           done
-          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov \
+          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/guards/lcov.info \
             > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 

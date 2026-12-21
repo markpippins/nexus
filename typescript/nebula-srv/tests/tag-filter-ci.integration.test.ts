@@ -31,6 +31,7 @@
  */
 
 import * as http from 'http';
+import { withFixtureCleanup } from './fixture-cleanup';
 
 const BASE = process.env.NEBULA_TEST_BASE || 'http://localhost:3101';
 const NS = `r8readcase-${Date.now()}`;
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
   const control = await insert(['area:Outbox'], `${NS} control`);
   const created: Fixture[] = [upper, lower, mixed, control];
 
-  try {
+  await withFixtureCleanup(async () => {
     // 1. Write-side verbatim for non-routing tags — the Ruling 8 contract.
     const roundTrip = await httpReq('GET', `/api/agent-records?id=${upper.id}`);
     await expect(
@@ -178,7 +179,7 @@ async function main(): Promise<void> {
     const neg = await httpReq('GET', `/api/agent-records?tag=to:nobody&pageSize=500&includeContent=false`);
     const negIds: string[] = (neg.body.items ?? []).map((r: any) => r.id);
     await expect(!created.some((f) => negIds.includes(f.id)), 'negative control: to:nobody matches none');
-  } finally {
+  }, async () => {
     // ── cleanup: delete fixtures; failure to clean is reported, not swallowed ──
     for (const f of created) {
       const del = await httpReq('DELETE', `/api/agent-records/${f.id}`);
@@ -188,7 +189,7 @@ async function main(): Promise<void> {
     const leftovers: string[] = (probe.body.items ?? []).map((r: any) => r.id);
     if (leftovers.length > 0) throw new Error(`FAIL: cleanup left ${leftovers.length} fixture(s) behind`);
     console.log('  ok: cleanup verified (0 fixtures remain)');
-  }
+  });
 
   console.log('PASS: case-insensitive tag filter (Ruling 8 read-side) verified end-to-end');
 }
