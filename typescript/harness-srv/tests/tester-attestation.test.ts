@@ -222,6 +222,17 @@ async function main(): Promise<void> {
   console.log("== verdict parsing ==");
   {
     assert(extractVerdict("**Verdict:** APPROVED") === "approved", "bold markdown verdict");
+    // A real OpenCode reply in PR #1316 used a heading immediately before
+    // the declaration. Exercise the decoded text, not just an escaped stream.
+    const message = (text: string) => JSON.stringify({ type: "text", part: { text } });
+    const headed = (text: string) => extractVerdict(testerAnswer(message(text)));
+    assert(headed("Independent verdict:\n\nVerdict: APPROVED") === "approved",
+      "standalone heading leaves the next label readable");
+    assert(headed("Verdict: approved\nIndependent verdict:\nVerdict: REJECTED") === "rejected",
+      "a final rejection after a heading supersedes earlier approval");
+    assert(headed("Verdict:\r\n**Verdict:** HOLD") === "hold", "headed hold with CRLF");
+    assert(headed("Independent verdict:\n\nVerdict:") === null, "headings alone cannot approve");
+    assert(headed("Verdict:\nAPPROVED") === "approved", "a value may still start on a new line");
     assert(extractVerdict("VERDICT: PASS") === "approved", "PASS reads as approval");
     assert(
       extractVerdict("TESTER VERDICT: REJECTED — the new gate is vacuous") === "rejected",
