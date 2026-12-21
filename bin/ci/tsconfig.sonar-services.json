@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "lib": [
+      "ES2022"
+    ],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": [
+    "../../typescript/address-tts-mcp/src/**/*",
+    "../../typescript/assembly-mcp/src/**/*",
+    "../../typescript/cascade-srv/src/**/*",
+    "../../typescript/execution-srv/src/**/*",
+    "../../typescript/pty-srv/src/**/*",
+    "../../typescript/role-memory-srv/src/**/*",
+    "../../typescript/semantics-mcp/src/**/*",
+    "../../typescript/semantics-srv/src/**/*",
+    "../../typescript/slash-command-mcp/src/**/*",
+    "../../typescript/tackle-prompt-sync-srv/src/**/*",
+    "../../typescript/tackle-srv/src/**/*",
+    "../../typescript/ui-event-bus/src/**/*",
+    "../../typescript/voyager-srv/src/**/*"
+  ]
+}

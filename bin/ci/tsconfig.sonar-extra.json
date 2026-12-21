@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "node",
+    "jsx": "react-jsx",
+    "noResolve": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "../../python/fs/fs-crawler/ui/src/**/*",
+    "../../python/fs/fs-crawler/ui/vite.config.ts",
+    "../../typescript/conduit-mcp/_archived/*.ts",
+    "../../typescript/conduit-mcp/scripts/**/*.ts",
+    "../../typescript/conduit-mcp/src/db.schema.test.ts",
+    "../../typescript/conduit-mcp/src/receipts-routing.test.ts",
+    "../../typescript/conduit-mcp/src/schema-test-setup.ts",
+    "../../typescript/conduit-mcp/src/wrp-contract-adjacency.test.ts",
+    "../../typescript/conduit-mcp/tests/**/*.ts",
+    "../../typescript/conduit-mcp/vitest.config.ts",
+    "../../typescript/execution-srv/vitest.config.ts",
+    "../../typescript/harness-srv/tests/**/*.ts",
+    "../../typescript/harness-srv/vitest.config.ts",
+    "../../typescript/heartbeat-client/cli.ts",
+    "../../typescript/mcp-bridge/tests/**/*.ts",
+    "../../typescript/nebula-mcp/vitest.config.ts",
+    "../../typescript/nebula-srv/migrations/*.ts",
+    "../../typescript/nebula-srv/tests/**/*.ts",
+    "../../typescript/nebula-srv/vitest.config.ts",
+    "../../typescript/peb-mcp/smoke.ts",
+    "../../typescript/projection-core/scripts/**/*.ts",
+    "../../typescript/role-memory-srv/vitest.config.ts",
+    "../../typescript/secure-file-system-server/src/**/*.ts",
+    "../../typescript/semantics-srv/scripts/**/*.ts",
+    "../../typescript/semantics-srv/tests/**/*.ts",
+    "../../typescript/tackle-mcp/vitest.config.ts",
+    "../../typescript/tackle-prompt-sync-srv/vitest.config.ts",
+    "../../typescript/tackle-srv/vitest.config.ts",
+    "../../typescript/terrain-mcp/scripts/**/*.ts",
+    "../../typescript/unsplash/image-search.ts"
+  ]
+}

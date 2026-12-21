@@ -644,7 +644,7 @@ jobs:
             -Dsonar.projectKey=nexus \
             -Dsonar.projectBaseDir="$GITHUB_WORKSPACE" \
             -Dsonar.working.directory="$GITHUB_WORKSPACE/.scannerwork" 2>&1 | \
-            python3 -u bin/ci/sonar_scan_guard.py
+            python3 -u bin/ci/sonar_scan_guard.py --profile
 
       - name: Align new_coverage quality-gate condition with this scan's analysis (nexus)
         # Runs AFTER the scan and reads this scan's report-task.txt (ceTaskId ->
