@@ -6,7 +6,7 @@ on:
     branches: ['**']
   push:
     branches: [ main ]
-  # On-demand runs: cache verification (npm entry, same rationale as mesh-pytest).
+  # On-demand runs include the same coverage and scan checks.
   workflow_dispatch:
 
 permissions:
@@ -377,18 +377,26 @@ jobs:
             exit 1
           fi
 
+      - name: Select runner-local npm cache
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # A persistent runner already retains npm's content store. Restoring
+        # the shared ~/.npm archive cost 69–350 seconds per scan on Titanium.
+        # Use fixed directories outside checkout. Keep PRs and manual runs
+        # separate from main pushes, and never cache installed node_modules.
+        run: |
+          scope=checks
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            scope=main
+          fi
+          cache="$HOME/.cache/nexus-ci/sonar-npm/$scope"
+          install -d -m 700 "$cache"
+          printf 'NPM_CONFIG_CACHE=%s\n' "$cache" >> "$GITHUB_ENV"
+
       - name: Setup Node (scanner runner)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The runner's non-interactive PATH
-        # does not source nvm.sh; setup-node guarantees a Node on PATH (ARM64 compatible).
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4  # wf-lint-allow: node-cache — persistent npm store selected above
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            typescript/conduit-mcp/package-lock.json
-            typescript/harness-srv/package-lock.json
-            typescript/nebula-srv/package-lock.json
 
       - name: Generate TypeScript coverage (vitest → lcov)
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -412,8 +420,8 @@ jobs:
         run: |
           mkdir -p coverage
           cd typescript/conduit-mcp
-          if [ ! -d node_modules ]; then npm ci --no-audit --no-fund || true; fi
-          npx vitest run src/compile-verdict.test.ts src/compile-identity.test.ts \
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/vitest run src/compile-verdict.test.ts src/compile-identity.test.ts \
             src/runtime-kernel-fold.test.ts \
             src/unblock-requeued.test.ts \
             src/db.cancel-plan-work-requests.test.ts \
@@ -422,7 +430,7 @@ jobs:
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/ts-raw \
             --coverage.reporter=lcovonly
-          cd ../.. || true
+          cd ../..
           if [ ! -s coverage/ts-raw/lcov.info ]; then
             echo "::error::coverage/ts-raw/lcov.info missing or empty — Sonar would record no TypeScript coverage"
             exit 1
@@ -462,15 +470,19 @@ jobs:
           # a node_modules left by an older branch would not contain the c8 this
           # step just gained as a devDependency (npx would then fetch it
           # ad hoc or fail offline).
-          npm ci --no-audit --no-fund
-          npx c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
             --include=src/child-process.ts \
             --include=src/codex-cli.ts \
             --include=src/agy-cli.ts \
             --include=src/terminal.ts \
             --include=src/tester-attestation.ts \
             --include=src/capacity-admission.ts \
-            bash -c 'npx tsx tests/child-process.test.ts && npx tsx tests/codex-cli.test.ts && npx tsx tests/agy-cli.test.ts && npx tsx tests/terminal.test.ts && npx tsx tests/tester-attestation.test.ts && npx tsx tests/capacity-admission.test.ts'
+            bash -e -c '
+              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission; do
+                ./node_modules/.bin/tsx "tests/$suite.test.ts"
+              done
+            '
           cd ../..
           if [ ! -s coverage/harness-raw/lcov.info ]; then
             echo "::error::coverage/harness-raw/lcov.info missing or empty — Sonar would record no harness coverage"
@@ -505,9 +517,9 @@ jobs:
           # Unconditional for the same reason as harness-srv: a stale
           # node_modules from another branch would not carry the committed
           # @vitest/coverage-v8.
-          npm ci --no-audit --no-fund
+          npm ci --prefer-offline --no-audit --no-fund
           # Avoid competing loopback bursts from the three rate-limit suites.
-          npx vitest run --maxWorkers=1 src/attestation-idempotency.test.ts \
+          ./node_modules/.bin/vitest run --maxWorkers=1 src/attestation-idempotency.test.ts \
             src/routes-http-delete-provenance.test.ts \
             src/native-workrequests.test.ts \
             src/requirement-delete.test.ts \
