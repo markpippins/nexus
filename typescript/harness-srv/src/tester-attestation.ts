@@ -99,8 +99,10 @@ export type AttestationVerdict = "approved" | "rejected" | "hold";
 // No `\s*` between the lead-in and `verdict`: the non-word alternative already
 // consumes the space, and a class that matches whitespace next to a `\s*` is a
 // super-linear pattern (typescript:S5852), which the quality gate refuses.
+// Look ahead for the value without consuming it. In "verdict:\nVerdict: HOLD"
+// the apparent first value is itself the label for the actual decision.
 const VERDICT_LABEL_RE =
-  /(?:\\[nrt]|^|[^A-Za-z0-9_])verdict\b[\s*_`]*[:=\-–—]{1,2}[\s_*`]*`?([A-Za-z][A-Za-z_-]{1,40}(?:\s+requested)?)/gi;
+  /(?:\\[nrt]|^|[^A-Za-z0-9_])verdict\b[\s*_`]*[:=\-–—]{1,2}(?=[\s_*`]*([A-Za-z][A-Za-z_-]{1,40}(?:\s+requested)?))/gi;
 
 /**
  * The last verdict the run DECLARED, normalized, or null.
