@@ -56,6 +56,8 @@ def read(path: str) -> str:
 def run_script(stub_dir: str) -> subprocess.CompletedProcess:
     """Run the refresh script with a stubbed curl on PATH."""
     env = dict(os.environ)
+    env.pop("MEMORY_PROCEDURE_URL", None)
+    env.pop("MEMORY_PROMPT_URL", None)
     env["PATH"] = stub_dir + os.pathsep + env["PATH"]
     return subprocess.run(
         ["bash", SCRIPT], capture_output=True, text=True, env=env, timeout=60
@@ -134,12 +136,20 @@ def test_one_dead_service_still_refreshes_the_other(procedure_dead):
     assert "prompt-bridge" in result.stdout, "the healthy service must still be refreshed"
 
 
-def test_both_dead_exits_nonzero(tmp_path):
+def test_both_dead_reports_each_curl_status_and_exits_nonzero(tmp_path):
     stub = tmp_path / "bin"
     stub.mkdir()
-    write_stub(str(stub), "curl", '#!/bin/sh\necho "down" >&2\nexit 7\n')
+    write_stub(
+        str(stub),
+        "curl",
+        '#!/bin/sh\ncase "$*" in *3500*) exit 7 ;; *) exit 28 ;; esac\n',
+    )
     result = run_script(str(stub))
     assert result.returncode == 1
+    failures = result.stderr.splitlines()
+    assert len(failures) == 2
+    assert "procedure-registry" in failures[0] and "(curl exit 7)" in failures[0]
+    assert "prompt-bridge" in failures[1] and "(curl exit 28)" in failures[1]
 
 
 # ── the cadence invariant ───────────────────────────────────────────────────
