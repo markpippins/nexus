@@ -66,6 +66,8 @@ import type { AttemptOutcome } from "./terminal";
 import { ADMISSION_OUTCOME } from "./admission";
 import {
   fileTesterAttestation,
+  pollTesterAttestations,
+  testerAnswer,
   readCheckoutHead,
   type FileAttestationResult,
 } from "./tester-attestation";
@@ -411,6 +413,35 @@ async function setJobState(
     stdout_preview: job.stdout.slice(-500),
     stderr_preview: job.stderr.slice(0, 500),
   });
+}
+
+// Run once at boot, then at most once per minute. A retry reads the
+// durable completion even after in-memory job eviction or service restart.
+export async function resumeTesterAttestations(): Promise<void> {
+  try {
+    await pollTesterAttestations({
+      connect: () => pool.connect(),
+      nebulaUrl: process.env.NEBULA_URL || "http://localhost:3101",
+      resolved: async (jobId, eventId, attestation) => {
+        await emitEvent({
+          event_type: "harness.attestation.resolved",
+          source: "harness-srv.tester-attestation",
+          aggregate_type: "harness_job",
+          aggregate_id: jobId,
+          causation_id: eventId,
+          caused_by_event_type: "harness.completed",
+          payload: { attestation },
+        });
+        const job = jobs.get(jobId);
+        if (job) job.attestation = attestation;
+        await log("info", `tester retry job=${jobId} result=${JSON.stringify(attestation)}`);
+      },
+    });
+  } catch (err) {
+    console.warn("[tester] attestation poll failed", err);
+  } finally {
+    setTimeout(resumeTesterAttestations, 60_000).unref();
+  }
 }
 
 // ── Role-memory readiness (P1 item 8) ──────────────────────────────
@@ -1774,11 +1805,12 @@ app.post("/run-direct", async (req, res) => {
       // itself (head, rollup, CI run), so writing the record is not a second
       // run: measured 2026-12-13, PR #1211 needed one. Nothing is filed when
       // the run printed no readable verdict or the head has no green rollup.
-      if (String(role).toLowerCase() === "tester") {
+      if (state === "completed" && exitCode === 0 && job?.state === "completed" &&
+          String(role).toLowerCase() === "tester") {
         testerAttestation = await fileTesterAttestation({
           role,
           prompt,
-          output: stdout,
+          output: testerAnswer(stdout),
           verifiedHead,
           cwd: effectiveWorkDir,
           jobId,

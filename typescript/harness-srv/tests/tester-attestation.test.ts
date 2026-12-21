@@ -29,6 +29,10 @@ import {
   extractPrNumber,
   extractVerdict,
   fileTesterAttestation,
+  pollTesterAttestations,
+  PENDING_TESTER_SQL,
+  testerAnswer,
+  retryTesterAttestation,
   gatherCiEvidence,
   readCheckoutBranch,
   readCheckoutHead,
@@ -37,6 +41,7 @@ import {
   type CiEvidence,
   type GhRunner,
   type GitRunner,
+  type PendingAttestation,
 } from "../src/tester-attestation";
 
 let passed = 0;
@@ -81,7 +86,138 @@ const EVIDENCE: CiEvidence = {
   runName: "tests/bin suites",
 };
 
+async function checkDeferred(): Promise<void> {
+  const answer = "Verdict: rejected";
+  assert(testerAnswer([
+    "plain diagnostic",
+    JSON.stringify({type: "tool_use", part: {text:"Verdict: approved"}}),
+  ].join("\n")) === "", "tool evidence cannot declare an approval");
+  assert(testerAnswer(answer) === answer, "plain Ollama answer");
+  assert(testerAnswer(JSON.stringify({type: "item.completed", item: {type:"reasoning",text:answer}})) === "",
+    "Codex reasoning is not an assistant verdict");
+  const stream = JSON.stringify({type: "text", part: {text:answer}});
+  assert(testerAnswer(stream) === answer, "OpenCode assistant output is the source of the verdict");
+  assert(testerAnswer([
+    JSON.stringify({type: "item.completed", item:{type:"agent_message",text:answer}}),
+    JSON.stringify({type: "turn.completed"}),
+  ].join("\n")) === answer, "Codex assistant verdict");
+  assert(testerAnswer(JSON.stringify({event:"result",result:{status:"SUCCESS",response:answer}})) === answer,
+    "agy assistant verdict");
+
+  const url = "https://github.com/owner/repo/pull/1211";
+  const branch = "topic";
+  const jobId = "original-job";
+  let view: Record<string, unknown> = {
+    url, headRefName: branch, state: "OPEN", headRefOid: HEAD,
+    statusCheckRollup: [{status:"IN_PROGRESS"}],
+  };
+  let recovered = false;
+  const posted: AttestationRecord[] = [];
+  const gh: GhRunner = async (args, cwd) => {
+    if (recovered) {
+      assert(args.slice(-2).join(" ") === "--repo owner/repo", "all retry reads pin the repository");
+      assert(cwd !== "/gone", "recovery does not require the original checkout");
+    }
+    if (args[1] === "view") return JSON.stringify(view);
+    if (args[0] === "run") {
+      assert(args.includes(HEAD), "successful workflow lookup pins the original commit");
+      return JSON.stringify([{ status:"completed", conclusion:"success", databaseId:123456 }]);
+    }
+    return JSON.stringify([{number:1211,headRefName:branch}]);
+  };
+  const context = { gh, nebulaUrl:"mock", model:"original-model",
+    post: async (_:string, body:AttestationRecord) => {
+      posted.push(body);
+      return {id:"record-1"};
+    },
+  };
+  const params = {
+    ...context, role:"tester", verifiedHead:HEAD, cwd:"/gone", jobId, output:answer,
+    prompt:"Verify PR #1211", git:async () => branch,
+  };
+  const original = await fileTesterAttestation(params);
+  if (original.filed || !original.pending) throw new Error("missing pending evidence");
+  const ticket: PendingAttestation = JSON.parse(JSON.stringify(original.pending));
+  assert(posted.length === 0 && ticket.verdict === "rejected" && ticket.jobId === jobId,
+    "pending verdict retained without submitting a premature record");
+  assert(!JSON.stringify(ticket).includes("/gone"), "the durable ticket omits working directory");
+  view.url = "https://github.com/owner/repo/pull/1212";
+  const wrong = await fileTesterAttestation(params);
+  assert(!wrong.filed && !wrong.pending, "inconsistent PR URL never queues a ticket");
+  view.url = url;
+  recovered = true;
+  const retry = () => retryTesterAttestation(ticket,jobId,context);
+  view.statusCheckRollup = [];
+  const empty = await retry();
+  assert(!empty.filed && !!empty.pending, "empty rollup must wait for actual CI");
+  view.statusCheckRollup = [{status:"IN_PROGRESS"}];
+  const waiting = await retry();
+  assert(!waiting.filed && !!waiting.pending, "still pending after restart");
+  for (const change of [{jobId:"other"}, {verdict:"unreadable"}, {head:"a123456"}, {repository:"unscoped"}]) {
+    const result = await retryTesterAttestation({...ticket,...change} as PendingAttestation,jobId,context);
+    assert(!result.filed && !result.pending, "invalid binding cannot become an attestation");
+  }
+  for (const change of [
+    {url:"https://github.com/other/repo/pull/1211"}, {state:"CLOSED"},
+    {headRefName:"another"}, {headRefOid: "a".repeat(40)},
+    {statusCheckRollup:[{status:"COMPLETED",conclusion:"FAILURE"}]},
+  ]) {
+    const before = view;
+    view = {...view,...change};
+    const result = await retry();
+    assert(!result.filed && !result.pending, "drift, closure or red CI stops retries without filing");
+    view = before;
+  }
+  assert(posted.length === 0, "no post for invalid, pending or failed work");
+
+  let locked = false;
+  let releaseCount = 0;
+  let settled = false;
+  let superseded = false;
+  const poll = async () => pollTesterAttestations({
+    ...context,
+    gh: async (args, cwd) => {
+      if (superseded && args[0] === "run") settled = true;
+      return gh(args, cwd);
+    },
+    connect: async () => ({
+      query: async (sql:string) => {
+        if (sql.includes("pg_try_advisory_lock")) return {rows:[{acquired:!locked}]};
+        assert(sql === PENDING_TESTER_SQL && sql.includes("j.exit_code = 0") &&
+          sql.includes("j.state = 'completed'") && sql.includes("j.role = 'tester'") &&
+          sql.includes("r.harness_job_id = t.job_id"), "durable successful job and idempotency guards");
+        return {rows:settled ? [] : [{ticket,job_id:jobId,model:context.model,event_id:"completion"}]};
+      },
+      release: (destroy?: boolean) => { if (destroy) releaseCount++; },
+    }),
+    resolved: async (id, event, result) => {
+      assert(id === jobId && event === "completion" && result.filed && result.recordId === "record-1",
+        "acknowledge the exact job and completion event");
+      settled = true;
+    },
+  });
+  await poll();
+  assert(!settled, "pending CI remains eligible");
+  view.statusCheckRollup = [{status:"COMPLETED", conclusion:"SUCCESS"},{state:"SUCCESS"}];
+  locked = true;
+  await poll();
+  assert(!settled, "another worker owns the advisory lock");
+  locked = false;
+  superseded = true;
+  await poll();
+  assert(settled && posted.length === 0, "a newer decision during CI lookup prevents stale POST");
+  superseded = false;
+  settled = false;
+  await poll();
+  await poll();
+  assert(releaseCount === 5 && settled && posted.length === 1, "all sessions released, settled verdict posted once");
+  assert(posted[0].harnessJobId === jobId && posted[0].model === context.model &&
+    posted[0].content.includes("verdict: rejected") && posted[0].content.includes(HEAD),
+    "the preserved model, job, full SHA and original rejection reach Nebula");
+}
+
 async function main(): Promise<void> {
+  await checkDeferred();
   // ── verdict parsing ──────────────────────────────────────────────────────
   console.log("== verdict parsing ==");
   {
@@ -346,6 +482,7 @@ async function main(): Promise<void> {
       if (args[0] === "pr" && args[1] === "list") return JSON.stringify(rows);
       if (args[0] === "pr") {
         return JSON.stringify({
+          url: "https://github.com/owner/project/pull/1211", state: "OPEN", headRefName: BRANCH,
           headRefOid: HEAD,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
         });
