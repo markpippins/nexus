@@ -33,8 +33,9 @@ refresh() {
   if out="$(curl -sS -f --max-time "$CURL_TIMEOUT" -X POST "$url" 2>&1)"; then
     printf '%s ok   %-18s %s\n' "$(ts)" "$name" "${out:0:200}"
     return 0
+  else
+    status=$?
   fi
-  status=$?
   printf '%s FAIL %-18s %s (curl exit %s)\n' "$(ts)" "$name" "${out:0:200}" "$status" >&2
   return 1
 }
