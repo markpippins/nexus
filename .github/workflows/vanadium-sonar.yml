@@ -14,7 +14,7 @@ permissions:
 
 # One in-flight scan per pull request (per ref for push / workflow_dispatch): a
 # new push supersedes its predecessor instead of queueing behind it. The
-# vanadium runner is a single slot, so without this block rapid pushes to one
+# scanner runner is a single slot, so without this block rapid pushes to one
 # PR ran strictly back-to-back — four runs on 2026-11-21 spanned 17:08:15 →
 # 18:03:21, each starting the second the previous job released the runner, and
 # the final scan reported on a commit ~55 minutes stale. Grouping by PR number
@@ -29,16 +29,10 @@ concurrency:
 
 jobs:
   sonar:
-    # Any self-hosted Linux runner may take this job: vanadium (ARM64, the box
-    # that hosts the SonarQube server) or titanium (x64) when vanadium is away.
-    # Pinning the `vanadium` label left the required `sonar` check queued with
-    # no runner and no verdict for as long as that box was down (PR #1193,
-    # 2026-12-10: queued 35+ min, runner offline). The pre-flight below is what
-    # makes the wider label safe — on titanium the server is unreachable, the
-    # scan is skipped with a warning, and the job reports that skip instead of
-    # a false code failure (DBA record f8b7f689). A real scan, with a real
-    # quality-gate verdict, still needs vanadium up.
-    runs-on: [self-hosted, Linux]
+    # Titanium is the X64 runner. Vanadium hosts SonarQube and backups.
+    # Co-locating the scanner there exhausted swap and left the TypeScript
+    # analysis incomplete even though the scanner returned success.
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -50,14 +44,8 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        # DBA resilience fix (record f8b7f689): the job runs on label
-        # [self-hosted, Linux]; when the vanadium runner is offline
-        # (laptop off the home network) the titanium runner picks it up,
-        # and sonar-scanner then fails against the unreachable server —
-        # a network condition masquerading as a code failure, red on every
-        # PR and on main. The preflight must receive SONAR_HOST_URL just like
-        # the scan step; otherwise the probe reports a workflow-contract error
-        # and silently skips all coverage/scanner work even on the home LAN.
+        # Preserve the DBA reachability policy (f8b7f689) when the scanner
+        # is off the LAN. Use the same authenticated endpoint as the scan.
         # The probe checks DNS, TCP, the SonarQube liveness endpoint, and the
         # authenticated settings endpoint used by a real scan.
         # Exit 0 -> ready=true, run the scan exactly as before; the quality
@@ -81,7 +69,7 @@ jobs:
 
       - name: Reset coverage directory and scanner workspace
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The vanadium runner is persistent, so a previous run's
+        # The scanner runner is persistent, so a previous run's
         # coverage/python.xml survives a failed pytest and is then ingested as
         # current coverage for this scan. Start every scan from an empty tree so
         # a stale report can never stand in for a report this run did not make.
@@ -389,9 +377,9 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Node (vanadium runner)
+      - name: Setup Node (scanner runner)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # vanadium ships nvm v25.8.1 in ~/.nvm but the runner's non-interactive PATH
+        # The runner's non-interactive PATH
         # does not source nvm.sh; setup-node guarantees a Node on PATH (ARM64 compatible).
         uses: actions/setup-node@v4
         with:
@@ -589,7 +577,7 @@ jobs:
         # aarch64 SHA fetched from https://binaries.sonarsource.com/.../sonar-scanner-cli-8.1.0.6389-linux-aarch64.zip.sha256
         # and verified live on vanadium (aarch64) 2026-09-11: 5e1c93...14628ba5.
         # linux-x64 SHA is the existing pin bb8f70...499d0b. The step is arch-aware
-        # so the ARM64 vanadium runner (and x64 titanium fallback) both get a matching JRE.
+        # to select the matching JRE.
         run: |
           ARCH="$(uname -m)"
           if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
@@ -638,11 +626,13 @@ jobs:
           # periods=None, new_lines=None). Without projectVersion the server
           # does compute a period, so the gate measures real code. Empty
           # new-code windows are worse than a red gate; see record b1e19537.
+          set -o pipefail
           "$HOME/bin/sonar-scanner" \
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.projectKey=nexus \
             -Dsonar.projectBaseDir="$GITHUB_WORKSPACE" \
-            -Dsonar.working.directory="$GITHUB_WORKSPACE/.scannerwork"
+            -Dsonar.working.directory="$GITHUB_WORKSPACE/.scannerwork" 2>&1 | \
+            python3 -u bin/ci/sonar_scan_guard.py
 
       - name: Align new_coverage quality-gate condition with this scan's analysis (nexus)
         # Runs AFTER the scan and reads this scan's report-task.txt (ceTaskId ->
