@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export function allowBrowserOrigin(
   req: Pick<IncomingMessage, 'headers'>,
   res: Pick<ServerResponse, 'setHeader' | 'writeHead' | 'end'>,
-  configured = process.env.FS_SERVER_CORS_ORIGINS ?? 'http://localhost:4200,http://127.0.0.1:4200,http://titanium:4200',
+  configured = process.env.FS_SERVER_CORS_ORIGINS ?? 'http://localhost:4200,http://127.0.0.1:4200',
 ): boolean {
   res.setHeader('Vary', 'Origin');
   const origin = req.headers.origin;

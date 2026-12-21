@@ -53,3 +53,20 @@ test('filesystem requests with Origin require an exact configured browser origin
     assert.equal(!!response.done, !allowed);
   }
 });
+
+test('default browser access is limited to the local console', t => {
+  const previous = process.env.FS_SERVER_CORS_ORIGINS;
+  delete process.env.FS_SERVER_CORS_ORIGINS;
+  t.after(() => {
+    if (previous !== undefined) process.env.FS_SERVER_CORS_ORIGINS = previous;
+  });
+  const permitted = origin => allowBrowserOrigin({headers: {origin}}, {
+    setHeader() {}, writeHead() {}, end() {},
+  });
+  assert.equal(permitted('http://localhost:4200'), true);
+  assert.equal(permitted('http://127.0.0.1:4200'), true);
+  assert.equal(permitted('http://titanium:4200'), false);
+  process.env.FS_SERVER_CORS_ORIGINS = 'https://console.example';
+  assert.equal(permitted('https://console.example'), true);
+  assert.equal(permitted('http://localhost:4200'), false);
+});
