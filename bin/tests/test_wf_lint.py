@@ -1252,10 +1252,8 @@ class WfLintTest(unittest.TestCase):
         self.assertIn("rules: node-cache,pip-cache", proc.stdout)
 
     def test_real_repo_node_pip_workflows_green(self):
-        # Born-green invariant on the remediated fleet (broker-e2e +
-        # vanadium-sonar carry cache: npm; mesh-pytest/vanadium-sonar pip
-        # already cached). Rots the moment a lock-bearing npm job or a -r
-        # pip job drops its cache input again.
+        # Require caching on the real workflows. vanadium-sonar uses a
+        # runner-local store covered by test_sonar_npm_cache.py.
         proc = self._run(
             os.path.join(REPO_ROOT, ".github", "workflows"),
             None, "--rule", "node-cache", "--rule", "pip-cache",
