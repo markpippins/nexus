@@ -473,13 +473,14 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           ./node_modules/.bin/c8 --reporter=lcovonly --reports-dir=../../coverage/harness-raw \
             --include=src/child-process.ts \
+            --include=src/opencode-cli.ts \
             --include=src/codex-cli.ts \
             --include=src/agy-cli.ts \
             --include=src/terminal.ts \
             --include=src/tester-attestation.ts \
             --include=src/capacity-admission.ts \
             bash -e -c '
-              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission; do
+              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission opencode-cli; do
                 ./node_modules/.bin/tsx "tests/$suite.test.ts"
               done
             '
