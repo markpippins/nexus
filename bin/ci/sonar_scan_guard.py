@@ -20,12 +20,16 @@ def check(lines):
     expected = None
     success = False
     for line in lines:
-        match = re.match(r"^(?:\d\d:\d\d:\d\d\.\d+\s+)?(INFO|ERROR)\s+(.+)", line)
+        match = re.match(r"^(?:\d\d:\d\d:\d\d\.\d+\s+)?(INFO|WARN|ERROR)\s+(.+)", line)
         if not match:
             continue
         level, message = match.groups()
         if level == "ERROR":
             return "scanner logged an error"
+        # SonarJS counts files with no matching TS project as completed,
+        # e.g. "Skipped 88 file(s) ..." followed by a green 475/475.
+        if re.match(r"Skipped [1-9]\d* file(?:s|\(s\))? because .*not part of any tsconfig", message, re.I):
+            return "TypeScript files skipped — check sonar.typescript.tsconfigPaths"
         if message.startswith("Sensor "):
             if expected is not None:
                 return "sensor ended without its file count"
@@ -55,6 +59,9 @@ def stream():
 
 if __name__ == "__main__":
     output = stream()
+    if "--profile" in sys.argv:
+        from sonar_scan_profile import profile
+        output = profile(output)
     error = check(output)
     if error:
         # Keep draining so the original scanner diagnostics reach the job log.

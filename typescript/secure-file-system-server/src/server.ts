@@ -1,4 +1,5 @@
 import * as http from 'http';
+import { allowBrowserOrigin } from '../browser-origin.js';
 import * as dotenv from 'dotenv';
 import * as path from 'path';
 import { startHeartbeat } from 'heartbeat-client';
@@ -59,7 +60,7 @@ const router = createRestFsServiceRouter(restFsService, {
 // Add CORS headers and health check
 const server = http.createServer((req, res) => {
   // Handle CORS preflight
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!allowBrowserOrigin(req, res)) return;
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 

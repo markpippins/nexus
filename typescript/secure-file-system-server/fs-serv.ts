@@ -2,6 +2,7 @@
 
 import { fileURLToPath } from 'url';
 import * as http from 'http';
+import { allowBrowserOrigin } from './browser-origin.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as dotenv from 'dotenv';
@@ -99,7 +100,7 @@ const server = http.createServer(async (req, res) => {
     });
 
     // Handle CORS pre-flight requests and set CORS headers for all responses.
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (!allowBrowserOrigin(req, res)) return;
     res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 

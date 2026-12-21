@@ -10,6 +10,7 @@
  */
 
 import * as http from 'http';
+import { withFixtureCleanup } from './fixture-cleanup';
 
 const BASE = process.env.NEBULA_TEST_BASE || 'http://localhost:3101';
 const NS = `norm-${Date.now()}`;
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
   console.log(`tag normalizer integration (ns=${NS}) against ${BASE}`);
   const created: Array<{ id: string }> = [];
 
-try {
+  await withFixtureCleanup(async () => {
     // ── Ruling 38J: POST REJECTS a case-only routing tag ──────────────────
     // A routing tag whose case differs from canonical (`to:DBA`) is a routing
     // bug that historically caused delivery loss (DBA inspection 26a6acb3), not
@@ -134,7 +135,7 @@ try {
     await expect(patchedTags.includes('patched-flag'), 'PATCH stored quote-stripped tag', patchedTags);
 
     console.log('PASS: write-side tag normalizer verified end-to-end');
-  } finally {
+  }, async () => {
     for (const f of created) {
       const del = await httpReq('DELETE', `/api/agent-records/${f.id}`);
       if (del.status !== 200) console.error(`  WARN: cleanup ${f.id} -> ${del.status}`);
@@ -143,7 +144,7 @@ try {
     const left: string[] = (probe.body.items ?? []).map((r: any) => r.id);
     if (left.length > 0) throw new Error(`FAIL: cleanup left ${left.length} fixture(s)`);
     console.log('  ok: cleanup verified (0 fixtures remain)');
-  }
+  });
 }
 
 main().catch((e: Error) => {

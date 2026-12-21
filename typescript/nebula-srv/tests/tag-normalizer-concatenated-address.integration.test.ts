@@ -36,6 +36,7 @@
  */
 
 import * as http from 'http';
+import { withFixtureCleanup } from './fixture-cleanup';
 
 const BASE = process.env.NEBULA_TEST_BASE || 'http://localhost:3101';
 // Deliberately NOT `norm-…`: that is the sibling suite's prefix, and a title
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
 
   const noConcatenationSurvives = (tags: string[]): boolean => tags.every((t) => toBoundaries(t) <= 1);
 
-  try {
+  await withFixtureCleanup(async () => {
     // ── S1: the canonical R13 step-2 defect, two-way ──
     const s1 = await post('two-way', ['to:engineer-to:engineer-ii']);
     check(
@@ -243,7 +244,7 @@ async function main(): Promise<void> {
       'S12 no fixture retained an untrimmed or empty tag',
       allTags.filter((t) => t.trim() !== t || t === ''),
     );
-  } finally {
+  }, async () => {
     for (const f of created) {
       const del = await httpReq('DELETE', `/api/agent-records/${f.id}`);
       if (del.status !== 200) console.error(`  WARN: cleanup ${f.id} -> ${del.status}`);
@@ -252,7 +253,7 @@ async function main(): Promise<void> {
     const left: string[] = (probe.body.items ?? []).map((r: any) => r.id);
     if (left.length > 0) throw new Error(`FAIL: cleanup left ${left.length} fixture(s)`);
     console.log('  ok: cleanup verified (0 fixtures remain)');
-  }
+  });
 
   if (failures > 0) {
     console.error(`FAIL: ${failures} concatenated-address assertion(s) failed against ${BASE}`);

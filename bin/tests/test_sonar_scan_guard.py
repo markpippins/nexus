@@ -50,6 +50,28 @@ class ScanGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         self.assertIn(CLEAN, result.stdout)
 
+        self.assertIn('Sonar scan seconds: ', result.stderr)
+
+    def test_project_skips_rejected_even_when_progress_reports_completion(self):
+        for message in (
+            "INFO  Skipped 88 file(s) because they were not part of any tsconfig.json "
+            "(enable debug logs to see the full list)",
+            "WARN  Skipped 1 file because it was not part of any tsconfig.json",
+        ):
+            with self.subTest(message=message):
+                log = CLEAN.replace("12:04:47.201", message + "\n12:04:47.201")
+                result = self.run_pipeline(log)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("TypeScript files skipped", result.stdout)
+                self.assertIn("EXECUTION SUCCESS", result.stdout)
+
+    def test_unrelated_or_zero_skips_are_permitted(self):
+        result = self.run_pipeline(
+            "INFO  Skipped 0 file(s) because they were not part of any tsconfig.json\n"
+            "INFO  Skipped 7 files because of SCM ignores\n" + CLEAN
+        )
+        self.assertEqual(result.returncode, 0, result)
+
     def test_scanner_error_survives_successful_guard(self):
         self.assertEqual(self.run_pipeline(CLEAN, status=17).returncode, 17)
 
