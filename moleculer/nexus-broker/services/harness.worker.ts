@@ -11,6 +11,27 @@ import { join } from "path";
 import { emitExecutionTelemetry, loadGoverningText } from "../lib/execution-telemetry.ts";
 import { resolveOllamaNumPredictFromEnv } from "../lib/ollama-options.ts";
 import { decidePlanSubmission, LATEST_PLAN_RECEIPT_SQL } from "../lib/plan-lifecycle.ts";
+import { agyArgs, agyModelFromEnv } from "../lib/agy-cli.ts";
+import { codexArgs, codexModelFromEnv, codexSandboxFromEnv } from "../lib/codex-cli.ts";
+import {
+  buildAttemptLadder,
+  buildResolvedModelConfig,
+  type ResolvedModelConfig,
+} from "../lib/harness-model.ts";
+import {
+  agyErrorMessages,
+  agyMarksToStreamMarks,
+  agyRefusalMessage,
+  codexErrorMessages,
+  codexMarksToStreamMarks,
+  codexRefusalMessage,
+  errorMessageFromEvent,
+  errorMessagesOf,
+  runHarnessChild,
+  scanAgyStream,
+  scanCodexStream,
+  scanOpencodeStream,
+} from "../lib/harness-stream.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -97,34 +118,6 @@ function decideRoleGovernance(input: RoleGovernanceInput): RoleGovernanceAdmissi
 }
 
 type LeaseDerivedState = "NEVER_LEASED" | "ACTIVE" | "REVOKED" | "EXPIRED";
-
-const OPENCODE_PROVIDER_BY_TACKLE: Record<string, string> = {
-  "prov-1783906359513": "nvidia",
-  "prov-1782144397043": "openrouter",
-  "prov-opencode-go": "opencode-go",
-  "prov-opencode": "opencode",
-  "prov-ollama": "ollama",
-  "prov-deepseek": "deepseek",
-};
-
-function opencodeProviderFromConfig(configJson: unknown): string | undefined {
-  if (!configJson) return undefined;
-  try {
-    const parsed = typeof configJson === "string" ? JSON.parse(configJson) : configJson;
-    const name = parsed?.opencodeProvider;
-    return typeof name === "string" && name.length > 0 ? name : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function opencodeModelId(providerId: string, modelIdentifier: string, override?: string): string {
-  const provider = override || OPENCODE_PROVIDER_BY_TACKLE[providerId];
-  if (provider) return `${provider}/${modelIdentifier}`;
-  const slash = modelIdentifier.indexOf("/");
-  if (slash > 0) return modelIdentifier.slice(0, slash) + "/" + modelIdentifier;
-  return modelIdentifier;
-}
 
 const KNOWN_EXECUTORS = new Set([
   // keep in lockstep with typescript/harness-srv/src/governance.ts (port-canary
@@ -639,7 +632,7 @@ export default class HarnessWorker extends Service {
     };
   }
 
-  private async resolveRoleModel(role: string): Promise<any | null> {
+  private async resolveRoleModel(role: string): Promise<ResolvedModelConfig | null> {
     const pool = await this.getPool();
     const result = await pool.query(
       `SELECT m.model_identifier,
@@ -664,54 +657,7 @@ export default class HarnessWorker extends Service {
        ORDER BY cb.priority ASC`,
       [role],
     );
-    if (result.rows.length === 0) return null;
-
-    const parseJson = (v: any): Record<string, any> =>
-      typeof v === "string" ? JSON.parse(v) : v;
-
-    const rows = result.rows as any[];
-    const PROVIDER_RANK: Record<string, number> = {
-      "prov-nvidia": 0, "prov-openrouter": 1, "prov-opencode-go": 2,
-      "prov-opencode": 3, "prov-ollama": 4, "prov-deepseek": 5,
-    };
-    rows.sort(
-      (a, b) =>
-        (a.priority ?? 0) - (b.priority ?? 0) ||
-        (PROVIDER_RANK[a.provider_id] ?? 6) - (PROVIDER_RANK[b.provider_id] ?? 6),
-    );
-
-    const primary = rows[0];
-    const fallbacks = rows.slice(1).map((f: any) => ({
-      priority: f.priority,
-      model_identifier: f.model_identifier,
-      provider_id: f.provider_id ?? "",
-      provider_type: f.provider_type ?? "",
-      api_key: f.api_key ?? null,
-      endpoint_url: f.endpoint_url ?? null,
-      harness_id: f.harness_id ?? "",
-      harness_name: f.harness_name ?? "",
-      invocation_semantics: parseJson(f.invocation_semantics),
-      invocation_mode: f.invocation_mode ?? "",
-    }));
-
-    return {
-      model_identifier: primary.model_identifier,
-      provider_id: primary.provider_id ?? "",
-      provider_name: primary.provider_name ?? "",
-      provider_type: primary.provider_type ?? "",
-      api_key: primary.api_key ?? null,
-      endpoint_url: primary.endpoint_url ?? null,
-      harness_id: primary.harness_id ?? "",
-      harness_name: primary.harness_name ?? "",
-      invocation_semantics: parseJson(primary.invocation_semantics),
-      invocation_mode: primary.invocation_mode ?? "",
-      fallback_models: fallbacks,
-      opencode_model_id: opencodeModelId(
-        primary.provider_id ?? "",
-        primary.model_identifier,
-        opencodeProviderFromConfig(primary.provider_config_json),
-      ),
-    };
+    return buildResolvedModelConfig(result.rows as any[]);
   }
 
   private async getDefaultHarness(preferredId?: string): Promise<{ id: string; config: Record<string, any> }> {
@@ -1246,12 +1192,19 @@ export default class HarnessWorker extends Service {
         return { job_id: jobId, error: configAdmission.message, admission: { outcome: ADMISSION_OUTCOME.ADMISSION_DENIED, reason: configAdmission.outcome } };
       }
 
-      const effectiveHarnessId = harness_id || resolved.harness_id;
+      const ladder = buildAttemptLadder({
+        resolvedModel: resolved.model,
+        defaultHarnessId: resolved.harness_id,
+        harnessIdOverride: harness_id,
+      });
+      const effectiveHarnessId = ladder[0]?.harness_id || harness_id || resolved.harness_id;
       const effectiveWorkDir = work_dir || WORK_DIR;
       const effectiveAgent = agent || resolved.role;
-      const effectiveModel = resolved.model?.opencode_model_id;
+      const effectiveModel = ladder[0]?.model;
 
-      this.logger.info(`run job=${jobId} role=${resolved.role} task=${resolved.task.task_slug} model=${effectiveModel ?? "(harness default)"} wind_task=${wind_task_id}`);
+      this.logger.info(
+        `run job=${jobId} role=${resolved.role} task=${resolved.task.task_slug} harness=${effectiveHarnessId} model=${effectiveModel ?? "(harness default)"} ladder=${ladder.length} wind_task=${wind_task_id}`,
+      );
 
       const startedEventId = await this.emitEvent({
         event_type: "harness.started",
@@ -1336,6 +1289,14 @@ export default class HarnessWorker extends Service {
       let exitCode = 0;
       let stdout = "";
       let stderr = "";
+      let modelUsed: string | null = null;
+      let harnessUsed: string = effectiveHarnessId;
+      const attemptsLog: Array<{
+        model: string | null;
+        harness_id: string;
+        source: "primary" | "fallback";
+        exit_code: number;
+      }> = [];
 
       if (resolveOnly) {
         stdout = JSON.stringify({
@@ -1353,25 +1314,67 @@ export default class HarnessWorker extends Service {
           promptFile,
           wind_task_id,
         });
+        const runDeadline = Date.now() + timeout_ms;
         try {
-          const result = await this.executeHarness({
-            harness_id: effectiveHarnessId,
-            prompt_file: promptFile,
-            work_dir: effectiveWorkDir,
-            agent: effectiveAgent,
-            role: resolved.role,
-            model: effectiveModel,
-            model_identifier: resolved.model?.model_identifier,
-            timeout_ms,
-            jobId,
-          });
-          stdout = result.stdout;
-          stderr = result.stderr;
-          exitCode = result.exitCode;
-        } catch (execError: any) {
-          exitCode = execError.exitCode || 1;
-          stdout = execError.stdout || "";
-          stderr = execError.stderr || execError.message;
+          for (let i = 0; i < ladder.length; i++) {
+            const rung = ladder[i];
+            const remainingMs = runDeadline - Date.now();
+            if (i > 0 && remainingMs < 1_000) {
+              this.logger.warn(
+                `run job=${jobId} role=${resolved.role} run budget of ${timeout_ms}ms exhausted (${remainingMs}ms left) — not starting ${rung.source} ${rung.harness_id}/${rung.model ?? "(unset)"}`,
+              );
+              break;
+            }
+            const session = this.activeSessions.get(jobId);
+            if (session) session.model = rung.model;
+
+            let attemptExit = 1;
+            let attemptStdout = "";
+            let attemptStderr = "";
+            try {
+              const result = await this.executeHarness({
+                harness_id: rung.harness_id,
+                prompt_file: promptFile,
+                work_dir: effectiveWorkDir,
+                agent: effectiveAgent,
+                role: resolved.role,
+                model: rung.model,
+                model_identifier: rung.model_identifier,
+                timeout_ms: Math.max(1_000, remainingMs),
+                jobId,
+              });
+              attemptExit = result.exitCode;
+              attemptStdout = result.stdout;
+              attemptStderr = result.stderr;
+            } catch (execError: any) {
+              attemptExit = execError.exitCode || 1;
+              attemptStdout = execError.stdout || "";
+              attemptStderr = execError.stderr || execError.message;
+            }
+
+            attemptsLog.push({
+              model: rung.model ?? null,
+              harness_id: rung.harness_id,
+              source: rung.source,
+              exit_code: attemptExit,
+            });
+            stdout = attemptStdout;
+            stderr = stderr
+              ? `${stderr}\n--- ${rung.source} (${rung.harness_id}/${rung.model ?? "unset"}) exit=${attemptExit} ---\n${attemptStderr}`
+              : attemptStderr;
+            exitCode = attemptExit;
+            harnessUsed = rung.harness_id;
+
+            if (attemptExit === 0) {
+              modelUsed = rung.model ?? null;
+              break;
+            }
+
+            const next = ladder[i + 1] ?? null;
+            this.logger.warn(
+              `run job=${jobId} role=${resolved.role} ${rung.source} harness=${rung.harness_id} model=${rung.model ?? "(unset)"} exit=${attemptExit} — failing over to ${next ? `${next.source} ${next.harness_id}/${next.model ?? "unset"}` : "none"}`,
+            );
+          }
         } finally {
           this.activeSessions.delete(jobId);
         }
@@ -1388,6 +1391,8 @@ export default class HarnessWorker extends Service {
           wind_task_id,
           role: resolved.role,
           task_slug: resolved.task.task_slug,
+          harness_id: harnessUsed,
+          model_used: modelUsed,
           exit_code: exitCode,
           duration_ms: Date.now() - startTime,
           stdout_preview: stdout.slice(0, 500),
@@ -1417,7 +1422,8 @@ export default class HarnessWorker extends Service {
           stage: "run_complete",
           wind_task_id,
           task_slug: resolved.task.task_slug,
-          harness_id: effectiveHarnessId,
+          harness_id: harnessUsed,
+          model_used: modelUsed,
           exit_code: exitCode,
           duration_ms: Date.now() - startTime,
           stdout_preview: stdout.slice(0, 300),
@@ -1455,7 +1461,7 @@ export default class HarnessWorker extends Service {
             sourceNamespace: "wind",
             executorId: effectiveAgent,
             executedByRole: resolved.role,
-            executedByModel: effectiveModel ?? "(harness default)",
+            executedByModel: modelUsed ?? effectiveModel ?? "(harness default)",
             ticketId: resolved.task?.wind_task_id ?? null,
             workItemId: resolved.task?.tackle_task_id ?? null,
             outcomeStatus: exitCode === 0 ? "SUCCEEDED" : "FAILED",
@@ -1481,7 +1487,9 @@ export default class HarnessWorker extends Service {
           scope: resolved.task.scope,
         },
         outcomes: (resolved.outcomes || []).map((o: any) => ({ code: o.code, description: o.description })),
-        harness_id: effectiveHarnessId,
+        harness_id: harnessUsed,
+        model_used: modelUsed,
+        attempts: attemptsLog,
         exit_code: exitCode,
         stdout,
         stderr,
@@ -1570,6 +1578,10 @@ export default class HarnessWorker extends Service {
       return this.executeOllama(promptContent, role, params.model_identifier ?? params.model, timeout_ms);
     } else if (binary === "opencode") {
       return this.executeOpencode({ ...params, promptContent, binary: config.binary, config });
+    } else if (binary === "codex") {
+      return this.executeCodex({ ...params, promptContent, config });
+    } else if (binary === "agy") {
+      return this.executeAgy({ ...params, promptContent, config });
     }
     throw new Error(`Harness ${harness_id} binary '${binary}' not yet supported`);
   }
@@ -1601,47 +1613,187 @@ export default class HarnessWorker extends Service {
 
   private async executeOpencode(params: any): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const { prompt_file, work_dir, agent, role, model, model_identifier, config, timeout_ms, jobId } = params;
-    const cmd = config.command || config.binary || "opencode";
+    const cmd = process.env.OPENCODE_BIN || config.command || config.binary || "opencode";
+    const resolvedModel = model || model_identifier;
     const args: string[] = [];
     if (config.args) {
       for (const a of config.args) {
         args.push(String(a).replace("{{PROMPT_FILE}}", prompt_file).replace("{{ROLE}}", role));
       }
     } else {
-      args.push("run", "--model", model || model_identifier || role, prompt_file);
+      args.push("run", "--model", resolvedModel || role, prompt_file);
     }
 
-    const child = spawn(cmd, args, {
-      cwd: work_dir,
-      env: { ...(process.env as Record<string, string>), AGENT: agent, ROLE: role },
-      stdio: ["ignore", "pipe", "pipe"],
+    const env: NodeJS.ProcessEnv = {
+      ...(process.env as Record<string, string>),
+      AGENT: agent,
+      ROLE: role,
+      HARNESS_ROLE: role,
+      HARNESS_JOB_ID: jobId,
+    };
+    if (resolvedModel) env.NEXUS_AGENT_MODEL = resolvedModel;
+    else delete env.NEXUS_AGENT_MODEL;
+
+    const run = await runHarnessChild({
+      bin: cmd,
+      args,
+      workDir: work_dir,
+      env,
+      timeoutMs: timeout_ms,
+      label: "opencode",
+      onPid: (pid) => {
+        const session = this.activeSessions.get(jobId);
+        if (session) session.pid = pid;
+      },
+      onJsonLine: (ev, { markOutput, markRefusal }) => {
+        if (ev?.type === "error") {
+          const msg = errorMessageFromEvent(ev);
+          if (msg) markRefusal(msg);
+          return;
+        }
+        if (ev?.type === "text" || ev?.type === "reasoning") {
+          const part = ev.part ?? {};
+          const text =
+            typeof part?.text === "string"
+              ? part.text
+              : typeof ev.text === "string"
+                ? ev.text
+                : "";
+          if (text.trim()) markOutput();
+        }
+      },
+      streamErrors: (stdout) => errorMessagesOf(scanOpencodeStream(stdout)),
+      streamTerminalMarks: (stdout) => scanOpencodeStream(stdout),
     });
 
-    // Track PID for watchdog
-    const session = this.activeSessions.get(jobId);
-    if (session) session.pid = child.pid;
+    return { exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr };
+  }
 
-    let stdout = "";
-    let stderr = "";
-    let killed = false;
-
-    const timer = setTimeout(() => {
-      killed = true;
-      try { child.kill("SIGTERM"); } catch { /* ignore */ }
-    }, timeout_ms);
-
-    return new Promise((resolve) => {
-      child.stdout?.on("data", (d) => { stdout += d; });
-      child.stderr?.on("data", (d) => { stderr += d; });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ exitCode: killed ? 124 : (code ?? 1), stdout, stderr: killed ? stderr + `\n[timeout after ${timeout_ms}ms]` : stderr });
-      });
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        resolve({ exitCode: 1, stdout, stderr: err.message });
-      });
+  private async executeCodex(params: any): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const { work_dir, agent, role, model, model_identifier, promptContent, config, timeout_ms, jobId } = params;
+    const cmd = process.env.CODEX_BIN || config?.command || config?.binary || "codex";
+    // codex expects the bare model_identifier (e.g. `gpt-5.6-luna`), never an
+    // opencode-prefixed `<provider>/<model>`.
+    const bareModel =
+      (typeof model_identifier === "string" && model_identifier.trim()) ||
+      (typeof model === "string" && model.trim()) ||
+      process.env.CODEX_MODEL;
+    const codexModel = codexModelFromEnv(bareModel);
+    const sandbox = codexSandboxFromEnv(config?.sandbox ?? process.env.CODEX_SANDBOX);
+    const args = codexArgs({
+      workDir: work_dir,
+      model: codexModel,
+      sandbox,
+      persistSession: Boolean(config?.persistSession),
     });
+
+    this.logger.info(
+      `codex exec agent=${agent} model=${codexModel} dir=${work_dir} bin=${cmd} sandbox=${sandbox} prompt_chars=${promptContent.length}`,
+    );
+
+    const env: NodeJS.ProcessEnv = {
+      ...(process.env as Record<string, string>),
+      AGENT: agent,
+      ROLE: role,
+      HARNESS_ROLE: role,
+      HARNESS_JOB_ID: jobId,
+      NEXUS_AGENT_MODEL: codexModel,
+    };
+
+    const run = await runHarnessChild({
+      bin: cmd,
+      args,
+      workDir: work_dir,
+      env,
+      stdinContent: promptContent,
+      timeoutMs: timeout_ms,
+      label: "codex",
+      onPid: (pid) => {
+        const session = this.activeSessions.get(jobId);
+        if (session) session.pid = pid;
+      },
+      onJsonLine: (ev, { markOutput, markRefusal }) => {
+        const refusalMsg = codexRefusalMessage(ev);
+        if (refusalMsg) {
+          markRefusal(refusalMsg);
+          return;
+        }
+        if (ev?.type === "item.completed") {
+          const item = ev.item ?? {};
+          const text =
+            typeof item.text === "string"
+              ? item.text
+              : typeof ev.text === "string"
+                ? ev.text
+                : "";
+          if ((item.type === "agent_message" || item.type === "reasoning") && text.trim()) {
+            markOutput();
+          }
+        }
+      },
+      streamErrors: (stdout) => codexErrorMessages(scanCodexStream(stdout)),
+      streamTerminalMarks: (stdout) => codexMarksToStreamMarks(scanCodexStream(stdout)),
+    });
+
+    return { exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr };
+  }
+
+  private async executeAgy(params: any): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const { work_dir, agent, role, model, model_identifier, promptContent, config, timeout_ms, jobId } = params;
+    const cmd = process.env.AGY_BIN || config?.command || config?.binary || "agy";
+    // agy expects the bare model_identifier (e.g. `gemini-4-carbon-medium`),
+    // never an opencode-prefixed `<provider>/<model>`.
+    const bareModel =
+      (typeof model_identifier === "string" && model_identifier.trim()) ||
+      (typeof model === "string" && model.trim()) ||
+      process.env.AGY_MODEL;
+    const agyModel = agyModelFromEnv(bareModel);
+    const args = agyArgs({ model: agyModel, prompt: promptContent });
+
+    this.logger.info(
+      `agy print agent=${agent} model=${agyModel} dir=${work_dir} bin=${cmd} prompt_chars=${promptContent.length}`,
+    );
+
+    const env: NodeJS.ProcessEnv = {
+      ...(process.env as Record<string, string>),
+      AGENT: agent,
+      ROLE: role,
+      HARNESS_ROLE: role,
+      HARNESS_JOB_ID: jobId,
+      NEXUS_AGENT_MODEL: agyModel,
+    };
+
+    const run = await runHarnessChild({
+      bin: cmd,
+      args,
+      workDir: work_dir,
+      env,
+      // Print mode takes the prompt on argv (`--print <prompt>`), not stdin.
+      timeoutMs: timeout_ms,
+      label: "agy",
+      onPid: (pid) => {
+        const session = this.activeSessions.get(jobId);
+        if (session) session.pid = pid;
+      },
+      onJsonLine: (ev, { markOutput, markRefusal }) => {
+        const refusalMsg = agyRefusalMessage(ev);
+        if (refusalMsg) {
+          markRefusal(refusalMsg);
+          return;
+        }
+        if (ev?.event === "step_update") {
+          const su = ev.step_update ?? {};
+          const text = typeof su.text_delta === "string" ? su.text_delta : "";
+          if (su.step_type === "agent_response" && text.trim()) {
+            markOutput();
+          }
+        }
+      },
+      streamErrors: (stdout) => agyErrorMessages(scanAgyStream(stdout)),
+      streamTerminalMarks: (stdout) => agyMarksToStreamMarks(scanAgyStream(stdout)),
+    });
+
+    return { exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr };
   }
 
   private async health(): Promise<any> {

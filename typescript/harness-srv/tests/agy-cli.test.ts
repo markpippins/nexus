@@ -56,7 +56,7 @@ console.log("== agyArgs ==");
   eq(
     agyArgs({ prompt: "hi" }),
     ["--output-format", "stream-json", "--model", AGY_DEFAULT_MODEL, "--dangerously-skip-permissions", "--print", "hi"],
-    "default argv: stream-json/Flash/passthrough/print-last"
+    "default argv: stream-json/default-model/passthrough/print-last"
   );
   assert(
     !agyArgs({ prompt: "hi" }).includes("--agent"),
@@ -79,17 +79,17 @@ console.log("== agyArgs ==");
   eq(
     agyArgs({ model: "", prompt: "hi" }).slice(2, 4),
     ["--model", AGY_DEFAULT_MODEL],
-    "empty model falls back to Gemini Flash"
+    "empty model falls back to AGY_DEFAULT_MODEL"
   );
   eq(
     agyArgs({ model: null, prompt: "hi" }).slice(2, 4),
     ["--model", AGY_DEFAULT_MODEL],
-    "null model falls back to Gemini Flash"
+    "null model falls back to AGY_DEFAULT_MODEL"
   );
 
-  eq(AGY_DEFAULT_MODEL, "gemini-3.8-flash-high", "the default is Gemini Flash");
-  eq(agyModelFromEnv(undefined), AGY_DEFAULT_MODEL, "unset AGY_MODEL keeps Flash");
-  eq(agyModelFromEnv("  "), AGY_DEFAULT_MODEL, "blank AGY_MODEL keeps Flash");
+  eq(AGY_DEFAULT_MODEL, "gemini-4-carbon-medium", "the default is gemini-4-carbon-medium (agy 1.5.14)");
+  eq(agyModelFromEnv(undefined), AGY_DEFAULT_MODEL, "unset AGY_MODEL keeps AGY_DEFAULT_MODEL");
+  eq(agyModelFromEnv("  "), AGY_DEFAULT_MODEL, "blank AGY_MODEL keeps AGY_DEFAULT_MODEL");
   eq(agyModelFromEnv(" gemini-4-hydrogen-low "), "gemini-4-hydrogen-low", "AGY_MODEL override is trimmed and honored");
 }
 

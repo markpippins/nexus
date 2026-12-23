@@ -22,24 +22,27 @@
  *   - agy's bare `--sandbox` flag stays OFF, and `--effort`/`--mode` stay at
  *     their defaults: the harness is the containment layer (PROMPT_DIR and
  *     work-root boundary checks in executeHarness), and the model ids already
- *     encode the effort tier (gemini-3.8-flash-low/medium/high).
+ *     encode the effort tier (e.g. gemini-4-carbon-medium/high).
  *
  * The working directory is inherited from the spawn's cwd (agys `init` event
  * echoes it back); agy has `--add-dir` but no `--cd`, so there is nothing to
  * pass — workDir belongs to the spawn call, not the argv.
  */
 
-/** Gemini Flash, the variant the 2026-11-14 records ran through agy. */
-export const AGY_DEFAULT_MODEL = "gemini-3.8-flash-high";
+/**
+ * Default agy model — verified present in `agy models` on agy 1.5.14
+ * (`gemini-3.8-flash-high` is no longer exposed by agy 1.5.14).
+ */
+export const AGY_DEFAULT_MODEL = "gemini-4-carbon-medium";
 
 export interface AgyArgParams {
-  /** Resolved model (tackle config_bundle); absent means Gemini Flash. */
+  /** Resolved model (tackle config_bundle); absent means AGY_DEFAULT_MODEL. */
   model?: string | null;
   /** Full prompt text; travels on argv (agy print mode has no stdin). */
   prompt: string;
 }
 
-/** AGY_MODEL, trimmed; anything blank keeps the Gemini Flash default. */
+/** AGY_MODEL, trimmed; anything blank keeps AGY_DEFAULT_MODEL. */
 export function agyModelFromEnv(value: string | undefined | null): string {
   const m = (value ?? "").trim();
   return m ? m : AGY_DEFAULT_MODEL;
