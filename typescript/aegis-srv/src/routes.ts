@@ -508,7 +508,7 @@ router.get('/registries/:id/validation-results', async (req, res) => {
     );
     res.json({ items: rows });
   } catch (e) { pgError(res, e); }
-}
+});
 
 router.get('/registries/:id/model-check-results', async (req, res) => {
   try {
