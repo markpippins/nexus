@@ -20,12 +20,32 @@
 # ============================================================================
 set -euo pipefail
 
-NEXUS_ROOT="/home/codex/dev/nexus"
+NEXUS_ROOT="${NEXUS_ROOT:-/home/codex/dev/nexus}"
 VENV_PY="${NEXUS_ROOT}/python/rover/.venv/bin/python"
 EMBED_SCRIPT="${NEXUS_ROOT}/bin/embed_semantic_layers.py"
 OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
 MODEL="nomic-embed-text"
-PSQL=(docker exec -i pgvector_db psql -U pguser -d nexus -t -A -q)
+PG_CONTAINER="${PG_DOCKER_CONTAINER:-pgvector_db}"
+PG_PORT="${PGPORT:-5432}"
+PG_USER="${PGUSER:-pguser}"
+PG_DATABASE="${PGDATABASE:-nexus}"
+if [[ -n "${PGHOST:-}" ]]; then
+  if command -v psql >/dev/null 2>&1; then
+    PSQL_USES_DOCKER=0
+    PSQL_BASE=(psql -h "${PGHOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DATABASE}")
+  else
+    PSQL_USES_DOCKER=1
+    PSQL_BASE=(docker exec -i)
+    if [[ -n "${PGPASSWORD:-}" ]]; then
+      PSQL_BASE+=(-e "PGPASSWORD=${PGPASSWORD}")
+    fi
+    PSQL_BASE+=("${PG_CONTAINER}" psql -h "${PGHOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DATABASE}")
+  fi
+else
+  PSQL_USES_DOCKER=1
+  PSQL_BASE=(docker exec -i "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DATABASE}")
+fi
+PSQL=("${PSQL_BASE[@]}" -t -A -q)
 
 REFRESH=0
 DRY=0
@@ -51,8 +71,8 @@ if [[ ! -x "${VENV_PY}" ]]; then
   echo "ERROR: rover venv missing: ${VENV_PY}" >&2
   exit 1
 fi
-if ! docker ps --format '{{.Names}}' | grep -qx pgvector_db; then
-  echo "ERROR: pgvector_db container not running" >&2
+if [[ "${PSQL_USES_DOCKER}" == "1" ]] && ! docker ps --format '{{.Names}}' | grep -qx "${PG_CONTAINER}"; then
+  echo "ERROR: ${PG_CONTAINER} container not running" >&2
   exit 1
 fi
 
