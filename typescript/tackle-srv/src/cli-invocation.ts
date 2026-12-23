@@ -8,6 +8,9 @@
  */
 
 export type HarnessCliType = "agy" | "codex" | "ollama" | "opencode";
+export type CliHarnessType = HarnessCliType;
+
+export const AGY_HEADLESS_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 22";
 
 export interface CliInvocation {
   binary: string;
@@ -178,4 +181,30 @@ export function buildCliInvocation(
         stdinText: null,
       };
   }
+}
+
+/**
+ * Build the child environment for spawning a harness CLI.
+ *
+ * On headless Linux (e.g. `systemd --user` services with neither `SSH_CONNECTION`
+ * nor `SSH_TTY` set), `agy`'s `composite_token_storage` tries to unlock GNOME
+ * keyring and fails as `not signed in` instead of reading its file-based OAuth
+ * token store. Setting a synthetic loopback `SSH_CONNECTION` steers `agy` to
+ * the file store without mutating the caller's environment.
+ */
+export function buildCliSpawnEnv(
+  harnessType: CliHarnessType,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  if (
+    harnessType === "agy" &&
+    platform === "linux" &&
+    !env.SSH_CONNECTION?.trim() &&
+    !env.SSH_TTY?.trim()
+  ) {
+    env.SSH_CONNECTION = AGY_HEADLESS_SSH_CONNECTION;
+  }
+  return env;
 }

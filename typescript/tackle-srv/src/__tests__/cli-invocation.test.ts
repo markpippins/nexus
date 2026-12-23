@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGY_HEADLESS_SSH_CONNECTION,
   buildCliInvocation,
+  buildCliSpawnEnv,
   detectHarnessType,
   openCodeModelArg,
   resolveCliModelId,
@@ -144,5 +146,53 @@ describe("buildCliInvocation", () => {
       cwd: projectRoot,
       stdinText: null,
     });
+  });
+});
+
+describe("buildCliSpawnEnv", () => {
+  it("sets synthetic SSH_CONNECTION for headless Linux agy when SSH_CONNECTION and SSH_TTY are absent", () => {
+    const base: NodeJS.ProcessEnv = { PATH: "/usr/bin", HOME: "/home/codex" };
+    const env = buildCliSpawnEnv("agy", base, "linux");
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/home/codex",
+      SSH_CONNECTION: AGY_HEADLESS_SSH_CONNECTION,
+    });
+    expect(env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 22");
+    expect(base.SSH_CONNECTION).toBeUndefined();
+  });
+
+  it("sets synthetic SSH_CONNECTION for headless Linux agy when SSH_CONNECTION and SSH_TTY are empty", () => {
+    const base: NodeJS.ProcessEnv = { SSH_CONNECTION: "", SSH_TTY: "   " };
+    const env = buildCliSpawnEnv("agy", base, "linux");
+    expect(env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 22");
+    expect(base.SSH_CONNECTION).toBe("");
+  });
+
+  it("preserves existing SSH_CONNECTION on Linux agy", () => {
+    const base: NodeJS.ProcessEnv = { SSH_CONNECTION: "10.0.0.1 51234 10.0.0.2 22" };
+    const env = buildCliSpawnEnv("agy", base, "linux");
+    expect(env).toEqual({ SSH_CONNECTION: "10.0.0.1 51234 10.0.0.2 22" });
+    expect(env).not.toBe(base);
+  });
+
+  it("leaves SSH_CONNECTION unset when SSH_TTY is present on Linux agy", () => {
+    const base: NodeJS.ProcessEnv = { SSH_TTY: "/dev/pts/1" };
+    const env = buildCliSpawnEnv("agy", base, "linux");
+    expect(env).toEqual({ SSH_TTY: "/dev/pts/1" });
+    expect(env.SSH_CONNECTION).toBeUndefined();
+  });
+
+  it("leaves env unchanged on non-Linux platforms", () => {
+    const base: NodeJS.ProcessEnv = { HOME: "/Users/codex" };
+    expect(buildCliSpawnEnv("agy", base, "darwin")).toEqual({ HOME: "/Users/codex" });
+    expect(buildCliSpawnEnv("agy", base, "win32")).toEqual({ HOME: "/Users/codex" });
+  });
+
+  it("leaves env unchanged for non-agy harnesses on Linux", () => {
+    const base: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    expect(buildCliSpawnEnv("codex", base, "linux")).toEqual({ PATH: "/usr/bin" });
+    expect(buildCliSpawnEnv("opencode", base, "linux")).toEqual({ PATH: "/usr/bin" });
+    expect(buildCliSpawnEnv("ollama", base, "linux")).toEqual({ PATH: "/usr/bin" });
   });
 });

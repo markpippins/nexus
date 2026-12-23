@@ -11,7 +11,7 @@ import { join } from "path";
 import { emitExecutionTelemetry, loadGoverningText } from "../lib/execution-telemetry.ts";
 import { resolveOllamaNumPredictFromEnv } from "../lib/ollama-options.ts";
 import { decidePlanSubmission, LATEST_PLAN_RECEIPT_SQL } from "../lib/plan-lifecycle.ts";
-import { agyArgs, agyModelFromEnv } from "../lib/agy-cli.ts";
+import { agyArgs, agyModelFromEnv, buildAgySpawnEnv } from "../lib/agy-cli.ts";
 import { codexArgs, codexModelFromEnv, codexSandboxFromEnv } from "../lib/codex-cli.ts";
 import {
   buildAttemptLadder,
@@ -1754,14 +1754,14 @@ export default class HarnessWorker extends Service {
       `agy print agent=${agent} model=${agyModel} dir=${work_dir} bin=${cmd} prompt_chars=${promptContent.length}`,
     );
 
-    const env: NodeJS.ProcessEnv = {
+    const env: NodeJS.ProcessEnv = buildAgySpawnEnv({
       ...(process.env as Record<string, string>),
       AGENT: agent,
       ROLE: role,
       HARNESS_ROLE: role,
       HARNESS_JOB_ID: jobId,
       NEXUS_AGENT_MODEL: agyModel,
-    };
+    });
 
     const run = await runHarnessChild({
       bin: cmd,

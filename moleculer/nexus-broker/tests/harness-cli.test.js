@@ -15,8 +15,10 @@ const path = require('node:path')
 
 const {
   AGY_DEFAULT_MODEL,
+  AGY_HEADLESS_SSH_CONNECTION,
   agyArgs,
   agyModelFromEnv,
+  buildAgySpawnEnv,
 } = require('../lib/agy-cli.ts')
 
 const {
@@ -98,6 +100,45 @@ describe('agy-cli argv & defaults', () => {
     assert.equal(agyModelFromEnv(' gemini-4-carbon-high '), 'gemini-4-carbon-high')
     assert.deepEqual(agyArgs({ model: '', prompt: 'x' }).slice(2, 4), ['--model', AGY_DEFAULT_MODEL])
     assert.deepEqual(agyArgs({ model: null, prompt: 'x' }).slice(2, 4), ['--model', AGY_DEFAULT_MODEL])
+  })
+
+  test('buildAgySpawnEnv sets synthetic SSH_CONNECTION on headless Linux without mutating baseEnv', () => {
+    const base = {
+      PATH: '/usr/bin',
+      HARNESS_ROLE: 'engineer',
+      NEXUS_AGENT_MODEL: 'gemini-4-carbon-medium',
+    }
+    const env = buildAgySpawnEnv(base, 'linux')
+    assert.deepEqual(env, {
+      PATH: '/usr/bin',
+      HARNESS_ROLE: 'engineer',
+      NEXUS_AGENT_MODEL: 'gemini-4-carbon-medium',
+      SSH_CONNECTION: AGY_HEADLESS_SSH_CONNECTION,
+    })
+    assert.equal(env.SSH_CONNECTION, '127.0.0.1 0 127.0.0.1 22')
+    assert.equal(base.SSH_CONNECTION, undefined)
+  })
+
+  test('buildAgySpawnEnv treats blank SSH_CONNECTION/SSH_TTY as unset on Linux', () => {
+    const base = { SSH_CONNECTION: '', SSH_TTY: '   ' }
+    const env = buildAgySpawnEnv(base, 'linux')
+    assert.equal(env.SSH_CONNECTION, '127.0.0.1 0 127.0.0.1 22')
+    assert.equal(base.SSH_CONNECTION, '')
+  })
+
+  test('buildAgySpawnEnv preserves existing SSH_CONNECTION or SSH_TTY and skips non-Linux', () => {
+    const withConn = { SSH_CONNECTION: '10.0.0.1 51234 10.0.0.2 22' }
+    const resConn = buildAgySpawnEnv(withConn, 'linux')
+    assert.deepEqual(resConn, withConn)
+    assert.notEqual(resConn, withConn)
+
+    const withTty = { SSH_TTY: '/dev/pts/2' }
+    const resTty = buildAgySpawnEnv(withTty, 'linux')
+    assert.deepEqual(resTty, withTty)
+    assert.equal(resTty.SSH_CONNECTION, undefined)
+
+    assert.deepEqual(buildAgySpawnEnv({ HOME: '/Users/codex' }, 'darwin'), { HOME: '/Users/codex' })
+    assert.deepEqual(buildAgySpawnEnv({ HOME: 'C:\\Users\\codex' }, 'win32'), { HOME: 'C:\\Users\\codex' })
   })
 })
 

@@ -59,7 +59,7 @@ import {
   detectHarness,
   scanOpencodeStream,
 } from "./terminal";
-import { agyArgs, agyModelFromEnv } from "./agy-cli";
+import { agyArgs, agyModelFromEnv, buildAgySpawnEnv } from "./agy-cli";
 import { opencodeArgs } from "./opencode-cli";
 import { codexArgs, codexModelFromEnv } from "./codex-cli";
 import { runSupervisedChild } from "./child-process";
@@ -2563,7 +2563,9 @@ async function executeAgy(
     workDir: work_dir,
     // Same env rule as every other path: the resolved --model is the child's
     // truthful provenance, never the long-lived server's inherited value.
-    env: buildChildEnv({ role, jobId, model: agyModel }),
+    // On headless Linux (systemd --user), buildAgySpawnEnv also ensures
+    // SSH_CONNECTION is present so agy uses file-based OAuth token storage.
+    env: buildAgySpawnEnv(buildChildEnv({ role, jobId, model: agyModel })),
     promptContent,
     timeoutMs: timeout_ms,
     firstTokenGuardMs,

@@ -45,3 +45,29 @@ export function agyArgs({ model, prompt }: AgyArgParams): string[] {
     prompt,
   ];
 }
+
+export const AGY_HEADLESS_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 22";
+
+/**
+ * Build the child environment for spawning `agy`.
+ *
+ * Under headless Linux (`systemd --user`) without `SSH_CONNECTION` or `SSH_TTY`,
+ * `agy`'s `composite_token_storage` tries to unlock GNOME keyring and fails as
+ * `not signed in` instead of reading its file-based OAuth token store. Setting
+ * a synthetic loopback `SSH_CONNECTION` steers `agy` to file-based token storage
+ * without mutating `baseEnv`.
+ */
+export function buildAgySpawnEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  if (
+    platform === "linux" &&
+    !env.SSH_CONNECTION?.trim() &&
+    !env.SSH_TTY?.trim()
+  ) {
+    env.SSH_CONNECTION = AGY_HEADLESS_SSH_CONNECTION;
+  }
+  return env;
+}

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { configValidationErrors } from "../ai-config-validation.js";
 import {
   buildCliInvocation,
+  buildCliSpawnEnv,
   detectHarnessType,
   resolveCliModelId,
 } from "../cli-invocation.js";
@@ -522,6 +523,7 @@ aiConfigRouter.post("/test", async (req, res) => {
     const invocation = buildCliInvocation(harnessType, runModelId, projectRoot, test_prompt);
     const proc = spawn(invocation.binary, invocation.args, {
       cwd: invocation.cwd,
+      env: buildCliSpawnEnv(harnessType),
       detached: true,
       stdio: [invocation.stdinText !== null ? "pipe" : "ignore", logFd, logFd],
     });
@@ -635,6 +637,7 @@ aiConfigRouter.post("/verify", async (req, res) => {
     const invocation = buildCliInvocation(harnessType, runModelId, projectRoot, prompt);
     const proc = spawn(invocation.binary, invocation.args, {
       cwd: invocation.cwd,
+      env: buildCliSpawnEnv(harnessType),
       detached: true,
       stdio: [invocation.stdinText !== null ? "pipe" : "ignore", logFd, logFd],
     });

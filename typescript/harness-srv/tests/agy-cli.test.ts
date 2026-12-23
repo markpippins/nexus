@@ -21,7 +21,13 @@
  * Usage: npx tsx tests/agy-cli.test.ts
  */
 
-import { agyArgs, agyModelFromEnv, AGY_DEFAULT_MODEL } from "../src/agy-cli";
+import {
+  AGY_DEFAULT_MODEL,
+  AGY_HEADLESS_SSH_CONNECTION,
+  agyArgs,
+  agyModelFromEnv,
+  buildAgySpawnEnv,
+} from "../src/agy-cli";
 import {
   agyErrorMessages,
   agyFinalText,
@@ -91,6 +97,51 @@ console.log("== agyArgs ==");
   eq(agyModelFromEnv(undefined), AGY_DEFAULT_MODEL, "unset AGY_MODEL keeps AGY_DEFAULT_MODEL");
   eq(agyModelFromEnv("  "), AGY_DEFAULT_MODEL, "blank AGY_MODEL keeps AGY_DEFAULT_MODEL");
   eq(agyModelFromEnv(" gemini-4-hydrogen-low "), "gemini-4-hydrogen-low", "AGY_MODEL override is trimmed and honored");
+}
+
+console.log("== buildAgySpawnEnv ==");
+{
+  const base: NodeJS.ProcessEnv = {
+    PATH: "/usr/bin",
+    HARNESS_ROLE: "engineer",
+    NEXUS_AGENT_MODEL: "gemini-4-carbon-medium",
+  };
+  const linuxHeadless = buildAgySpawnEnv(base, "linux");
+  eq(
+    linuxHeadless,
+    {
+      PATH: "/usr/bin",
+      HARNESS_ROLE: "engineer",
+      NEXUS_AGENT_MODEL: "gemini-4-carbon-medium",
+      SSH_CONNECTION: AGY_HEADLESS_SSH_CONNECTION,
+    },
+    "sets synthetic SSH_CONNECTION on headless Linux while preserving child env"
+  );
+  eq(linuxHeadless.SSH_CONNECTION, "127.0.0.1 0 127.0.0.1 22", "uses loopback SSH_CONNECTION value");
+  assert(base.SSH_CONNECTION === undefined, "does not mutate caller baseEnv");
+
+  const emptySsh: NodeJS.ProcessEnv = { SSH_CONNECTION: "", SSH_TTY: "  " };
+  eq(
+    buildAgySpawnEnv(emptySsh, "linux").SSH_CONNECTION,
+    "127.0.0.1 0 127.0.0.1 22",
+    "treats blank SSH_CONNECTION/SSH_TTY as unset on Linux"
+  );
+  eq(emptySsh.SSH_CONNECTION, "", "does not mutate caller baseEnv with empty SSH_CONNECTION");
+
+  const withSshConn: NodeJS.ProcessEnv = { SSH_CONNECTION: "10.0.0.1 12345 10.0.0.2 22" };
+  const preservedConn = buildAgySpawnEnv(withSshConn, "linux");
+  eq(preservedConn, { SSH_CONNECTION: "10.0.0.1 12345 10.0.0.2 22" }, "preserves existing SSH_CONNECTION");
+  assert(preservedConn !== withSshConn, "returns a shallow copy when SSH_CONNECTION is already set");
+
+  const withSshTty: NodeJS.ProcessEnv = { SSH_TTY: "/dev/pts/0" };
+  const preservedTty = buildAgySpawnEnv(withSshTty, "linux");
+  eq(preservedTty, { SSH_TTY: "/dev/pts/0" }, "leaves SSH_CONNECTION unset when SSH_TTY is set");
+
+  const darwinEnv = buildAgySpawnEnv({ HOME: "/Users/codex" }, "darwin");
+  eq(darwinEnv, { HOME: "/Users/codex" }, "leaves env unchanged on darwin");
+
+  const winEnv = buildAgySpawnEnv({ HOME: "C:\\Users\\codex" }, "win32");
+  eq(winEnv, { HOME: "C:\\Users\\codex" }, "leaves env unchanged on win32");
 }
 
 console.log("== scanAgyStream ==");
