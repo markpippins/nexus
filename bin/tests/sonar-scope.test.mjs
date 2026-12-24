@@ -12,6 +12,12 @@ import {
   opencodeProviderKey,
   resolveCliModelId,
 } from '../../typescript/tackle-srv/src/cli-invocation.ts';
+import {
+  RESOLVE_TOKEN_HEADER,
+  configuredResolveToken,
+  decideResolveAuth,
+  requireResolveToken,
+} from '../../typescript/tackle-srv/src/resolve-auth.ts';
 
 test('cleanup runs once and preserves both errors in order', async () => {
   const check = new Error('check');
@@ -130,4 +136,44 @@ test('tackle cli-invocation builds per-harness argv and headless Linux agy env',
   assert.equal(buildCliSpawnEnv('agy', { SSH_TTY: '/dev/pts/1' }, 'linux').SSH_CONNECTION, undefined);
   assert.equal(buildCliSpawnEnv('agy', base, 'darwin').SSH_CONNECTION, undefined);
   assert.equal(buildCliSpawnEnv('codex', base, 'linux').SSH_CONNECTION, undefined);
+});
+
+test('tackle resolve-auth fails closed and enforces constant-time token match', t => {
+  const previous = process.env.TACKLE_RESOLVE_TOKEN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TACKLE_RESOLVE_TOKEN;
+    else process.env.TACKLE_RESOLVE_TOKEN = previous;
+  });
+
+  delete process.env.TACKLE_RESOLVE_TOKEN;
+  assert.equal(configuredResolveToken(), '');
+  assert.equal(decideResolveAuth('tok', '').status, 503);
+  assert.equal(decideResolveAuth(undefined, 'secret').status, 401);
+  assert.equal(decideResolveAuth('short', 'secret').status, 403);
+  assert.equal(decideResolveAuth('wrong!', 'secret').status, 403);
+  assert.deepEqual(decideResolveAuth('secret', 'secret'), { ok: true });
+
+  process.env.TACKLE_RESOLVE_TOKEN = '  secret  ';
+  assert.equal(configuredResolveToken(), 'secret');
+
+  const mkRes = () => {
+    const out = { statusCode: 200, body: null, headers: {} };
+    return {
+      out,
+      status(code) { out.statusCode = code; return this; },
+      json(payload) { out.body = payload; },
+      setHeader(k, v) { out.headers[k] = v; },
+    };
+  };
+
+  const denied = mkRes();
+  let nextCalled = false;
+  requireResolveToken({ get: () => '' }, denied, () => { nextCalled = true; });
+  assert.equal(nextCalled, false);
+  assert.equal(denied.out.statusCode, 401);
+
+  const allowed = mkRes();
+  requireResolveToken({ get: (h) => (h === RESOLVE_TOKEN_HEADER ? 'secret' : '') }, allowed, () => { nextCalled = true; });
+  assert.equal(nextCalled, true);
+  assert.equal(allowed.out.headers['Cache-Control'], 'no-store');
 });

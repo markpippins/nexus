@@ -480,8 +480,9 @@ jobs:
             --include=src/tester-attestation.ts \
             --include=src/capacity-admission.ts \
             --include=src/ladder.ts \
+            --include=src/admission.ts \
             bash -e -c '
-              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission opencode-cli ladder; do
+              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission opencode-cli ladder admission; do
                 ./node_modules/.bin/tsx "tests/$suite.test.ts"
               done
             '
@@ -558,6 +559,7 @@ jobs:
             --include=typescript/conduit-mcp/scripts/seed-database.ts \
             --include=typescript/nebula-srv/tests/fixture-cleanup.ts \
             --include=typescript/tackle-srv/src/cli-invocation.ts \
+            --include=typescript/tackle-srv/src/resolve-auth.ts \
             node --experimental-strip-types --test bin/tests/sonar-scope.test.mjs
 
       - name: Assemble TypeScript lcov report
