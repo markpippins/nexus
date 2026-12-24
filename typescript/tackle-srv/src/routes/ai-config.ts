@@ -533,7 +533,9 @@ aiConfigRouter.post("/test", async (req, res) => {
       proc.stdin.end(invocation.stdinText);
     }
     proc.on("error", (err) => {
-      console.error(`[test] ${sessionId} spawn error:`, err.message);
+      // Static format string — sessionId embeds request-derived model_id
+      // (CodeQL js/tainted-format-string).
+      console.error("[test] %s spawn error: %s", sessionId, err.message);
     });
     proc.unref();
 
@@ -682,13 +684,13 @@ aiConfigRouter.post("/verify", async (req, res) => {
         }
         await endSession(sessionId, exitCode ?? -1, doneIso);
       } catch (e: any) {
-        console.error(`[verify] ${sessionId} post-exit update failed:`, e.message);
+        console.error("[verify] %s post-exit update failed: %s", sessionId, e.message);
       }
       console.log(`[verify] model=${model_id} session=${sessionId} exit=${exitCode} → ${success ? "VERIFIED" : "FAILED"}`);
     };
     proc.on("exit", (code) => onDone(code));
     proc.on("error", (err) => {
-      console.error(`[verify] ${sessionId} spawn error:`, err.message);
+      console.error("[verify] %s spawn error: %s", sessionId, err.message);
       onDone(null);
     });
 

@@ -25,12 +25,116 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
-import yaml
+
+def _strip_yaml_comment(value: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(value):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+    return value.rstrip()
+
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    val = _strip_yaml_comment(raw).strip()
+    if not val:
+        return ""
+    if val.startswith("[") and val.endswith("]"):
+        return json.loads(val)
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        if val.startswith('"'):
+            return json.loads(val)
+        return val[1:-1].replace("''", "'")
+    if val in ("true", "True", "TRUE"):
+        return True
+    if val in ("false", "False", "FALSE"):
+        return False
+    if val in ("null", "Null", "NULL", "~"):
+        return None
+    if re.fullmatch(r"-?\d+", val):
+        return int(val)
+    return val
+
+
+def _load_simple_yaml(text: str) -> Dict[str, Any]:
+    """Stdlib-only YAML subset loader for docker-compose.yml validation.
+
+    Supports indented mappings, block lists (`- item`), inline JSON flow lists,
+    quoted/unquoted scalars (including `${VAR:-default}`), and `#` comments.
+    """
+    lines: List[Tuple[int, int, str]] = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        if "\t" in raw[: len(raw) - len(raw.lstrip(" \t"))]:
+            raise ValueError(f"tabs not allowed in YAML indentation (line {lineno})")
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        lines.append((lineno, indent, stripped))
+
+    def parse_block(idx: int, min_indent: int) -> Tuple[Any, int]:
+        if idx >= len(lines):
+            return {}, idx
+        _, first_indent, first_text = lines[idx]
+        if first_indent < min_indent:
+            return {}, idx
+        if first_text.startswith("- ") or first_text == "-":
+            items: List[Any] = []
+            while idx < len(lines) and lines[idx][1] == first_indent:
+                lineno, _, content = lines[idx]
+                if not (content.startswith("- ") or content == "-"):
+                    break
+                rest = content[2:].strip() if content.startswith("- ") else ""
+                idx += 1
+                if rest:
+                    items.append(_parse_yaml_scalar(rest))
+                else:
+                    child, idx = parse_block(idx, first_indent + 1)
+                    items.append(child)
+            return items, idx
+
+        mapping: Dict[str, Any] = {}
+        while idx < len(lines) and lines[idx][1] == first_indent:
+            lineno, _, content = lines[idx]
+            match = re.match(r"^([^:\s][^:]*?):(?:\s+(.*)|\s*)$", content)
+            if not match:
+                raise ValueError(f"invalid YAML mapping line {lineno}: {content!r}")
+            key = match.group(1).strip()
+            val_part = _strip_yaml_comment(match.group(2) or "").strip()
+            idx += 1
+            if val_part:
+                mapping[key] = _parse_yaml_scalar(val_part)
+            elif idx < len(lines) and lines[idx][1] > first_indent:
+                child, idx = parse_block(idx, first_indent + 1)
+                mapping[key] = child
+            else:
+                mapping[key] = None
+        return mapping, idx
+
+    result, next_idx = parse_block(0, 0)
+    if next_idx != len(lines):
+        lineno, _, content = lines[next_idx]
+        raise ValueError(f"unexpected YAML indentation at line {lineno}: {content!r}")
+    if not isinstance(result, dict):
+        raise ValueError(f"expected YAML root mapping, got {type(result).__name__}")
+    return result
 
 NEXUS_ROOT = Path(__file__).resolve().parent.parent.parent
 PGBOUNCER_DIR = NEXUS_ROOT / "docker" / "pgbouncer"
@@ -98,7 +202,7 @@ def run() -> Tuple[int, int, int]:
 
     def test_compose_structure_and_defaults() -> None:
         assert COMPOSE_PATH.is_file(), f"missing {COMPOSE_PATH}"
-        data = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+        data = _load_simple_yaml(COMPOSE_PATH.read_text(encoding="utf-8"))
         assert isinstance(data, dict), "compose root must be a mapping"
         services = data.get("services")
         assert isinstance(services, dict) and "pgbouncer" in services, "missing services.pgbouncer"
@@ -140,7 +244,7 @@ def run() -> Tuple[int, int, int]:
         assert ":-" not in db_pass, f"DB_PASSWORD must not embed a fallback literal password: {db_pass!r}"
 
     def test_compose_healthcheck() -> None:
-        data = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+        data = _load_simple_yaml(COMPOSE_PATH.read_text(encoding="utf-8"))
         hc = data["services"]["pgbouncer"].get("healthcheck")
         assert isinstance(hc, dict), "missing healthcheck block on pgbouncer service"
         test_cmd = hc.get("test")
