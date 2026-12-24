@@ -2,7 +2,7 @@ schema: nexus/peb Observability API
 
 > **Implementation status:** All endpoints below are implemented in
 > `src/routes/`. See [README.md](./README.md) for endpoint details and
-> [INTEGRATION.md](../../angular/peb-ui/INTEGRATION.md) for response shapes.
+> [INTEGRATION.md](../../ui/peb-ui/INTEGRATION.md) for response shapes.
 
 1. Event stream (low-level, append-only)
 

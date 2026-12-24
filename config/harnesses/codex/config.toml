@@ -16,7 +16,7 @@ trust_level = "trusted"
 [projects."/home/codex/dev/nexus/python/ai/losm"]
 trust_level = "trusted"
 
-[projects."/home/codex/dev/nexus/angular/semantics-ui"]
+[projects."/home/codex/dev/nexus/ui/semantics-ui"]
 trust_level = "trusted"
 
 [plugins."github@openai-curated"]

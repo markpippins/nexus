@@ -30,7 +30,7 @@ popd
 
 pushd web
 git pull
-pushd angular/nexus && git pull && popd
+pushd ui/nexus && git pull && popd
 popd
 
 

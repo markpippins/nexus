@@ -22,7 +22,7 @@ The codebase has four partially-built systems that share a common vision but are
 | System | Runtime | Status | Core Files |
 |--------|---------|--------|------------|
 | **Conduit** | Python + TypeScript | Active (cron-driven) | `legacy/python/conduit/main.py`, `typescript/conduit-mcp/` |
-| **Nebula** | Angular + Express (ts) | Active (RMS UI) | `angular/nebula-ui/`, `typescript/nebula-srv/` |
+| **Nebula** | Angular + Express (ts) | Active (RMS UI) | `ui/nebula-ui/`, `typescript/nebula-srv/` |
 | **losm** | Python packages | Library-only, no consumer | `python/vision/losm-ir/`, `python/vision/losm-store/`, `python/vision/losm-host/`, `python/vision/losm-kernel/` |
 | **CCNF** | Go + Rust | Reference impl, not wired | `go/wrp/ccnf-ref/`, `rust/wrp/ccnf-verifier/` |
 

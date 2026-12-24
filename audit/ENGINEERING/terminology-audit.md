@@ -1,7 +1,7 @@
 # Terminology Audit: Host Profile / Registry Server / Host Server
 
 **Date:** 2026-05-30  
-**Scope:** Documentation, `angular/nexus-console/`, `jvm/spring/`, `adonisjs/`
+**Scope:** Documentation, `ui/nexus-console/`, `jvm/spring/`, `adonisjs/`
 
 ## Three Concepts — One Confusion
 
@@ -29,7 +29,7 @@ Concept B is the source of confusion: it's called "Host Profile" / "Host Server"
   **Resolution:** Change to "Auto-registration with service-registry".
   **Impact:** Single word fix in architecture doc.
 
-### nexus/angular/nexus-console/
+### nexus/ui/nexus-console/
 
 - **blueprint.md:7,15,17,80,84,97,134+** —
   "Active Host Profile Selection", "HostProfile Model", "HostProfileService", "HostServerProvider", "host-server" used for registry server concepts throughout.
@@ -140,7 +140,7 @@ Concept B is the source of confusion: it's called "Host Profile" / "Host Server"
 
 ---
 
-## Frontend: nexus-console (`angular/nexus-console/`)
+## Frontend: nexus-console (`ui/nexus-console/`)
 
 ### Models
 

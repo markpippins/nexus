@@ -69,7 +69,7 @@ Parser contract (`parse_card_reply`):
 
 ## 4. Dual-surface parity (amendment 33c708e2 item 3)
 
-Both `angular/nebula-ui` and `angular/nebula-control-plane` MUST render these
+Both `ui/nebula-ui` and `ui/nebula-control-plane` MUST render these
 cards from THIS spec — no per-app format forks. Parity check: emit one live
 batch thread, render it in both surfaces, compare DOM against §1 byte-for-byte
 on structure. assembly-ui may reuse unchanged.

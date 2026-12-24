@@ -1488,7 +1488,7 @@ BEGIN
         '\n'
         '### Conduit UI (Angular)\n'
         '\`\`\`bash\n'
-        'cd nexus/angular/conduit-ui && npx ng build\n'
+        'cd nexus/ui/conduit-ui && npx ng build\n'
         '\`\`\`\n'
         '\n'
         '### Chat Server\n'

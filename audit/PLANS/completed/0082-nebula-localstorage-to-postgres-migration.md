@@ -2,10 +2,10 @@
 project: nebula-ui
 dependencies: []
 acceptance:
-  - ls /home/codex/dev/nexus/angular/nebula-ui/src/services/data.service.ts
+  - ls /home/codex/dev/nexus/ui/nebula-ui/src/services/data.service.ts
   - ls /home/codex/dev/nexus/typescript/nebula-srv/src/routes.ts
   - ls /home/codex/dev/nexus/typescript/nebula-srv/src/index.ts
-  - cd /home/codex/dev/nexus/angular/nebula-ui && npx tsc --noEmit 2>&1 || true
+  - cd /home/codex/dev/nexus/ui/nebula-ui && npx tsc --noEmit 2>&1 || true
   - cd /home/codex/dev/nexus/typescript/nebula-srv && npx tsc --noEmit 2>&1 || true
 ---
 
@@ -43,7 +43,7 @@ API** — it exclusively reads/writes `localStorage`.
 
 ### Currently In Browser localStorage (NOT In Database)
 
-#### Nebula RMS (nexus/angular/nebula-ui)
+#### Nebula RMS (nexus/ui/nebula-ui)
 
 | localStorage Key | Contents | Service |
 |-----------------|----------|---------|
@@ -54,7 +54,7 @@ API** — it exclusively reads/writes `localStorage`.
 | `nebula_sidebar_width` | Number (pixels) | `app.component.ts` |
 | `nebula_info_<systemId>_<tabId>` | Per-system info tab content (specification, reference-guide, dependencies, etc.) | `system-info.component.ts` |
 
-#### Conduit UI (nexus/angular/conduit-ui)
+#### Conduit UI (nexus/ui/conduit-ui)
 
 | localStorage Key | Contents | Service |
 |-----------------|----------|---------|
@@ -62,7 +62,7 @@ API** — it exclusively reads/writes `localStorage`.
 | `ai-config-log` (LS_LOG_KEY) | AI configuration log/debug data | `ai-config.service.ts` |
 | `split-ratio` (SPLIT_STORAGE_KEY) | Split panel ratio | `sessions.component.ts` |
 
-#### Nexus Console (nexus/angular/nexus-console)
+#### Nexus Console (nexus/ui/nexus-console)
 
 | localStorage Key | Contents | Service |
 |-----------------|----------|---------|
@@ -108,16 +108,16 @@ store is a separate concern, scoped in Plan 0083.
 
 ### Scope
 
-This plan covers the **nebula-ui RMS application** (`nexus/angular/nebula-ui/`).
+This plan covers the **nebula-ui RMS application** (`nexus/ui/nebula-ui/`).
 The conduit-ui and nexus-console apps are out of scope for this plan but noted
 for future work.
 
 ### Reference Materials
 
-- **Existing detailed design:** `nexus/angular/nebula-ui/POSTGRES_CONVERSION.md`
+- **Existing detailed design:** `nexus/ui/nebula-ui/POSTGRES_CONVERSION.md`
 - **Schema:** `nexus/tests/nebula/schema.sql`
 - **API server:** `nexus/typescript/nebula-srv/src/routes.ts` (already has CRUD endpoints)
-- **Frontend data service:** `nexus/angular/nebula-ui/src/services/data.service.ts`
+- **Frontend data service:** `nexus/ui/nebula-ui/src/services/data.service.ts`
 
 ---
 
@@ -389,7 +389,7 @@ app.post('/api/seed', async (req, res) => {
 
 ## Phase 3: Angular Frontend Rewrite
 
-**Working directory:** `/home/codex/dev/nexus/angular/nebula-ui/`
+**Working directory:** `/home/codex/dev/nexus/ui/nebula-ui/`
 
 ### 3.1 Data Service: Replace localStorage With HTTP
 
@@ -620,7 +620,7 @@ export const environment = {
 
 ### 5.2 Frontend Tests
 
-- TypeScript compilation: `cd nexus/angular/nebula-ui && npx tsc --noEmit`
+- TypeScript compilation: `cd nexus/ui/nebula-ui && npx tsc --noEmit`
 - Manual smoke test checklist:
   - [ ] App loads without errors
   - [ ] localStorage migration triggers on first load (if legacy data exists)
@@ -667,7 +667,7 @@ These items are identified but deferred:
 - **MODIFY:** `src/routes.ts` — add preferences, info tabs, import, seed endpoints
 - **MODIFY:** `src/index.ts` — ensure CORS, body parser configured
 
-### Angular Frontend (nexus/angular/nebula-ui/)
+### Angular Frontend (nexus/ui/nebula-ui/)
 - **MODIFY:** `src/services/data.service.ts` — full localStorage→HTTP rewrite
 - **MODIFY:** `src/services/data.models.ts` — align types with DB schema
 - **MODIFY:** `src/components/system-info.component.ts` — localStorage→HTTP
@@ -681,7 +681,7 @@ These items are identified but deferred:
 
 ## Acceptance Criteria
 
-1. **No localStorage reads/writes in nebula-ui** — grep for `localStorage` returns zero results in `nexus/angular/nebula-ui/src/`
+1. **No localStorage reads/writes in nebula-ui** — grep for `localStorage` returns zero results in `nexus/ui/nebula-ui/src/`
 2. **All CRUD operations persist to PostgreSQL** — create a system, refresh, verify it loads
 3. **Migration works** — localStorage data auto-imports on first load, keys cleared after
 4. **Seed data works** — empty DB auto-seeds on first load

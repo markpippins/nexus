@@ -164,7 +164,7 @@ Nexus deliberately maintains overlapping implementations across language tiers u
 | [`typescript/`](typescript/README.md) | [TypeScript Guide](typescript/README.md) | TypeScript packages: primary REST backends (`*-srv`), MCP servers (`*-mcp`), `@nexus/solscript`, `@nexus/projection-core`, `tsp-eav-emitter` |
 | [`python/`](python/README.md) | [Python Guide](python/README.md) | live packages: `conduit`, `peb-kernel`, `SOLScript`, `expression`, `aspects`, `meep`, `cascade`, `keychains`, `continuity`, `vision` |
 | [`jvm/`](jvm/README.md) | [JVM Guide](jvm/README.md) | Java 21 Maven reactor: Spring Boot (`service-broker`, `terrain`, `service-registry`, `atlas`, `peb-kernel`, `nexus-core`), Quarkus, Helidon MP |
-| [`angular/`](angular/README.md) | [UI Fleet Guide](angular/README.md) | Angular and React 19 / Vite packages powering the 25-console operator fleet (`:3002`–`:4300`) |
+| `ui/`(ui/README.md) | [UI Fleet Guide](ui/README.md) | Angular and React 19 / Vite packages powering the 25-console operator fleet (`:3002`–`:4300`) |
 | [`moleculer/`](moleculer/README.md) | [Moleculer Guide](moleculer/README.md) | broker-tier twin services (`:4050`–`:4501`) parity-gated against incumbent `openapi.yaml` contracts |
 | [`go/`](go/README.md) | [Go CCNF Guide](go/README.md) | `go/wrp/ccnf-ref`: ground-truth 8-step CCNF normalization, golden vectors & deterministic replay oracle |
 | [`rust/`](rust/README.md) | [Rust CCNF Guide](rust/README.md) | `rust/wrp/ccnf-verifier`: independent Rust bitwise hash equivalence & replay fold verifier |

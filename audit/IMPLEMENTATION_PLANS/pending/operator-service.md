@@ -90,7 +90,7 @@ python/operator/           ← new service (port 3018)
 - `python/operator/api_proxy.py`
 
 ## Files to modify
-- `angular/nexus-console/src/services/message-box.service.ts` — rename Assistant → Operator
+- `ui/nexus-console/src/services/message-box.service.ts` — rename Assistant → Operator
 
 ## Verification
 1. Start operator service: `python3 python/operator/server.py`

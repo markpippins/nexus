@@ -2,60 +2,60 @@
 	path = go/wrp/ccnf-ref
 	url = https://github.com/markpippins/nexus-go-ccnf-ref.git
 
-[submodule "angular/duality-ui"]
-	path = angular/duality-ui
+[submodule "ui/duality-ui"]
+	path = ui/duality-ui
 	url = http://www.github.com/markpippins/nexus-duality-ui.git
 
-[submodule "angular/nebula-ui"]
-	path = angular/nebula-ui
+[submodule "ui/nebula-ui"]
+	path = ui/nebula-ui
 	url = https://www.github.com/markpippins/nexus-rms.git
 
-[submodule "angular/plurality-ui"]
-	path = angular/plurality-ui
+[submodule "ui/plurality-ui"]
+	path = ui/plurality-ui
 	url = https://www.github.com/markpippins/nexus-plurality.git
 
 
 [submodule "python/vision/losm-kernel"]
 	path = python/vision/losm-kernel
 	url = https://github.com/markpippins/nexus-losm-kernel-python.git
-[submodule "angular/assembly-ui"]
-	path = angular/assembly-ui
+[submodule "ui/assembly-ui"]
+	path = ui/assembly-ui
 	url = https://github.com/markpippins/assembly-ui.git
 
-[submodule "angular/semantics-ui"]
-	path = angular/semantics-ui
+[submodule "ui/semantics-ui"]
+	path = ui/semantics-ui
 	url = https://github.com/markpippins/semantics-ui
 
-[submodule "angular/peb-ui"]
-	path = angular/peb-ui
+[submodule "ui/peb-ui"]
+	path = ui/peb-ui
 	url = https://github.com/markpippins/nexus-peb-ui.git
-[submodule "angular/semantic-kernel-ui"]
-	path = angular/semantic-kernel-ui
+[submodule "ui/semantic-kernel-ui"]
+	path = ui/semantic-kernel-ui
 	url = https://github.com/markpippins/nexus-semantic-kernel-ui.git
-[submodule "angular/vision-ui"]
-	path = angular/vision-ui
+[submodule "ui/vision-ui"]
+	path = ui/vision-ui
 	url = https://github.com/markpippins/vision-control-plane.git
-[submodule "angular/wind-ui"]
-	path = angular/wind-ui
+[submodule "ui/wind-ui"]
+	path = ui/wind-ui
 	url = https://github.com/markpippins/nexus-wind-ui.git
-[submodule "angular/view-architect"]
-	path = angular/view-architect
+[submodule "ui/view-architect"]
+	path = ui/view-architect
 	url = https://github.com/markpippins/prompt-architect.git
-[submodule "angular/data-explorer-ui"]
-	path = angular/data-explorer-ui
+[submodule "ui/data-explorer-ui"]
+	path = ui/data-explorer-ui
 	url = https://github.com/markpippins/Nexus-Data-Explorer.git
-[submodule "angular/monaco-judge"]
-	path = angular/monaco-judge
+[submodule "ui/monaco-judge"]
+	path = ui/monaco-judge
 	url = https://github.com/markpippins/monaco-judge.git
-[submodule "angular/nebula-control-plane"]
-	path = angular/nebula-control-plane
+[submodule "ui/nebula-control-plane"]
+	path = ui/nebula-control-plane
 	url = https://github.com/markpippins/nebula-control-plane.git
-[submodule "angular/throttler-ui"]
-	path = angular/throttler-ui
+[submodule "ui/throttler-ui"]
+	path = ui/throttler-ui
 	url = https://github.com/markpippins/throttler-b.git
 	branch = main
-[submodule "angular/wind-ui-v2"]
-	path = angular/wind-ui-v2
+[submodule "ui/wind-ui-v2"]
+	path = ui/wind-ui-v2
 	url = https://github.com/markpippins/nexus-wind-v2.git
 
 [submodule "docs/attractor"]

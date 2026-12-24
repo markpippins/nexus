@@ -3,7 +3,7 @@
  *
  * Hosts new backend components pending promotion to dedicated services.
  * Current tenant: DB Workbench API (multi-engine browse + query/DDL execution
- * backing nexus/angular/data-explorer-ui).
+ * backing nexus/ui/data-explorer-ui).
  *
  * Env:
  *   PORT            — listen port (default 3170)

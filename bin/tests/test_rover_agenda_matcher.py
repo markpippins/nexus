@@ -181,6 +181,30 @@ class InputTest(unittest.TestCase):
         self.assertEqual(agendas, [{"id": "x"}])
 
 
+class CliTest(unittest.TestCase):
+    def test_dry_run_configures_own_logger_and_writes_nothing(self):
+        saved_handlers = list(matcher.log.handlers)
+        saved_level = matcher.log.level
+        matcher.log.handlers.clear()
+        try:
+            with mock.patch.object(
+                matcher,
+                "match_intent_to_agenda",
+                return_value=matcher.AgendaMatch(agenda_id="aaaa1111", score=0.9),
+            ) as match, mock.patch.object(matcher, "create_agenda") as create, \
+                 mock.patch.object(matcher, "add_item_to_agenda") as add, \
+                 mock.patch.object(sys, "argv", ["agenda_matcher.py", "ir-1", "--dry-run"]):
+                self.assertIsNone(matcher.main())
+            match.assert_called_once_with("ir-1", threshold=0.6, allow_new=False)
+            create.assert_not_called()
+            add.assert_not_called()
+            self.assertEqual(len(matcher.log.handlers), 1)
+            self.assertEqual(matcher.log.level, __import__("logging").DEBUG)
+        finally:
+            matcher.log.handlers[:] = saved_handlers
+            matcher.log.setLevel(saved_level)
+
+
 class MatchFlowTest(unittest.TestCase):
     def test_fast_path_without_embedding_does_not_crash(self):
         """S3516 fix: skip_fetch used to read `ir` before it was assigned."""

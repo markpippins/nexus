@@ -27,7 +27,7 @@ same failure in its header comment.
   dropped — coverage you can see is the point.
 * **npm (default; `--no-npm` disables).** Every package pinned by every
   *tracked* `package-lock.json` — tree-wide, dev dependencies included. Tracked,
-  not globbed: `angular/*/package-lock.json` is gitignored (the opt-in list in
+  not globbed: `ui/*/package-lock.json` is gitignored (the opt-in list in
   `.gitignore` decides which services ship a lock), so a glob would scan what a
   developer happened to install here and CI would scan a different, often
   empty, set. The inventory is the repository, not the working copy; the count

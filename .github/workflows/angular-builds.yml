@@ -1,7 +1,7 @@
 # Angular production builds and the tar floor
 #
 # Three Angular UIs pin `tar` through a package.json `overrides` entry because
-# @angular/cli -> pacote -> tar shipped a vulnerable 7.x line (finding
+# @ui/cli -> pacote -> tar shipped a vulnerable 7.x line (finding
 # 9720e9bb, fixed in #1179). Nothing imports tar, so a regression to 7.x would
 # build green: no type error, no test, no warning. This workflow closes that
 # hole in two steps per UI:
@@ -14,7 +14,7 @@
 #      the 8.x line is a major bump, so compatibility is exercised, not
 #      assumed.
 #
-# The matrix is every committed Angular CLI project under angular/* — the same
+# The matrix is every committed Angular CLI project under ui/* — the same
 # set `check-tar-floor.mjs` discovers, and the same set bin/tests/
 # test_angular_tar_floor.py asserts here. A fourth UI cannot be added without
 # joining the matrix.
@@ -29,12 +29,12 @@ on:
   push:
     branches: [main, master, feature/*, dev]
     paths:
-      - 'angular/**'
+      - 'ui/**'
       - '.github/workflows/angular-builds.yml'
   pull_request:
     branches: ['**']
     paths:
-      - 'angular/**'
+      - 'ui/**'
       - '.github/workflows/angular-builds.yml'
   workflow_dispatch:
   schedule:
@@ -55,7 +55,7 @@ jobs:
         ui: [cascade-ui, conduit-ui-legacy, nexus-console]
     defaults:
       run:
-        working-directory: angular/${{ matrix.ui }}
+        working-directory: ui/${{ matrix.ui }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up Node

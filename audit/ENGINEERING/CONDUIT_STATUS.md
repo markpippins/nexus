@@ -17,7 +17,7 @@ Conduit is the operational pipeline that processes WorkRequests today. It consis
 
 - **Python orchestrator** (`nexus/python/conduit/`) — cron-driven WorkRequest processor using Temporal workflows
 - **TypeScript MCP server** (`nexus/typescript/conduit-mcp/`) — Express server providing plan management, ticket lifecycle, session tracking, and AI config via MCP tools
-- **Angular UI** (`nexus/angular/conduit-ui/`) — dashboard for plan viewing, AI config, and pipeline monitoring
+- **Angular UI** (`nexus/ui/conduit-ui/`) — dashboard for plan viewing, AI config, and pipeline monitoring
 - **Data store** — PostgreSQL (migrated from SQLite; see [`conduit-db-conversion.md`](./conduit-db-conversion.md))
 
 ### What Conduit Does

@@ -122,30 +122,30 @@ echo "║     NEBULA RESEED — Filesystem Scan       ║"
 echo "╚════════════════════════════════════════════╝"
 echo ""
 
-# ── Angular Apps ───────────────────────────────────────────────────
-echo "── Angular Apps ──"
-ANG_ID=$(create_system "Angular Apps" '"Angular frontend applications"' "angular/README.md" "")
+# ── UI Apps ───────────────────────────────────────────────────
+echo "── UI Apps ──"
+ANG_ID=$(create_system "UI Apps" '"UI frontend applications"' "ui/README.md" "")
 [ -n "$ANG_ID" ] && {
-  create_subsystem "$ANG_ID" "Conduit UI" '"Pipeline management Angular UI"' "angular/conduit-ui/README.md"
-  create_workspace "$ANG_ID" "" "angular/conduit-ui"
+  create_subsystem "$ANG_ID" "Conduit UI" '"Pipeline management UI"' "ui/conduit-ui/README.md"
+  create_workspace "$ANG_ID" "" "ui/conduit-ui"
 
-  create_subsystem "$ANG_ID" "Nebula UI" '"RMS Angular application"' "angular/nebula-ui/README.md"
-  create_workspace "$ANG_ID" "" "angular/nebula-ui"
+  create_subsystem "$ANG_ID" "Nebula UI" '"RMS UI application"' "ui/nebula-ui/README.md"
+  create_workspace "$ANG_ID" "" "ui/nebula-ui"
 
-  create_subsystem "$ANG_ID" "Nexus Console" '"Main developer console"' "angular/nexus-console/README.md"
-  create_workspace "$ANG_ID" "" "angular/nexus-console"
+  create_subsystem "$ANG_ID" "Nexus Console" '"Main developer console"' "ui/nexus-console/README.md"
+  create_workspace "$ANG_ID" "" "ui/nexus-console"
 
-  create_subsystem "$ANG_ID" "Duality UI" '"Dual-pane interface"' "angular/duality-ui/README.md"
-  create_workspace "$ANG_ID" "" "angular/duality-ui"
+  create_subsystem "$ANG_ID" "Duality UI" '"Dual-pane interface"' "ui/duality-ui/README.md"
+  create_workspace "$ANG_ID" "" "ui/duality-ui"
 
-  create_subsystem "$ANG_ID" "Plurality UI" '"Multi-agent view"' "angular/plurality-ui/README.md"
-  create_workspace "$ANG_ID" "" "angular/plurality-ui"
+  create_subsystem "$ANG_ID" "Plurality UI" '"Multi-agent view"' "ui/plurality-ui/README.md"
+  create_workspace "$ANG_ID" "" "ui/plurality-ui"
 
-  create_subsystem "$ANG_ID" "Nexus Orb" '"Orb visualization component"' "angular/nexus-orb/README.md"
-  create_workspace "$ANG_ID" "" "angular/nexus-orb"
+  create_subsystem "$ANG_ID" "Nexus Orb" '"Orb visualization component"' "ui/nexus-orb/README.md"
+  create_workspace "$ANG_ID" "" "ui/nexus-orb"
 
-  create_subsystem "$ANG_ID" "Prompt Architect" '"Prompt crafting interface"' "angular/prompt-architect/README.md"
-  create_workspace "$ANG_ID" "" "angular/prompt-architect"
+  create_subsystem "$ANG_ID" "Prompt Architect" '"Prompt crafting interface"' "ui/view-architect/README.md"
+  create_workspace "$ANG_ID" "" "ui/view-architect"
 }
 
 # ── TypeScript Services ────────────────────────────────────────────

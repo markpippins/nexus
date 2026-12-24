@@ -172,7 +172,7 @@ jobs:
           COVERAGE_FILE: coverage/.coverage-promotion
         run: |
           set -e
-          for suite in test_promotion_cards test_stage3_parser test_gate_hardening test_st01_guard; do
+          for suite in test_promotion_cards test_stage3_parser test_gate_hardening test_st01_guard test_pin_promotion_identity; do
             python3 -m coverage run --append "python/promotion-flow/$suite.py"
           done
           python3 -m coverage xml --include='python/promotion-flow/*' -o coverage/python-promotion.xml

@@ -5,8 +5,8 @@
   "projections": [
     {
       "name": "nexus-angular-readme",
-      "path": "angular/README.md",
-      "sha256": "9db059ea9fa6da9646c1e6f60b4bfbba47778df6bd1eeec7c6d42b52323100f9"
+      "path": "ui/README.md",
+      "sha256": "467927896351e20a73fbf999b102b3f8f902d1a1a394aa70b63ef3d91057da85"
     },
     {
       "name": "nexus-architect-doc",
@@ -16,7 +16,7 @@
     {
       "name": "nexus-architecture",
       "path": "ARCHITECTURE.md",
-      "sha256": "b1f4e796662d6179bc6b0f60a1652165b5cae6acb89e9546d5f7b00f935ce689"
+      "sha256": "cf9b1975c998ecdfe15b40317c8414dbcad5e23a90e5220db9a8601162ed4a0e"
     },
     {
       "name": "nexus-go-readme",
@@ -41,7 +41,7 @@
     {
       "name": "nexus-readme",
       "path": "README.md",
-      "sha256": "9cb08c5a8150645f9ab4a6557d498f5895919191800c8c3e296e8bdd129ae2e4"
+      "sha256": "ffc9032b40875665cee197bee87a6832ecf680a1772611924f037c41aa48632c"
     },
     {
       "name": "nexus-rust-readme",

@@ -1,6 +1,6 @@
 # Nebula Block Segmentation — Implementation Plan
 
-> **Spec:** `nexus/angular/nebula-ui/SPEC-block-segmentation.md`
+> **Spec:** `nexus/ui/nebula-ui/SPEC-block-segmentation.md`
 > **Harvest:** `5cf9d5c2` — "Nebula Block Segmentation"
 > **Date:** 2026-06-26
 
@@ -91,10 +91,10 @@
 **Goal:** Implement the block-level interaction model in the nebula-ui harvest transcript viewer.
 
 **Files to modify:**
-- `angular/nebula-ui/src/models/data.models.ts` — add `BlockViewModel`, `NebulaUIEvent` types
-- `angular/nebula-ui/src/services/data.service.ts` — add snapshot/block/segment/override API methods
-- `angular/nebula-ui/src/components/harvest-view.component.ts` — add block segmentation state
-- `angular/nebula-ui/src/components/harvest-view.component.html` — add START/END toggles per block
+- `ui/nebula-ui/src/models/data.models.ts` — add `BlockViewModel`, `NebulaUIEvent` types
+- `ui/nebula-ui/src/services/data.service.ts` — add snapshot/block/segment/override API methods
+- `ui/nebula-ui/src/components/harvest-view.component.ts` — add block segmentation state
+- `ui/nebula-ui/src/components/harvest-view.component.html` — add START/END toggles per block
 
 **State machine implementation:**
 ```
@@ -116,8 +116,8 @@ SEGMENT_READY → IDLE (on cancel)
 **Goal:** Implement the 4 visual states and segment rendering.
 
 **Files to modify:**
-- `angular/nebula-ui/src/components/harvest-view.component.html` — visual state classes
-- `angular/nebula-ui/src/components/harvest-view.component.ts` — computed visual state per block
+- `ui/nebula-ui/src/components/harvest-view.component.html` — visual state classes
+- `ui/nebula-ui/src/components/harvest-view.component.ts` — computed visual state per block
 
 **Visual states:**
 | State | CSS class |
@@ -181,7 +181,7 @@ Phase 6 (Integration + Polish)
 | `typescript/nebula-srv/src/services/block-segmentation.service.ts` | 2 | CREATE |
 | `typescript/nebula-srv/src/services/block-segmentation-redis.service.ts` | 3 | CREATE |
 | `typescript/nebula-srv/src/routes.ts` | 2 | MODIFY |
-| `angular/nebula-ui/src/models/data.models.ts` | 4 | MODIFY |
-| `angular/nebula-ui/src/services/data.service.ts` | 4 | MODIFY |
-| `angular/nebula-ui/src/components/harvest-view.component.ts` | 4,5 | MODIFY |
-| `angular/nebula-ui/src/components/harvest-view.component.html` | 4,5 | MODIFY |
+| `ui/nebula-ui/src/models/data.models.ts` | 4 | MODIFY |
+| `ui/nebula-ui/src/services/data.service.ts` | 4 | MODIFY |
+| `ui/nebula-ui/src/components/harvest-view.component.ts` | 4,5 | MODIFY |
+| `ui/nebula-ui/src/components/harvest-view.component.html` | 4,5 | MODIFY |
