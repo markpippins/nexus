@@ -50,6 +50,19 @@ if [ ! -d "$LIB_DIR" ]; then
     exit 1
 fi
 
+# Optional distributed-deployment defaults (~/.config/nexus/fleet.env or
+# $NEXUS_FLEET_ENV). Never overrides an already-set NEBULA_MCP_BASE; opt out
+# with NEXUS_NO_FLEET_ENV=1.
+if [ -z "${NEBULA_MCP_BASE:-}" ] && [ "${NEXUS_NO_FLEET_ENV:-0}" != "1" ]; then
+    _FLEET_ENV="${NEXUS_FLEET_ENV:-${HOME:-}/.config/nexus/fleet.env}"
+    if [ -n "$_FLEET_ENV" ] && [ -r "$_FLEET_ENV" ]; then
+        _FLEET_VAL="$(bash -c 'source "$1" >/dev/null 2>&1 || true; printf "%s" "${NEBULA_MCP_BASE:-}"' _ "$_FLEET_ENV" || true)"
+        if [ -n "$_FLEET_VAL" ]; then
+            export NEBULA_MCP_BASE="$_FLEET_VAL"
+        fi
+    fi
+fi
+
 PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
 import json, os, re, sys
 from datetime import datetime, timedelta, timezone
