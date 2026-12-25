@@ -124,8 +124,33 @@ export async function deleteAIHarness(id: string): Promise<any> {
 
 // ── Models ─────────────────────────────────────────────────────
 
-export async function getAIModels(): Promise<any[]> {
-  return get("/config/ai/models");
+export interface AIModelListFilter {
+  include_deprecated?: boolean;
+  lifecycle_status?: "active" | "deprecated";
+  model_type?: string;
+  provider_id?: string;
+  harness_id?: string;
+}
+
+export async function getAIModels(filter?: AIModelListFilter): Promise<any[]> {
+  const params = new URLSearchParams();
+  if (filter?.include_deprecated !== undefined) {
+    params.set("include_deprecated", String(filter.include_deprecated));
+  }
+  if (filter?.lifecycle_status) {
+    params.set("lifecycle_status", filter.lifecycle_status);
+  }
+  if (filter?.model_type) {
+    params.set("model_type", filter.model_type);
+  }
+  if (filter?.provider_id) {
+    params.set("provider_id", filter.provider_id);
+  }
+  if (filter?.harness_id) {
+    params.set("harness_id", filter.harness_id);
+  }
+  const qs = params.toString();
+  return get(qs ? `/config/ai/models?${qs}` : "/config/ai/models");
 }
 
 export async function getAIModel(id: string): Promise<any> {
@@ -135,8 +160,34 @@ export async function getAIModel(id: string): Promise<any> {
 export async function upsertAIModel(args: {
   id: string; name: string; harness_id: string;
   provider_id?: string; model_identifier: string;
+  lifecycle_status?: "active" | "deprecated";
+  deprecated_reason?: string | null;
+  deprecated_source?: "catalog_sync" | "probe_404" | "manual" | "migration" | null;
+  replacement_model_id?: string | null;
+  model_type?: string;
+  catalog_source?: string;
+  metadata_json?: Record<string, any>;
 }): Promise<any> {
   return post("/config/ai/model", args);
+}
+
+export async function deprecateAIModel(
+  id: string,
+  args: {
+    reason?: string;
+    source?: "catalog_sync" | "probe_404" | "manual" | "migration";
+    replacement_model_id?: string | null;
+  } = {},
+): Promise<any> {
+  return post(`/config/ai/model/${encodeURIComponent(id)}/deprecate`, args);
+}
+
+export async function undeprecateAIModel(id: string): Promise<any> {
+  return post(`/config/ai/model/${encodeURIComponent(id)}/undeprecate`, {});
+}
+
+export async function purgeDeprecatedModels(): Promise<any> {
+  return post("/config/ai/models/purge-deprecated", {});
 }
 
 export async function deleteAIModel(id: string): Promise<any> {

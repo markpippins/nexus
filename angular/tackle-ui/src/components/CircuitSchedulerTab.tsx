@@ -20,7 +20,7 @@ import {
   X
 } from 'lucide-react';
 import { showToast } from '../components/Toast';
-import { FailureRecoveryConfig, AgentScheduleEntry, SystemRole, AIModel, TaskDefinition, PromptTemplate } from '../types';
+import { FailureRecoveryConfig, AgentScheduleEntry, SystemRole, AIModel, TaskDefinition, PromptTemplate, isModelDeprecated, isModelChat } from '../types';
 import { validateScheduleExpression } from '../utils/scheduleValidation';
 
 interface CircuitSchedulerTabProps {
@@ -66,9 +66,9 @@ export const CircuitSchedulerTab: React.FC<CircuitSchedulerTabProps> = ({
   const [schedModalOpen, setSchedModalOpen] = useState<boolean>(false);
   const [editingSched, setEditingSched] = useState<AgentScheduleEntry | null>(null);
   const [schedRole, setSchedRole] = useState<string>(roles[0]?.name || 'operator');
-  // Only verified models are selectable for scheduled runs — an unverified
-  // model would fail at dispatch with "model not found".
-  const selectableModels = models.filter(m => m.verified);
+  // Only verified, active chat models are selectable for scheduled runs —
+  // an unverified, deprecated, or non-chat model would fail at dispatch.
+  const selectableModels = models.filter(m => m.verified).filter(m => !isModelDeprecated(m) && isModelChat(m));
   const [schedModelId, setSchedModelId] = useState<string>(selectableModels[0]?.id || '');
   const [schedType, setSchedType] = useState<'cron' | 'interval' | 'manual'>('cron');
   const [schedValue, setSchedValue] = useState<string>('0 */2 * * *');
@@ -376,6 +376,8 @@ export const CircuitSchedulerTab: React.FC<CircuitSchedulerTabProps> = ({
           {schedules.map(s => {
             const rowTask = resolveRowTask(s);
             const rowPrompt = rowTask ? resolveLatestPrompt(rowTask.prompt_id) : undefined;
+            const rowModel = s.model_id ? models.find(m => m.id === s.model_id) : undefined;
+            const rowModelDeprecated = isModelDeprecated(rowModel);
             const expanded = !!expandedRows[s.id];
             const checkedCount = rowTask
               ? rowTask.acceptance_criteria.filter((_, i) => !!checkedCriteria[`${s.id}:${i}`]).length
@@ -414,7 +416,17 @@ export const CircuitSchedulerTab: React.FC<CircuitSchedulerTabProps> = ({
                         {s.project_dir || '/nexus/tackle'}
                       </span>
                       <span>•</span>
-                      <span>Model: {s.model_id || 'Default'}</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>Model: {rowModel?.name || s.model_id || 'Default'}</span>
+                        {rowModelDeprecated && (
+                          <span
+                            title={rowModel?.deprecated_reason ? `Deprecated: ${rowModel.deprecated_reason}` : 'Referenced model is deprecated'}
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded font-bold uppercase border bg-rose-950/50 text-rose-300 border-rose-800/50"
+                          >
+                            DEPRECATED
+                          </span>
+                        )}
+                      </span>
                       <span>•</span>
                       <span>ID: {s.id}</span>
                       {s.task_slug && (
@@ -591,18 +603,32 @@ export const CircuitSchedulerTab: React.FC<CircuitSchedulerTabProps> = ({
                   onChange={e => setSchedModelId(e.target.value)}
                   className="w-full bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-3 py-2 font-mono text-[var(--text-primary)]"
                 >
-                  {selectableModels.length === 0 && (
-                    <option value="">(No verified models — verify a model first)</option>
-                  )}
                   {(() => {
                     const currentSchedModel = models.find(m => m.id === schedModelId);
-                    const unverifiedCurrent = currentSchedModel && !currentSchedModel.verified;
+                    const deprecatedCurrent = isModelDeprecated(currentSchedModel);
+                    const unverifiedCurrent = !!currentSchedModel && !currentSchedModel.verified;
+                    const nonChatCurrent = !!currentSchedModel && !isModelChat(currentSchedModel);
+                    const flaggedCurrent =
+                      !!currentSchedModel && !selectableModels.some(m => m.id === currentSchedModel.id);
+                    const missingCurrent =
+                      !!schedModelId && !currentSchedModel && !selectableModels.some(m => m.id === schedModelId);
+                    const currentFlags = [
+                      deprecatedCurrent ? 'DEPRECATED' : null,
+                      unverifiedCurrent ? 'UNVERIFIED' : null,
+                      nonChatCurrent ? (currentSchedModel?.model_type || 'NON-CHAT').toUpperCase() : null
+                    ].filter(Boolean).join(', ');
                     return (
                       <>
-                        {unverifiedCurrent && (
+                        {selectableModels.length === 0 && !flaggedCurrent && !missingCurrent && (
+                          <option value="">(No verified active chat models — verify a model first)</option>
+                        )}
+                        {flaggedCurrent && currentSchedModel && (
                           <option value={currentSchedModel.id}>
-                            {currentSchedModel.name} ({currentSchedModel.model_identifier}) — UNVERIFIED
+                            {currentSchedModel.name} ({currentSchedModel.model_identifier}) — {currentFlags}
                           </option>
+                        )}
+                        {missingCurrent && (
+                          <option value={schedModelId}>{schedModelId} — MISSING (deleted)</option>
                         )}
                         {selectableModels.map(m => (
                           <option key={m.id} value={m.id}>
@@ -613,6 +639,11 @@ export const CircuitSchedulerTab: React.FC<CircuitSchedulerTabProps> = ({
                     );
                   })()}
                 </select>
+                {isModelDeprecated(models.find(m => m.id === schedModelId)) && (
+                  <p className="text-[10px] text-rose-400 mt-1 font-mono">
+                    ⚠ Referenced model is deprecated — pick an active verified chat model to avoid dispatch failures.
+                  </p>
+                )}
               </div>
 
               <div>

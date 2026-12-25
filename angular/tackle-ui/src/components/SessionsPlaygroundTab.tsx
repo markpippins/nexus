@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { showToast } from '../components/Toast';
 import { showConfirm } from '../components/ConfirmDialog';
-import { SessionLedger, SystemRole, AIModel } from '../types';
+import { SessionLedger, SystemRole, AIModel, isModelDeprecated, isModelChat } from '../types';
 
 interface SessionsPlaygroundTabProps {
   sessions: SessionLedger[];
@@ -37,18 +37,18 @@ export const SessionsPlaygroundTab: React.FC<SessionsPlaygroundTabProps> = ({
 
   // Sandbox state
   const [testRole, setTestRole] = useState<string>(roles[0]?.name || 'operator');
-  // Only verified models are testable (the backend refuses unverified models
-  // with a 400) — default the selector to the first verified model.
-  const selectableModels = models.filter(m => m.verified);
-  const [testModelId, setTestModelId] = useState<string>(models.find(m => m.verified)?.id || '');
+  // Only verified, active chat models are testable (the backend refuses
+  // unverified/deprecated models) — default to the first selectable model.
+  const selectableModels = models.filter(m => m.verified).filter(m => !isModelDeprecated(m) && isModelChat(m));
+  const [testModelId, setTestModelId] = useState<string>(selectableModels[0]?.id || '');
 
   // Models load async (App.tsx fetches on mount), so the initializer above
-  // usually sees an empty list. Auto-select the first verified model once the
+  // usually sees an empty list. Auto-select the first eligible model once the
   // list arrives and nothing is selected yet.
   useEffect(() => {
     if (!testModelId) {
-      const firstVerified = models.find(m => m.verified);
-      if (firstVerified) setTestModelId(firstVerified.id);
+      const firstEligible = selectableModels[0];
+      if (firstEligible) setTestModelId(firstEligible.id);
     }
   }, [models, testModelId]);
   const [promptText, setPromptText] = useState<string>(
@@ -150,14 +150,35 @@ export const SessionsPlaygroundTab: React.FC<SessionsPlaygroundTabProps> = ({
                     onChange={e => setTestModelId(e.target.value)}
                     className="w-full bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-3 py-2 font-mono text-[var(--text-primary)]"
                   >
-                    {selectableModels.length === 0 && (
-                      <option value="">(No verified models — verify a model first)</option>
-                    )}
-                    {selectableModels.map(m => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
+                    {(() => {
+                      const currentTestModel = models.find(m => m.id === testModelId);
+                      const flaggedCurrent =
+                        !!currentTestModel && !selectableModels.some(m => m.id === currentTestModel.id);
+                      const flags = [
+                        isModelDeprecated(currentTestModel) ? 'DEPRECATED' : null,
+                        currentTestModel && !currentTestModel.verified ? 'UNVERIFIED' : null,
+                        currentTestModel && !isModelChat(currentTestModel)
+                          ? (currentTestModel.model_type || 'NON-CHAT').toUpperCase()
+                          : null
+                      ].filter(Boolean).join(', ');
+                      return (
+                        <>
+                          {selectableModels.length === 0 && !flaggedCurrent && (
+                            <option value="">(No verified active chat models — verify a model first)</option>
+                          )}
+                          {flaggedCurrent && currentTestModel && (
+                            <option value={currentTestModel.id}>
+                              {currentTestModel.name} — {flags}
+                            </option>
+                          )}
+                          {selectableModels.map(m => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}
+                            </option>
+                          ))}
+                        </>
+                      );
+                    })()}
                   </select>
                 </div>
               </div>

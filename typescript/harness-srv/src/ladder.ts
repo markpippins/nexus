@@ -44,7 +44,7 @@ export const DEFAULT_CATALOG: readonly string[] = [
   "nvidia/z-ai/glm-5.3-flash",
   "opencode/nemotron-3.5-lightning-free",
   "opencode/nemotron-3.5-super-vl-free",
-  "opencode/glm-5.3-flash-free",
+  "opencode/big-pickle",
   "opencode-go/glm-5.3-flash",
   // OpenRouter's free-models router: one rung that fans out server-side, so it
   // is a cheap hedge when every named provider is rate-limited.

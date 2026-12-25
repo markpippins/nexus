@@ -82,6 +82,7 @@ export interface ResolvedContext {
  */
 export interface ResolvedModelConfig {
   model_identifier: string;
+  model_status?: string;
   provider_id: string;
   provider_name: string;
   provider_type: string;
@@ -100,6 +101,7 @@ export interface ResolvedModelConfig {
 export interface ResolvedFallbackModel {
   priority: number;
   model_identifier: string;
+  model_status?: string;
   /** opencode --model value computed from model_identifier (mirrors primary) */
   opencode_model_id: string;
   provider_type: string;
@@ -229,6 +231,7 @@ export async function resolveContext(
 export async function resolveRoleModel(role: string): Promise<ResolvedModelConfig | null> {
   const result = await pool.query(
     `SELECT m.model_identifier,
+            COALESCE(m.lifecycle_status, 'active') AS model_status,
             COALESCE(cb.provider_id, m.provider_id) AS provider_id,
             p.name AS provider_name,
             COALESCE(p.type, '') AS provider_type,
@@ -256,11 +259,15 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
     typeof v === "string" ? (JSON.parse(v) as Record<string, any>) : (v as Record<string, any>);
 
   const rows = result.rows as any[];
+  const statusRank = (r: { model_status?: string | null }) =>
+    r.model_status === "deprecated" ? 1 : 0;
   // Config bundle priority wins (tackle-ui + admin demotions are encoded
-  // there); provider rank breaks ties between bundles at the same priority.
+  // there); within the same priority, non-deprecated models sort ahead of
+  // deprecated ones, then provider rank breaks remaining ties.
   rows.sort(
     (a, b) =>
       (a.priority ?? 0) - (b.priority ?? 0) ||
+      statusRank(a) - statusRank(b) ||
       (PROVIDER_RANK[a.provider_id] ?? 6) - (PROVIDER_RANK[b.provider_id] ?? 6)
   );
 
@@ -268,6 +275,7 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
   const fallbacks: ResolvedFallbackModel[] = rows.slice(1).map((f: any) => ({
     priority: f.priority,
     model_identifier: f.model_identifier,
+    model_status: f.model_status === "deprecated" ? "deprecated" : "active",
     opencode_model_id: opencodeModelId(
       f.provider_id ?? "",
       f.model_identifier,
@@ -285,6 +293,7 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
 
   return {
     model_identifier: primary.model_identifier,
+    model_status: primary.model_status === "deprecated" ? "deprecated" : "active",
     provider_id: primary.provider_id ?? "",
     provider_name: primary.provider_name ?? "",
     provider_type: primary.provider_type ?? "",

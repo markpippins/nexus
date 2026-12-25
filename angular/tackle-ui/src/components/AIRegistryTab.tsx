@@ -14,11 +14,13 @@ import {
   XCircle,
   X,
   ShieldCheck,
-  Package
+  Package,
+  Archive,
+  RotateCcw
 } from 'lucide-react';
 import { showToast } from '../components/Toast';
 import { showConfirm } from '../components/ConfirmDialog';
-import { Provider, Harness, AIModel, SystemRole, ConfigBundle } from '../types';
+import { Provider, Harness, AIModel, SystemRole, ConfigBundle, isModelDeprecated, isModelChat } from '../types';
 import { BundleModal } from './BundleModal';
 
 interface AIRegistryTabProps {
@@ -33,6 +35,8 @@ interface AIRegistryTabProps {
   onDeleteHarness: (id: string) => Promise<void>;
   onSaveModel: (mod: Partial<AIModel>) => Promise<void>;
   onDeleteModel: (id: string) => Promise<void>;
+  onDeprecateModel: (id: string, reason?: string) => Promise<void>;
+  onUndeprecateModel: (id: string) => Promise<void>;
   onSaveBundle: (bundle: Partial<ConfigBundle>) => Promise<void>;
   onVerifyModel: (modelId: string, prompt?: string) => Promise<any>;
   onVerifyStatus: (sessionId: string) => Promise<any>;
@@ -51,6 +55,8 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
   onDeleteHarness,
   onSaveModel,
   onDeleteModel,
+  onDeprecateModel,
+  onUndeprecateModel,
   onSaveBundle,
   onVerifyModel,
   onVerifyStatus,
@@ -73,10 +79,54 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
   const [modelFilterHarness, setModelFilterHarness] = useState<string>('all');
   const [modelFilterVerified, setModelFilterVerified] = useState<'all' | 'verified' | 'unverified'>('all');
   const [modelFilterAssigned, setModelFilterAssigned] = useState<'all' | 'assigned' | 'unassigned'>('all');
+  const [modelFilterType, setModelFilterType] = useState<string>('chat');
+  const [showDeprecated, setShowDeprecated] = useState<boolean>(false);
+
+  // Deprecate / restore lifecycle state
+  const [lifecycleBusyId, setLifecycleBusyId] = useState<string | null>(null);
+  const [deprecateTarget, setDeprecateTarget] = useState<AIModel | null>(null);
+  const [deprecateReason, setDeprecateReason] = useState<string>('');
 
   // Verify-model state — one verification at a time; outcome keyed by model id
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [verifyOutcome, setVerifyOutcome] = useState<Record<string, { ok: boolean; message: string }>>({});
+
+  const handleConfirmDeprecate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deprecateTarget || lifecycleBusyId) return;
+    const target = deprecateTarget;
+    const reason = deprecateReason.trim() || undefined;
+    setLifecycleBusyId(target.id);
+    try {
+      await onDeprecateModel(target.id, reason);
+      showToast(`Deprecated model '${target.name}'`);
+      setDeprecateTarget(null);
+      setDeprecateReason('');
+    } catch (err) {
+      showToast(`Error deprecating model: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  };
+
+  const handleRestoreModel = async (m: AIModel) => {
+    if (lifecycleBusyId) return;
+    if (!(await showConfirm({
+      title: 'Restore deprecated model?',
+      message: `Restore "${m.name}" (${m.model_identifier}) back to active status?`,
+      confirmLabel: 'Restore',
+      cancelLabel: 'Cancel'
+    }))) return;
+    setLifecycleBusyId(m.id);
+    try {
+      await onUndeprecateModel(m.id);
+      showToast(`Restored model '${m.name}' to active`);
+    } catch (err) {
+      showToast(`Error restoring model: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  };
 
   // ── Verify Model flow ──────────────────────────────────────────────
   // Runs a real inference through the harness (POST /config/ai/verify),
@@ -301,8 +351,14 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
     harness_id: m.harness_id
   });
 
+  const activeChatModels = models.filter(m => !isModelDeprecated(m) && isModelChat(m));
+
   const buildProviderPrefill = (p: Provider): Partial<ConfigBundle> => {
-    const modelForProv = models.find(m => m.provider_id === p.id) || models[0];
+    const modelForProv =
+      activeChatModels.find(m => m.provider_id === p.id && m.verified) ||
+      activeChatModels.find(m => m.provider_id === p.id) ||
+      activeChatModels[0] ||
+      models[0];
     return {
       name: p.name,
       provider_id: p.id,
@@ -312,7 +368,11 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
   };
 
   const buildHarnessPrefill = (h: Harness): Partial<ConfigBundle> => {
-    const modelForHarn = models.find(m => m.harness_id === h.id) || models[0];
+    const modelForHarn =
+      activeChatModels.find(m => m.harness_id === h.id && m.verified) ||
+      activeChatModels.find(m => m.harness_id === h.id) ||
+      activeChatModels[0] ||
+      models[0];
     return {
       name: h.name,
       harness_id: h.id,
@@ -383,18 +443,42 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
   const defaultBundleRole = roles.find(r => r.name === 'engineer')?.name || roles[0]?.name || '';
 
   // ── Derived: filtered + sorted models ──────────────────────────────
+  const deprecatedCount = models.filter(m => isModelDeprecated(m)).length;
   const uniqueProviderIds = [...new Set(models.map(m => m.provider_id).filter(Boolean))];
   const uniqueHarnessIds = [...new Set(models.map(m => m.harness_id).filter(Boolean))];
   const assignedModelIds = new Set((bundles || []).map(b => b.model_id).filter(Boolean));
 
+  const modelTypeCounts: Record<string, number> = {};
+  for (const m of models) {
+    if (!showDeprecated && isModelDeprecated(m)) continue;
+    const t = m.model_type || 'chat';
+    modelTypeCounts[t] = (modelTypeCounts[t] || 0) + 1;
+  }
+  const availableModelTypes = Array.from(
+    new Set(['chat', ...Object.keys(modelTypeCounts)])
+  ).sort((a, b) => (a === 'chat' ? -1 : b === 'chat' ? 1 : a.localeCompare(b)));
+
   const filteredModels = models
     .filter(m => {
+      // Deprecated visibility toggle (default OFF)
+      if (!showDeprecated && isModelDeprecated(m)) return false;
+      // Model type filter (default 'chat')
+      const effectiveType = m.model_type || 'chat';
+      if (modelFilterType !== 'all' && effectiveType !== modelFilterType) return false;
       // Text search
       if (modelSearch) {
         const q = modelSearch.toLowerCase();
         const providerObj = providers.find(p => p.id === m.provider_id);
         const harnessObj = harnesses.find(h => h.id === m.harness_id);
-        const haystack = [m.name, m.id, m.model_identifier, providerObj?.name || '', harnessObj?.name || ''].join(' ').toLowerCase();
+        const haystack = [
+          m.name,
+          m.id,
+          m.model_identifier,
+          providerObj?.name || '',
+          harnessObj?.name || '',
+          effectiveType,
+          m.metadata_json?.family || ''
+        ].join(' ').toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       // Provider filter
@@ -571,6 +655,21 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
               <option value="unverified">Unverified</option>
             </select>
 
+            {/* Model type filter */}
+            <select
+              value={modelFilterType}
+              onChange={e => setModelFilterType(e.target.value)}
+              className="bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-2 py-1.5 text-xs font-mono text-[var(--text-primary)] cursor-pointer"
+              title="Filter models by modality/type (defaults to chat)"
+            >
+              <option value="all">All types</option>
+              {availableModelTypes.map(t => (
+                <option key={t} value={t}>
+                  {t} ({modelTypeCounts[t] || 0})
+                </option>
+              ))}
+            </select>
+
             {/* Assigned filter */}
             <select
               value={modelFilterAssigned}
@@ -582,15 +681,41 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
               <option value="unassigned">Unassigned</option>
             </select>
 
+            {/* Show Deprecated toggle (default OFF) */}
+            <label
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono border transition cursor-pointer select-none ${
+                showDeprecated
+                  ? 'bg-slate-800/80 border-slate-500 text-slate-200'
+                  : 'bg-[var(--bg-tertiary)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Toggle display of deprecated models in the registry"
+            >
+              <input
+                type="checkbox"
+                checked={showDeprecated}
+                onChange={e => setShowDeprecated(e.target.checked)}
+                className="rounded border-[var(--border-color)] bg-[var(--bg-card)] accent-[var(--accent-color)] cursor-pointer"
+              />
+              <span>Show Deprecated ({deprecatedCount})</span>
+            </label>
+
             {/* Count badge */}
             <span className="text-[10px] font-mono text-[var(--text-muted)]">
               {filteredModels.length} of {models.length}
             </span>
 
             {/* Reset filters */}
-            {(modelSearch || modelFilterProvider !== 'all' || modelFilterHarness !== 'all' || modelFilterVerified !== 'all' || modelFilterAssigned !== 'all') && (
+            {(modelSearch || modelFilterProvider !== 'all' || modelFilterHarness !== 'all' || modelFilterVerified !== 'all' || modelFilterAssigned !== 'all' || modelFilterType !== 'chat' || showDeprecated) && (
               <button
-                onClick={() => { setModelSearch(''); setModelFilterProvider('all'); setModelFilterHarness('all'); setModelFilterVerified('all'); setModelFilterAssigned('all'); }}
+                onClick={() => {
+                  setModelSearch('');
+                  setModelFilterProvider('all');
+                  setModelFilterHarness('all');
+                  setModelFilterVerified('all');
+                  setModelFilterAssigned('all');
+                  setModelFilterType('chat');
+                  setShowDeprecated(false);
+                }}
                 className="px-2 py-1 rounded text-[10px] font-bold text-[var(--accent-color)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer"
               >
                 Reset
@@ -602,18 +727,34 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
           {filteredModels.map(m => {
             const harnessObj = harnesses.find(h => h.id === m.harness_id);
             const providerObj = providers.find(p => p.id === (m.provider_id || harnessObj?.id));
+            const deprecated = isModelDeprecated(m);
+            const nonChat = !isModelChat(m);
+            const addToRoleDisabled = deprecated || nonChat;
+            const isBeta = m.metadata_json?.upstream_status?.toLowerCase() === 'beta';
+            const isFree = m.metadata_json?.is_free === true;
+            const deprecatedTooltip = [
+              'Deprecated model',
+              m.deprecated_reason ? `Reason: ${m.deprecated_reason}` : null,
+              m.deprecated_at ? `Deprecated at: ${new Date(m.deprecated_at).toLocaleString()}` : null,
+              m.deprecated_source ? `Source: ${m.deprecated_source}` : null,
+              m.replacement_model_id ? `Replacement: ${m.replacement_model_id}` : null
+            ].filter(Boolean).join('\n');
 
             return (
               <div
                 key={m.id}
-                className="bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded-xl p-4 space-y-3 shadow-sm flex flex-col justify-between"
+                className={`bg-[var(--bg-secondary)] border rounded-xl p-4 space-y-3 shadow-sm flex flex-col justify-between ${
+                  deprecated
+                    ? 'border-slate-700/70 border-dashed opacity-80'
+                    : 'border-[var(--border-color)]'
+                }`}
               >
                 <div className="space-y-2">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h4 className="font-bold text-sm text-[var(--text-primary)] flex items-center gap-2">
-                        <Cpu className="w-4 h-4 text-[var(--accent-color)]" />
-                        <span>{m.name}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-sm text-[var(--text-primary)] flex flex-wrap items-center gap-1.5">
+                        <Cpu className="w-4 h-4 text-[var(--accent-color)] shrink-0" />
+                        <span className="truncate">{m.name}</span>
                         <span
                           title={m.verified
                             ? 'Verified — exercised successfully through a harness; selectable in dropdowns and eligible for the resolver queue'
@@ -631,13 +772,54 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
                           )}
                           {m.verified ? 'VERIFIED' : 'UNVERIFIED'}
                         </span>
+                        {deprecated && (
+                          <span
+                            title={deprecatedTooltip}
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded font-bold uppercase border inline-flex items-center gap-1 bg-slate-800/80 text-slate-400 border-slate-600/60"
+                          >
+                            <Archive className="w-3 h-3" />
+                            DEPRECATED
+                          </span>
+                        )}
                       </h4>
+                      {(m.model_type || isBeta || isFree) && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {m.model_type && (
+                            <span
+                              title={`Model type: ${m.model_type}`}
+                              className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase border font-semibold ${
+                                nonChat
+                                  ? 'bg-indigo-950/40 text-indigo-300 border-indigo-800/40'
+                                  : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                              }`}
+                            >
+                              {m.model_type}
+                            </span>
+                          )}
+                          {isBeta && (
+                            <span
+                              title="Upstream status: beta"
+                              className="text-[9px] font-mono px-1.5 py-0.5 rounded uppercase border font-semibold bg-violet-950/40 text-violet-300 border-violet-800/40"
+                            >
+                              BETA
+                            </span>
+                          )}
+                          {isFree && (
+                            <span
+                              title="Free tier / zero-cost catalog entry"
+                              className="text-[9px] font-mono px-1.5 py-0.5 rounded uppercase border font-semibold bg-cyan-950/40 text-cyan-300 border-cyan-800/40"
+                            >
+                              FREE
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <span className="font-mono text-[11px] text-[var(--text-secondary)] block mt-0.5">
                         ID: {m.id}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => openModModal(m)}
                         className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -663,6 +845,16 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
                     </div>
                   </div>
 
+                  {deprecated && (m.deprecated_reason || m.deprecated_at) && (
+                    <div
+                      title={deprecatedTooltip}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900/60 border border-slate-700/60 text-[10px] font-mono text-slate-400 truncate"
+                    >
+                      {m.deprecated_reason || 'Deprecated'}
+                      {m.deprecated_at ? ` • ${new Date(m.deprecated_at).toLocaleDateString()}` : ''}
+                    </div>
+                  )}
+
                   <div className="p-2.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] font-mono text-sm space-y-1">
                     <div className="text-[10px] text-[var(--text-muted)] uppercase tracking-wider">
                       Model Identifier String
@@ -686,41 +878,75 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => verifyModel(m)}
-                    disabled={!!verifyingId}
-                    title={
-                      m.verified
-                        ? 'Re-verify — run a fresh inference to confirm the model still works. On failure it becomes UNVERIFIED and its bundles are forced inactive.'
-                        : 'Run a real inference test — on success the model becomes VERIFIED and its bundles are re-armed'
-                    }
-                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition ${
-                      verifyingId === m.id
-                        ? 'bg-[var(--bg-tertiary)] border-[var(--accent-color)] text-[var(--accent-color)] cursor-wait'
-                        : m.verified
-                          ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/50 hover:border-emerald-500/70 hover:text-emerald-300 cursor-pointer'
-                          : 'bg-amber-950/30 border-amber-800/50 text-amber-300 hover:border-amber-500/70 hover:text-amber-200 cursor-pointer'
-                    }`}
-                  >
-                    {verifyingId === m.id ? (
-                      <ShieldCheck className="w-3.5 h-3.5 animate-pulse" />
-                    ) : (
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {verifyingId === m.id ? 'Verifying…' : m.verified ? 'Re-verify' : 'Verify Model'}
-                    </span>
-                  </button>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => verifyModel(m)}
+                      disabled={!!verifyingId}
+                      title={
+                        m.verified
+                          ? 'Re-verify — run a fresh inference to confirm the model still works. On failure it becomes UNVERIFIED and its bundles are forced inactive.'
+                          : 'Run a real inference test — on success the model becomes VERIFIED and its bundles are re-armed'
+                      }
+                      className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                        verifyingId === m.id
+                          ? 'bg-[var(--bg-tertiary)] border-[var(--accent-color)] text-[var(--accent-color)] cursor-wait'
+                          : m.verified
+                            ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/50 hover:border-emerald-500/70 hover:text-emerald-300 cursor-pointer'
+                            : 'bg-amber-950/30 border-amber-800/50 text-amber-300 hover:border-amber-500/70 hover:text-amber-200 cursor-pointer'
+                      }`}
+                    >
+                      {verifyingId === m.id ? (
+                        <ShieldCheck className="w-3.5 h-3.5 animate-pulse" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {verifyingId === m.id ? 'Verifying…' : m.verified ? 'Re-verify' : 'Verify Model'}
+                      </span>
+                    </button>
 
-                  <button
-                    onClick={() => handleAddToRoleClick(buildModelPrefill(m))}
-                    className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-color)] hover:text-[var(--accent-color)] transition cursor-pointer"
-                    title="Add to one role, or to every role that doesn't already have this config bundle"
-                  >
-                    <Package className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-                    <span>Add to Role</span>
-                  </button>
+                    <button
+                      onClick={() => handleAddToRoleClick(buildModelPrefill(m))}
+                      disabled={addToRoleDisabled}
+                      className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-color)] hover:text-[var(--accent-color)] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[var(--border-subtle)] disabled:hover:text-[var(--text-primary)]"
+                      title={
+                        deprecated
+                          ? 'Deprecated models cannot be attached to roles'
+                          : nonChat
+                            ? `Non-chat models (${m.model_type}) cannot be attached to agent roles`
+                            : "Add to one role, or to every role that doesn't already have this config bundle"
+                      }
+                    >
+                      <Package className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                      <span>Add to Role</span>
+                    </button>
+                  </div>
+
+                  {deprecated ? (
+                    <button
+                      onClick={() => handleRestoreModel(m)}
+                      disabled={lifecycleBusyId === m.id}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-950/30 border border-emerald-800/50 text-emerald-300 hover:border-emerald-500/70 hover:text-emerald-200 transition cursor-pointer disabled:opacity-50"
+                      title="Restore this deprecated model back to active status"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{lifecycleBusyId === m.id ? 'Restoring…' : 'Restore'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setDeprecateTarget(m);
+                        setDeprecateReason('');
+                      }}
+                      disabled={lifecycleBusyId === m.id}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-amber-600/60 hover:text-amber-300 transition cursor-pointer disabled:opacity-50"
+                      title="Mark this model as deprecated (hides from default views and dropdowns)"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>{lifecycleBusyId === m.id ? 'Deprecating…' : 'Deprecate'}</span>
+                    </button>
+                  )}
                 </div>
 
                 {verifyOutcome[m.id] && (
@@ -1289,6 +1515,70 @@ export const AIRegistryTab: React.FC<AIRegistryTabProps> = ({
                   className="px-4 py-1.5 rounded-lg font-bold bg-[var(--accent-color)] text-slate-950 cursor-pointer"
                 >
                   Save Model
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DEPRECATE MODEL MODAL */}
+      {deprecateTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
+              <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <Archive className="w-4 h-4 text-amber-400" />
+                <span>Deprecate Model</span>
+              </h3>
+              <button
+                onClick={() => {
+                  setDeprecateTarget(null);
+                  setDeprecateReason('');
+                }}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeprecate} className="space-y-3 text-sm">
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Deprecate <span className="font-mono font-bold text-[var(--text-primary)]">{deprecateTarget.name}</span>{' '}
+                (<span className="font-mono text-[var(--accent-color)]">{deprecateTarget.model_identifier}</span>)?
+                It will be hidden from default views and excluded from selectable dropdowns.
+              </p>
+
+              <div>
+                <label className="block text-[var(--text-secondary)] mb-1 font-semibold text-xs">
+                  Reason (optional)
+                </label>
+                <input
+                  type="text"
+                  value={deprecateReason}
+                  onChange={e => setDeprecateReason(e.target.value)}
+                  placeholder="e.g. Retired upstream, replaced by newer version"
+                  className="w-full bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-color)]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeprecateTarget(null);
+                    setDeprecateReason('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={lifecycleBusyId === deprecateTarget.id}
+                  className="px-4 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition cursor-pointer disabled:opacity-50"
+                >
+                  {lifecycleBusyId === deprecateTarget.id ? 'Deprecating…' : 'Deprecate Model'}
                 </button>
               </div>
             </form>

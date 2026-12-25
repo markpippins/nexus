@@ -56,7 +56,10 @@ export function validateAIConfigSnapshot(
     bundleMap.set(b.role, list);
   }
 
+  const checkedRoles = new Set<string>();
+
   for (const rc of cfg.roles) {
+    checkedRoles.add(rc.role);
     const bundles = (bundleMap.get(rc.role) || [])
       .slice()
       .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
@@ -127,6 +130,32 @@ export function validateAIConfigSnapshot(
       }
 
       const model = modelMap.get(b.model_id)!;
+      const isDeprecated =
+        model.lifecycle_status === "deprecated" || model.deprecated === true;
+      if (isDeprecated) {
+        const replacementHint = model.replacement_model_id
+          ? ` (replacement: '${model.replacement_model_id}')`
+          : "";
+        warnings.push({
+          role: rc.role,
+          field: "lifecycle_status",
+          message: active
+            ? `Active bundle '${b.id}' references deprecated model '${b.model_id}'${replacementHint}.`
+            : `Inactive bundle '${b.id}' references deprecated model '${b.model_id}'${replacementHint} (inactive historical bundle).`,
+          severity: severity("warning"),
+        });
+      }
+
+      const modelType = model.model_type ?? "chat";
+      if (active && bundleNeedsBinary(b.invocation_mode) && modelType !== "chat") {
+        warnings.push({
+          role: rc.role,
+          field: "model_type",
+          message: `Active CLI bundle '${b.id}' references model '${b.model_id}' with non-chat model_type '${modelType}'.`,
+          severity: "warning",
+        });
+      }
+
       const harnessId = b.harness_id || model.harness_id;
       const harness = harnessMap.get(harnessId);
       if (!harness) {
@@ -166,6 +195,53 @@ export function validateAIConfigSnapshot(
         message: `Role '${rc.role}' has no config bundles configured. If the primary model fails, execution will halt.`,
         severity: "warning",
       });
+    }
+  }
+
+  // Also inspect bundles whose role has no active primary in cfg.roles
+  // (e.g. every bundle for that role was deactivated after model deprecation).
+  for (const [role, bundles] of bundleMap.entries()) {
+    if (checkedRoles.has(role)) continue;
+    for (const b of bundles) {
+      const active = b.is_active === 1;
+      const severity = (s: "error" | "warning"): "error" | "warning" | "info" =>
+        active ? s : "info";
+      const model = modelMap.get(b.model_id);
+      if (!model) {
+        warnings.push({
+          role,
+          field: "model_id",
+          message: active
+            ? `Bundle model '${b.model_id}' not found in models table.`
+            : `Bundle model '${b.model_id}' not found in models table (inactive historical bundle — retired reference, not resolvable).`,
+          severity: severity("error"),
+        });
+        continue;
+      }
+      const isDeprecated =
+        model.lifecycle_status === "deprecated" || model.deprecated === true;
+      if (isDeprecated) {
+        const replacementHint = model.replacement_model_id
+          ? ` (replacement: '${model.replacement_model_id}')`
+          : "";
+        warnings.push({
+          role,
+          field: "lifecycle_status",
+          message: active
+            ? `Active bundle '${b.id}' references deprecated model '${b.model_id}'${replacementHint}.`
+            : `Inactive bundle '${b.id}' references deprecated model '${b.model_id}'${replacementHint} (inactive historical bundle).`,
+          severity: severity("warning"),
+        });
+      }
+      const modelType = model.model_type ?? "chat";
+      if (active && bundleNeedsBinary(b.invocation_mode) && modelType !== "chat") {
+        warnings.push({
+          role,
+          field: "model_type",
+          message: `Active CLI bundle '${b.id}' references model '${b.model_id}' with non-chat model_type '${modelType}'.`,
+          severity: "warning",
+        });
+      }
     }
   }
 
