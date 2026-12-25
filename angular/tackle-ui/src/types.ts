@@ -27,6 +27,17 @@ export interface Harness {
   updated_at?: string;
 }
 
+export interface AIModelMetadata {
+  family?: string;
+  release_date?: string;
+  upstream_status?: string; // e.g. 'beta'
+  is_free?: boolean;
+  limit?: { context?: number; output?: number };
+  cost?: unknown;
+  modalities?: { input?: string[]; output?: string[] };
+  capabilities?: Record<string, unknown>;
+}
+
 export interface AIModel {
   id: string;
   name: string;
@@ -35,8 +46,25 @@ export interface AIModel {
   model_identifier: string; // e.g. gemini-3.6-flash, gpt-4o, claude-3-7-sonnet
   /** true when the model has been exercised through a harness successfully — only verified models may be selected in dropdowns or enter the resolver queue. */
   verified?: boolean;
+  lifecycle_status?: 'active' | 'deprecated';
+  deprecated?: boolean;
+  deprecated_at?: string | null;
+  deprecated_reason?: string | null;
+  deprecated_source?: 'catalog_sync' | 'probe_404' | 'manual' | 'migration' | null;
+  replacement_model_id?: string | null;
+  model_type?: string; // 'chat' | 'embedding' | 'image' | 'speech' | 'transcription' | 'video' | 'realtime' | 'decision'
+  catalog_source?: string; // 'models.dev' | 'manual' | ...
+  metadata_json?: AIModelMetadata | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export function isModelDeprecated(m?: AIModel): boolean {
+  return Boolean(m?.deprecated || m?.lifecycle_status === 'deprecated');
+}
+
+export function isModelChat(m?: AIModel): boolean {
+  return !m?.model_type || m.model_type === 'chat';
 }
 
 /**

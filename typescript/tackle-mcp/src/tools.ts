@@ -183,12 +183,21 @@ export const toolDefinitions: MCPToolDefinition[] = [
   },
   {
     name: "list_ai_models",
-    description: "List all AI models in the tackle registry.",
-    inputSchema: { type: "object", properties: {} },
+    description: "List AI models in the tackle registry. Defaults to active models only (include_deprecated=false).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_deprecated: { type: "boolean", description: "Include deprecated models when true (default false)" },
+        lifecycle_status: { type: "string", enum: ["active", "deprecated"], description: "Filter by lifecycle status" },
+        model_type: { type: "string", description: "Filter by model_type (e.g. 'chat', 'embedding')" },
+        provider_id: { type: "string", description: "Filter by provider_id" },
+        harness_id: { type: "string", description: "Filter by harness_id" },
+      },
+    },
   },
   {
     name: "get_ai_model",
-    description: "Get a single AI model by ID.",
+    description: "Get a single AI model by ID (always returns deprecated models as well).",
     inputSchema: {
       type: "object",
       properties: {
@@ -208,13 +217,45 @@ export const toolDefinitions: MCPToolDefinition[] = [
         harness_id: { type: "string", description: "Harness ID this model uses" },
         provider_id: { type: "string", description: "Optional provider ID for API routing" },
         model_identifier: { type: "string", description: "The model identifier string (e.g. 'gpt-4o')" },
+        lifecycle_status: { type: "string", enum: ["active", "deprecated"], description: "Optional lifecycle status" },
+        deprecated_reason: { type: "string", description: "Optional deprecation reason" },
+        deprecated_source: { type: "string", enum: ["catalog_sync", "probe_404", "manual", "migration"], description: "Optional deprecation source" },
+        replacement_model_id: { type: "string", description: "Optional replacement model ID" },
+        model_type: { type: "string", description: "Optional model type (default 'chat')" },
+        catalog_source: { type: "string", description: "Optional catalog source (default 'manual')" },
+        metadata_json: { type: "object", description: "Optional metadata JSON object" },
       },
       required: ["id", "name", "harness_id", "model_identifier"],
     },
   },
   {
+    name: "deprecate_ai_model",
+    description: "Mark an AI model as deprecated and cascade active non-INTERACTIVE config bundles referencing it to inactive.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Model ID to deprecate" },
+        reason: { type: "string", description: "Reason for deprecation" },
+        source: { type: "string", enum: ["catalog_sync", "probe_404", "manual", "migration"], description: "Source of deprecation (default 'manual')" },
+        replacement_model_id: { type: "string", description: "Optional replacement model ID" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "undeprecate_ai_model",
+    description: "Restore a deprecated AI model to active status (does not auto-rearm bundles).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Model ID to undeprecate" },
+      },
+      required: ["id"],
+    },
+  },
+  {
     name: "delete_ai_model",
-    description: "Delete an AI model by ID.",
+    description: "Delete an AI model by ID (fails with 409 if referenced by config_bundle or agent_scheduler; prefer deprecate_ai_model).",
     inputSchema: {
       type: "object",
       properties: {
@@ -674,8 +715,20 @@ export function registerToolHandlers(): Record<string, Function> {
       return { deleted: true, id: args.id };
     },
 
-    list_ai_models: async (_args: any) => {
-      const models = await api.getAIModels();
+    list_ai_models: async (args: {
+      include_deprecated?: boolean;
+      lifecycle_status?: "active" | "deprecated";
+      model_type?: string;
+      provider_id?: string;
+      harness_id?: string;
+    } = {}) => {
+      const models = await api.getAIModels({
+        include_deprecated: args?.include_deprecated,
+        lifecycle_status: args?.lifecycle_status,
+        model_type: args?.model_type,
+        provider_id: args?.provider_id,
+        harness_id: args?.harness_id,
+      });
       return { count: models.length, models };
     },
 
@@ -689,12 +742,38 @@ export function registerToolHandlers(): Record<string, Function> {
     upsert_ai_model: async (args: {
       id: string; name: string; harness_id: string;
       provider_id?: string; model_identifier: string;
+      lifecycle_status?: "active" | "deprecated";
+      deprecated_reason?: string | null;
+      deprecated_source?: "catalog_sync" | "probe_404" | "manual" | "migration" | null;
+      replacement_model_id?: string | null;
+      model_type?: string;
+      catalog_source?: string;
+      metadata_json?: Record<string, any>;
     }) => {
       if (!args.id || !args.name || !args.harness_id || !args.model_identifier) {
         throw createError("INVALID_ARGUMENTS", "id, name, harness_id, and model_identifier are required");
       }
       await api.upsertAIModel(args);
       return { saved: true, id: args.id };
+    },
+
+    deprecate_ai_model: async (args: {
+      id: string;
+      reason?: string;
+      source?: "catalog_sync" | "probe_404" | "manual" | "migration";
+      replacement_model_id?: string | null;
+    }) => {
+      if (!args.id) throw createError("INVALID_ARGUMENTS", "id is required");
+      return await api.deprecateAIModel(args.id, {
+        reason: args.reason,
+        source: args.source,
+        replacement_model_id: args.replacement_model_id,
+      });
+    },
+
+    undeprecate_ai_model: async (args: { id: string }) => {
+      if (!args.id) throw createError("INVALID_ARGUMENTS", "id is required");
+      return await api.undeprecateAIModel(args.id);
     },
 
     delete_ai_model: async (args: { id: string }) => {
