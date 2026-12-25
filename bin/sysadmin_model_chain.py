@@ -44,14 +44,14 @@ import json
 import sys
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-# Catalog appended after the role's configured ladder. Every entry was measured
-# through this host's opencode CLI on 2026-11-06 (trivial "reply OK" run, exit
-# 0). A catalog rung that cannot resolve burns the budget, which is the failure
-# this module exists to remove -- so only measured-good ids belong here.
+# Catalog appended after the role's configured ladder. Every entry is an active,
+# verified model in tackle.models. A catalog rung that cannot resolve burns the
+# budget, which is the failure this module exists to remove -- so only active
+# verified ids belong here.
 DEFAULT_CATALOG: tuple[str, ...] = (
     "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "opencode/big-pickle",
-    "opencode/glm-5.3-flash-free",
+    "opencode/deepseek-v4.1-flash-free",
     "opencode-go/glm-5.3-flash",
 )
 
@@ -178,38 +178,60 @@ def parse_max_rungs(value: Optional[Any]) -> int:
     return parsed
 
 
+def is_deprecated_entry(entry: Dict[str, Any]) -> bool:
+    """Return True when a resolve entry carries a deprecated lifecycle/model status."""
+    for key in ("lifecycle_status", "model_status"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip().lower() == "deprecated":
+            return True
+    return False
+
+
 def build_chain(
     primary_wire: str,
     fallback_wires: Sequence[str],
     catalog: Sequence[str],
     max_rungs: int = DEFAULT_MAX_RUNGS,
+    deprecated_wires: Optional[Iterable[str]] = None,
 ) -> List[str]:
     """Merge configured rungs and the catalog into one ordered ladder.
 
     Rules (same as ladder.ts):
       - the primary stays first;
-      - every other rung is ordered by provider rank, then by original
-        position, so configured order survives inside one provider;
+      - active rungs always precede deprecated fallbacks;
+      - within active/deprecated groups, rungs are ordered by provider rank,
+        then by original position, so configured order survives inside one
+        provider;
       - a model appears once;
       - at most ``max_rungs`` rungs, counting the primary. When the cap binds,
-        CATALOG rungs are dropped first: a configured rung is an explicit
-        choice by whoever configured the role.
+        deprecated rungs are dropped before active rungs, and CATALOG rungs
+        are dropped before active configured rungs: a configured active rung
+        is an explicit choice by whoever configured the role.
     """
     primary = (primary_wire or "").strip()
     seen = set()
     if primary:
         seen.add(primary.lower())
 
-    configured: List[tuple[str, int, int, bool]] = []
+    deprecated_keys = {
+        (w or "").strip().lower()
+        for w in (deprecated_wires or ())
+        if (w or "").strip()
+    }
+
+    # Tuple shape: (wire, is_deprecated, provider_rank, order_index, is_catalog)
+    configured: List[tuple[str, bool, int, int, bool]] = []
     for index, model in enumerate(fallback_wires):
         wire = (model or "").strip()
         key = wire.lower()
         if not key or key in seen:
             continue
         seen.add(key)
-        configured.append((wire, provider_rank_of_model(wire), index, False))
+        configured.append(
+            (wire, key in deprecated_keys, provider_rank_of_model(wire), index, False)
+        )
 
-    catalog_rungs: List[tuple[str, int, int, bool]] = []
+    catalog_rungs: List[tuple[str, bool, int, int, bool]] = []
     offset = len(fallback_wires)
     for index, model in enumerate(catalog):
         wire = (model or "").strip()
@@ -217,18 +239,26 @@ def build_chain(
         if not key or key in seen:
             continue
         seen.add(key)
-        catalog_rungs.append((wire, provider_rank_of_model(wire), offset + index, True))
+        catalog_rungs.append(
+            (wire, False, provider_rank_of_model(wire), offset + index, True)
+        )
 
     candidates = configured + catalog_rungs
-    candidates.sort(key=lambda candidate: (candidate[1], candidate[2]))
+    candidates.sort(key=lambda c: (1 if c[1] else 0, c[2], c[3]))
 
     cap = parse_max_rungs(max_rungs)
     room = max(0, cap - 1)
     if len(candidates) > room:
-        kept = [c for c in candidates if not c[3]][:room]
-        kept += [c for c in candidates if c[3]][: max(0, room - len(kept))]
-        keep_indexes = {c[2] for c in kept}
-        candidates = [c for c in candidates if c[2] in keep_indexes]
+        active_configured = [c for c in candidates if not c[1] and not c[4]]
+        active_catalog = [c for c in candidates if not c[1] and c[4]]
+        deprecated_configured = [c for c in candidates if c[1]]
+        kept = active_configured[:room]
+        if len(kept) < room:
+            kept += active_catalog[: room - len(kept)]
+        if len(kept) < room:
+            kept += deprecated_configured[: room - len(kept)]
+        keep_indexes = {c[3] for c in kept}
+        candidates = [c for c in candidates if c[3] in keep_indexes]
 
     chain = [primary] if primary else []
     chain.extend(c[0] for c in candidates)
@@ -244,6 +274,7 @@ def chain_from_payload(
 ) -> List[str]:
     """Ladder from a tackle resolve payload, with the harness overrides."""
     data = payload or {}
+    deprecated_wires: List[str] = []
 
     if sysmodel.strip():
         # SYSMODEL replaces the tackle primary outright; the resolve payload is
@@ -252,11 +283,21 @@ def chain_from_payload(
         configured: List[str] = []
     else:
         primary = wire_id_for(data) if data.get("model_identifier") else ""
-        configured = [
-            wire_id_for(entry)
-            for entry in (data.get("fallback_models") or [])
-            if isinstance(entry, dict) and entry.get("model_identifier")
-        ]
+        active_configured: List[str] = []
+        deprecated_configured: List[str] = []
+        for entry in (data.get("fallback_models") or []):
+            if not isinstance(entry, dict) or not entry.get("model_identifier"):
+                continue
+            wire = wire_id_for(entry)
+            if not wire:
+                continue
+            if is_deprecated_entry(entry):
+                deprecated_configured.append(wire)
+            else:
+                active_configured.append(wire)
+        active_keys = {w.lower() for w in active_configured}
+        deprecated_wires = [w for w in deprecated_configured if w.lower() not in active_keys]
+        configured = active_configured + deprecated_wires
 
     if fallback_model.strip():
         configured.append(fallback_model.strip())
@@ -266,6 +307,7 @@ def chain_from_payload(
         configured,
         list(catalog) if catalog is not None else list(DEFAULT_CATALOG),
         max_rungs,
+        deprecated_wires=deprecated_wires,
     )
 
 

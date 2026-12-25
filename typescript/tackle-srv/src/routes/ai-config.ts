@@ -13,6 +13,8 @@ import {
   getAIModels,
   getAIModel,
   upsertAIModel,
+  deprecateAIModel,
+  undeprecateAIModel,
   deleteAIModel,
   getAIRoleConfigs,
   getAIRoleConfig,
@@ -35,6 +37,12 @@ import {
   setModelVerified,
   rearmBundlesForModel,
   deactivateBundlesForUnverifiedModels,
+  deactivateBundlesForDeprecatedModels,
+  isModelDeprecated,
+  getDeprecatedModelIds,
+  type AIModelFilter,
+  type ModelLifecycleStatus,
+  type ModelDeprecatedSource,
 } from "../db";
 import { requireResolveToken } from "../resolve-auth.js";
 import fs from "fs";
@@ -51,6 +59,8 @@ import { spawn } from "child_process";
 // friendly 400 with the allowed values.
 const INVOCATION_MODES = ["CLI", "HTTP", "SDK", "MCP", "INTERACTIVE"] as const;
 const LEGACY_INVOCATION_MODES = new Set(["stream", "direct", "batch", "fallback", "sync", "async"]);
+const LIFECYCLE_STATUSES = ["active", "deprecated"] as const;
+const DEPRECATED_SOURCES = ["catalog_sync", "probe_404", "manual", "migration"] as const;
 
 function invocationModeError(mode: unknown): string | null {
   if (mode === undefined || mode === null) return null; // server default (CLI) applies
@@ -232,9 +242,39 @@ aiConfigRouter.delete("/harness/:id", async (req, res) => {
 
 // ── Models ─────────────────────────────────────────────────────
 
-aiConfigRouter.get("/models", async (_req, res) => {
+aiConfigRouter.get("/models", async (req, res) => {
   try {
-    res.json(await getAIModels());
+    const rawInclude = req.query.include_deprecated;
+    const include_deprecated = rawInclude === "true" || rawInclude === "1";
+
+    const rawStatus =
+      typeof req.query.lifecycle_status === "string" && req.query.lifecycle_status.trim()
+        ? req.query.lifecycle_status.trim()
+        : undefined;
+    if (rawStatus && !(LIFECYCLE_STATUSES as readonly string[]).includes(rawStatus)) {
+      res.status(400).json({
+        error: `Invalid lifecycle_status '${rawStatus}'. Allowed values: ${LIFECYCLE_STATUSES.join(", ")}.`,
+      });
+      return;
+    }
+
+    const filter: AIModelFilter = {
+      include_deprecated,
+      lifecycle_status: rawStatus as ModelLifecycleStatus | undefined,
+      model_type:
+        typeof req.query.model_type === "string" && req.query.model_type.trim()
+          ? req.query.model_type.trim()
+          : undefined,
+      provider_id:
+        typeof req.query.provider_id === "string" && req.query.provider_id.trim()
+          ? req.query.provider_id.trim()
+          : undefined,
+      harness_id:
+        typeof req.query.harness_id === "string" && req.query.harness_id.trim()
+          ? req.query.harness_id.trim()
+          : undefined,
+    };
+    res.json(await getAIModels(filter));
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -255,13 +295,98 @@ aiConfigRouter.get("/model/:id", async (req, res) => {
 
 aiConfigRouter.post("/model", async (req, res) => {
   try {
-    const { id, name, harness_id, provider_id, model_identifier } = req.body || {};
+    const {
+      id, name, harness_id, provider_id, model_identifier,
+      lifecycle_status, deprecated_reason, deprecated_source,
+      replacement_model_id, model_type, catalog_source, metadata_json,
+    } = req.body || {};
     if (!id || !name || !harness_id || !model_identifier) {
       res.status(400).json({ error: "id, name, harness_id, and model_identifier are required" });
       return;
     }
-    await upsertAIModel({ id, name, harness_id, provider_id, model_identifier });
+    if (
+      lifecycle_status !== undefined &&
+      !(LIFECYCLE_STATUSES as readonly string[]).includes(lifecycle_status)
+    ) {
+      res.status(400).json({
+        error: `Invalid lifecycle_status '${String(lifecycle_status)}'. Allowed values: ${LIFECYCLE_STATUSES.join(", ")}.`,
+      });
+      return;
+    }
+    if (
+      deprecated_source !== undefined &&
+      deprecated_source !== null &&
+      !(DEPRECATED_SOURCES as readonly string[]).includes(deprecated_source)
+    ) {
+      res.status(400).json({
+        error: `Invalid deprecated_source '${String(deprecated_source)}'. Allowed values: ${DEPRECATED_SOURCES.join(", ")}.`,
+      });
+      return;
+    }
+    if (replacement_model_id !== undefined && replacement_model_id !== null && replacement_model_id === id) {
+      res.status(400).json({ error: "replacement_model_id cannot reference the model itself" });
+      return;
+    }
+    await upsertAIModel({
+      id, name, harness_id, provider_id, model_identifier,
+      lifecycle_status, deprecated_reason, deprecated_source,
+      replacement_model_id, model_type, catalog_source, metadata_json,
+    });
     res.json({ saved: true, id });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+aiConfigRouter.post("/model/:id/deprecate", async (req, res) => {
+  try {
+    const id = req.params.id;
+    const { reason, source, replacement_model_id } = req.body || {};
+    if (source !== undefined && !(DEPRECATED_SOURCES as readonly string[]).includes(source)) {
+      res.status(400).json({
+        error: `Invalid deprecated_source '${String(source)}'. Allowed values: ${DEPRECATED_SOURCES.join(", ")}.`,
+      });
+      return;
+    }
+    if (replacement_model_id !== undefined && replacement_model_id !== null && replacement_model_id === id) {
+      res.status(400).json({ error: "replacement_model_id cannot reference the model itself" });
+      return;
+    }
+    const result = await deprecateAIModel(id, {
+      reason,
+      source: source as ModelDeprecatedSource | undefined,
+      replacement_model_id,
+    });
+    if (!result) {
+      res.status(404).json({ error: "Model not found" });
+      return;
+    }
+    res.json(result);
+  } catch (e: any) {
+    console.error("[deprecate] %s failed: %s", req.params.id, e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+aiConfigRouter.post("/model/:id/undeprecate", async (req, res) => {
+  try {
+    const result = await undeprecateAIModel(req.params.id);
+    if (!result) {
+      res.status(404).json({ error: "Model not found" });
+      return;
+    }
+    res.json(result);
+  } catch (e: any) {
+    console.error("[undeprecate] %s failed: %s", req.params.id, e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+aiConfigRouter.post("/models/purge-deprecated", async (_req, res) => {
+  try {
+    const result = await deactivateBundlesForDeprecatedModels();
+    const total = result.reduce((sum, r) => sum + r.bundleIds.length, 0);
+    res.json({ purged: total, roles: result });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -272,7 +397,21 @@ aiConfigRouter.delete("/model/:id", async (req, res) => {
     const deleted = await deleteAIModel(req.params.id);
     res.json({ deleted, id: req.params.id });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    const pgCode = e?.code;
+    const msg = String(e?.message || "");
+    if (
+      pgCode === "23503" ||
+      pgCode === "P0001" ||
+      /config_bundle|agent_scheduler|referenced|cannot delete/i.test(msg)
+    ) {
+      res.status(409).json({
+        error: `Model '${req.params.id}' cannot be deleted because it is still referenced by config_bundle or agent_scheduler. Use POST /config/ai/model/${encodeURIComponent(req.params.id)}/deprecate instead.`,
+        code: "MODEL_REFERENCED",
+        detail: msg,
+      });
+      return;
+    }
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -315,9 +454,32 @@ aiConfigRouter.post("/role", async (req, res) => {
         res.status(400).json({ error: modeErr, allowed: INVOCATION_MODES });
         return;
       }
-      console.log('[tackle-srv] Saving bundles for role:', role, 'count:', bundles.length);
+      const nonInteractiveModelIds = bundles
+        .filter((b: any) => (b?.invocation_mode ?? "CLI") !== "INTERACTIVE")
+        .map((b: any) => b?.model_id)
+        .filter(Boolean);
+      const deprecatedIds = await getDeprecatedModelIds(nonInteractiveModelIds);
+      if (deprecatedIds.size > 0) {
+        const list = Array.from(deprecatedIds);
+        res.status(400).json({
+          error: `Cannot assign deprecated model(s) to non-INTERACTIVE bundles: ${list.join(", ")}`,
+          code: "MODEL_DEPRECATED",
+          model_id: list[0],
+          model_ids: list,
+        });
+        return;
+      }
+      console.log("[tackle-srv] Saving bundles for role: %s, count: %s", role, bundles.length);
       await upsertConfigBundles(role, bundles);
     } else {
+      if (await isModelDeprecated(model_id)) {
+        res.status(400).json({
+          error: `Model '${model_id}' is deprecated and cannot be assigned to a CLI role config.`,
+          code: "MODEL_DEPRECATED",
+          model_id,
+        });
+        return;
+      }
       await upsertAIRoleConfig({ id, role, provider_id, harness_id, model_id, extra_params });
     }
 
@@ -387,6 +549,19 @@ aiConfigRouter.post("/bundle", async (req, res) => {
     // the bundle's model is unverified, so passing 1 here is safe — the DB
     // layer is the source of truth.
     const isActive = is_active === true || is_active === 1 || is_active === "1" ? 1 : 0;
+    const effectiveMode = invocation_mode ?? "CLI";
+    if (effectiveMode !== "INTERACTIVE") {
+      const existing = id ? await getConfigBundle(id) : undefined;
+      const isCreating = !existing;
+      if ((isCreating || isActive === 1) && (await isModelDeprecated(model_id))) {
+        res.status(400).json({
+          error: `Model '${model_id}' is deprecated and cannot be used to create or activate a ${effectiveMode} bundle.`,
+          code: "MODEL_DEPRECATED",
+          model_id,
+        });
+        return;
+      }
+    }
     // Auto-generate id for new bundles (mock-mode parity: the UI does not
     // send an id when creating). Editing bundles carries an id → upsert.
     const bundleId = id || `bundle-${Date.now().toString(36)}`;
@@ -423,6 +598,21 @@ aiConfigRouter.post("/bundles/:role", async (req, res) => {
       res.status(400).json({ error: modeErr, allowed: INVOCATION_MODES });
       return;
     }
+    const nonInteractiveModelIds = bundles
+      .filter((b: any) => (b?.invocation_mode ?? "CLI") !== "INTERACTIVE")
+      .map((b: any) => b?.model_id)
+      .filter(Boolean);
+    const deprecatedIds = await getDeprecatedModelIds(nonInteractiveModelIds);
+    if (deprecatedIds.size > 0) {
+      const list = Array.from(deprecatedIds);
+      res.status(400).json({
+        error: `Cannot assign deprecated model(s) to non-INTERACTIVE bundles: ${list.join(", ")}`,
+        code: "MODEL_DEPRECATED",
+        model_id: list[0],
+        model_ids: list,
+      });
+      return;
+    }
     await upsertConfigBundles(req.params.role, bundles);
     res.json({ saved: true, role: req.params.role, count: bundles.length });
   } catch (e: any) {
@@ -456,8 +646,7 @@ aiConfigRouter.post("/test", async (req, res) => {
       return;
     }
 
-    const models = await getAIModels();
-    const model = models.find((m: any) => m.id === model_id);
+    const model = await getAIModel(model_id);
     if (!model) {
       res.status(404).json({ error: `Model ${model_id} not found` });
       return;
@@ -628,8 +817,7 @@ aiConfigRouter.post("/verify", async (req, res) => {
       return;
     }
 
-    const models = await getAIModels();
-    const model = models.find((m: any) => m.id === model_id);
+    const model = await getAIModel(model_id);
     if (!model) {
       res.status(404).json({ error: `Model ${model_id} not found` });
       return;

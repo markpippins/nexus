@@ -101,7 +101,7 @@ export default function App() {
       ] = await Promise.all([
         fetch('/config/ai/providers').then(r => r.json()).catch(() => []),
         fetch('/config/ai/harnesses').then(r => r.json()).catch(() => []),
-        fetch('/config/ai/models').then(r => r.json()).catch(() => []),
+        fetch('/config/ai/models?include_deprecated=true').then(r => r.json()).catch(() => []),
         fetch('/config/ai/bundles').then(r => r.json()).catch(() => []),
         fetch('/roles').then(r => r.json()).catch(() => []),
         fetch('/prompts').then(r => r.json()).catch(() => []),
@@ -265,13 +265,33 @@ export default function App() {
   // Model CRUD
   const handleSaveModel = async (mod: Partial<AIModel>) => {
     await requestOrThrow('/config/ai/model', 'POST', mod);
-    const updated = await fetch('/config/ai/models').then(r => r.json());
+    const updated = await fetch('/config/ai/models?include_deprecated=true').then(r => r.json());
     setModels(unwrapList(updated));
   };
 
   const handleDeleteModel = async (id: string) => {
     await requestOrThrow(`/config/ai/model/${id}`, 'DELETE');
     setModels(prev => prev.filter(m => m.id !== id));
+  };
+
+  const handleDeprecateModel = async (id: string, reason?: string) => {
+    await requestOrThrow(
+      `/config/ai/model/${encodeURIComponent(id)}/deprecate`,
+      'POST',
+      reason ? { reason } : {}
+    );
+    await fetchAllData();
+    handleValidateIntegrity();
+  };
+
+  const handleUndeprecateModel = async (id: string) => {
+    await requestOrThrow(
+      `/config/ai/model/${encodeURIComponent(id)}/undeprecate`,
+      'POST',
+      {}
+    );
+    await fetchAllData();
+    handleValidateIntegrity();
   };
 
   // Role CRUD
@@ -421,6 +441,34 @@ export default function App() {
     }
   };
 
+  // Purge deprecated models from the inference chain: deactivate bundles
+  // referencing deprecated models and clean up deprecated catalog entries.
+  const handlePurgeDeprecated = async () => {
+    try {
+      const res = await fetch('/config/ai/models/purge-deprecated', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      if (!res.ok) throw new Error(await extractErrorMessage(res));
+      const data = await res.json().catch(() => ({}));
+      const count = data.purged ?? data.deactivated ?? data.deleted ?? 0;
+      const roleCounts = Array.isArray(data.roles)
+        ? data.roles
+            .map((r: any) => `${r.role}:${Array.isArray(r.bundleIds) ? r.bundleIds.length : (r.count ?? 0)}`)
+            .join(', ')
+        : '';
+      const message = data.message
+        ? String(data.message)
+        : `Purged ${count} deprecated item(s) from the inference chain${roleCounts ? ` — ${roleCounts}` : ''}`;
+      showToast(message);
+      await fetchAllData();
+      handleValidateIntegrity();
+    } catch (e) {
+      showToast(`Purge error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   // Verify a specific config bundle's model through a fresh inference run,
   // polling the verify session status until it settles, then refresh so the
   // model's verified state + bundle re-arm reflect the outcome.
@@ -515,6 +563,7 @@ export default function App() {
                 onValidate={handleValidateIntegrity}
                 onRunTest={handleRunTest}
                 onPurgeUnverified={handlePurgeUnverified}
+                onPurgeDeprecated={handlePurgeDeprecated}
                 onVerifyBundle={handleVerifyBundle}
                 onSeedDefaults={handleSeedDefaults}
                 onNavigateToTab={setCurrentTab}
@@ -537,6 +586,8 @@ export default function App() {
                 onDeleteHarness={handleDeleteHarness}
                 onSaveModel={handleSaveModel}
                 onDeleteModel={handleDeleteModel}
+                onDeprecateModel={handleDeprecateModel}
+                onUndeprecateModel={handleUndeprecateModel}
                 onSaveBundle={handleSaveBundle}
                 onVerifyModel={handleVerifyModel}
                 onVerifyStatus={handleVerifyStatus}

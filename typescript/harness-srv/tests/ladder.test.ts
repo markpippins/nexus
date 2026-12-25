@@ -54,6 +54,16 @@ check(
   DEFAULT_CATALOG[0],
 );
 check("default catalog includes the openrouter free router", DEFAULT_CATALOG.includes("openrouter/openrouter/free"));
+check(
+  "default catalog excludes deprecated opencode/glm-5.3-flash-free",
+  !DEFAULT_CATALOG.includes("opencode/glm-5.3-flash-free"),
+  DEFAULT_CATALOG,
+);
+check(
+  "default catalog includes active opencode/big-pickle",
+  DEFAULT_CATALOG.includes("opencode/big-pickle"),
+  DEFAULT_CATALOG,
+);
 
 check("unset rung cap uses the default", maxRungsFromEnv(undefined) === DEFAULT_MAX_RUNGS);
 check("zero rung cap falls back to the default", maxRungsFromEnv("0") === DEFAULT_MAX_RUNGS);
