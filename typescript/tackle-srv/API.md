@@ -5,7 +5,7 @@
 
 Tackle role memory and orchestration: AI config, sessions, roles, scheduler, memory, prompts, tool access, failure recovery, tasks, and logs.
 
-**86 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**89 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -26,7 +26,10 @@ Tackle role memory and orchestration: AI config, sessions, roles, scheduler, mem
 | POST | `/config/ai/model` |  |
 | DELETE | `/config/ai/model/:id` |  |
 | GET | `/config/ai/model/:id` |  |
+| POST | `/config/ai/model/:id/deprecate` |  |
+| POST | `/config/ai/model/:id/undeprecate` |  |
 | GET | `/config/ai/models` | Models |
+| POST | `/config/ai/models/purge-deprecated` |  |
 | POST | `/config/ai/provider` |  |
 | DELETE | `/config/ai/provider/:id` |  |
 | GET | `/config/ai/provider/:id` |  |
