@@ -9,12 +9,14 @@
  */
 
 import {
+  CATALOG_HARNESS_ID,
   DEFAULT_CATALOG,
   DEFAULT_MAX_RUNGS,
   catalogFromEnv,
   maxRungsFromEnv,
   mergeLadder,
   providerRankOfModel,
+  rankLadderRung,
 } from "../src/ladder";
 
 let passed = 0;
@@ -131,6 +133,127 @@ check("an unset primary does not block dedupe of the fallback", unsetPrimary[1].
 check(
   "empty catalog leaves the configured ladder untouched",
   JSON.stringify(mergeLadder(configured, [], (m) => rung(m), 5)) === JSON.stringify(configured),
+);
+
+// ── harness-aware ranking & mixed-harness ladders ──────────────────
+const harnessRung = (
+  model: string,
+  harness_id: string,
+  source: "configured" | "catalog" = "catalog",
+) => ({ model, harness_id, source });
+
+check("catalog harness id is harn-opencode", CATALOG_HARNESS_ID === "harn-opencode");
+check(
+  "harn-agy-cli bare model ranks ahead of harn-codex-cli",
+  rankLadderRung({ model: "gemini-4-carbon-medium", harness_id: "harn-agy-cli" }) <
+    rankLadderRung({ model: "gpt-5.6-luna", harness_id: "harn-codex-cli" }),
+);
+check(
+  "harn-codex-cli bare model ranks ahead of nvidia opencode catalog rung",
+  rankLadderRung({ model: "gpt-5.6-luna", harness_id: "harn-codex-cli" }) <
+    rankLadderRung({ model: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", harness_id: "harn-opencode" }),
+);
+check(
+  "harn-opencode preserves provider order",
+  rankLadderRung({ model: "nvidia/z-ai/glm-5.3-flash", harness_id: "harn-opencode" }) <
+    rankLadderRung({ model: "opencode/big-pickle", harness_id: "harn-opencode" }) &&
+    rankLadderRung({ model: "opencode/big-pickle", harness_id: "harn-opencode" }) <
+      rankLadderRung({ model: "openrouter/openrouter/free", harness_id: "harn-opencode" }),
+);
+check(
+  "harn-ollama bare model matches ollama provider tier",
+  rankLadderRung({ model: "qwen2.5-coder", harness_id: "harn-ollama" }) ===
+    rankLadderRung({ model: "ollama/qwen2.5-coder", harness_id: "harn-opencode" }),
+);
+
+// Mixed ladder 1: agy primary + codex fallback + opencode fallbacks + DEFAULT_CATALOG.
+const agyPrimaryConfigured = [
+  harnessRung("gemini-4-carbon-medium", "harn-agy-cli", "configured"),
+  harnessRung("gemini-4-carbon-high", "harn-agy-cli", "configured"),
+  harnessRung("gpt-5.6-luna", "harn-codex-cli", "configured"),
+  harnessRung("openrouter/openai/gpt-oss-120b", "harn-opencode", "configured"),
+];
+const agyPrimaryMerged = mergeLadder(
+  agyPrimaryConfigured,
+  DEFAULT_CATALOG,
+  (m) => harnessRung(m, CATALOG_HARNESS_ID, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check("agy primary stays first", agyPrimaryMerged[0].model === "gemini-4-carbon-medium", agyPrimaryMerged[0]);
+check(
+  "secondary agy fallback stays at index 1 ahead of codex and catalog",
+  agyPrimaryMerged[1].model === "gemini-4-carbon-high",
+  agyPrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
+);
+check(
+  "codex fallback stays at index 2 ahead of all opencode catalog rungs",
+  agyPrimaryMerged[2].model === "gpt-5.6-luna" && agyPrimaryMerged[2].harness_id === "harn-codex-cli",
+  agyPrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
+);
+check(
+  "codex fallback beats first nvidia catalog rung",
+  agyPrimaryMerged.findIndex((r) => r.model === "gpt-5.6-luna") <
+    agyPrimaryMerged.findIndex((r) => r.source === "catalog"),
+  agyPrimaryMerged.map((r) => `${r.source}:${r.model}`),
+);
+check(
+  "configured openrouter fallback survives alongside catalog under DEFAULT_MAX_RUNGS",
+  agyPrimaryMerged.some((r) => r.model === "openrouter/openai/gpt-oss-120b"),
+  agyPrimaryMerged.map((r) => r.model),
+);
+check(
+  "catalog rungs carry harn-opencode harness_id",
+  agyPrimaryMerged.filter((r) => r.source === "catalog").every((r) => r.harness_id === "harn-opencode"),
+  agyPrimaryMerged.filter((r) => r.source === "catalog"),
+);
+
+// Mixed ladder 2: opencode primary + agy/codex fallbacks + DEFAULT_CATALOG.
+const opencodePrimaryConfigured = [
+  harnessRung("opencode/big-pickle", "harn-opencode", "configured"),
+  harnessRung("gpt-5.6-luna", "harn-codex-cli", "configured"),
+  harnessRung("gemini-4-carbon-medium", "harn-agy-cli", "configured"),
+];
+const opencodePrimaryMerged = mergeLadder(
+  opencodePrimaryConfigured,
+  DEFAULT_CATALOG,
+  (m) => harnessRung(m, CATALOG_HARNESS_ID, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check(
+  "opencode primary stays first",
+  opencodePrimaryMerged[0].model === "opencode/big-pickle",
+  opencodePrimaryMerged[0],
+);
+check(
+  "agy fallback sorts ahead of codex fallback and all catalog rungs",
+  opencodePrimaryMerged[1].model === "gemini-4-carbon-medium" &&
+    opencodePrimaryMerged[1].harness_id === "harn-agy-cli",
+  opencodePrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
+);
+check(
+  "codex fallback sorts right after agy and ahead of all catalog rungs",
+  opencodePrimaryMerged[2].model === "gpt-5.6-luna" &&
+    opencodePrimaryMerged[2].harness_id === "harn-codex-cli",
+  opencodePrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
+);
+check(
+  "catalog nvidia rungs start only after agy and codex fallbacks",
+  opencodePrimaryMerged[3].model.startsWith("nvidia/") && opencodePrimaryMerged[3].source === "catalog",
+  opencodePrimaryMerged.map((r) => `${r.source}:${r.model}`),
+);
+
+// Tight maxRungs cap must never drop agy or codex fallbacks in favor of catalog rungs.
+const mixedCapped = mergeLadder(
+  opencodePrimaryConfigured,
+  DEFAULT_CATALOG,
+  (m) => harnessRung(m, CATALOG_HARNESS_ID, "catalog"),
+  3,
+);
+check(
+  "tight maxRungs=3 keeps opencode primary, agy fallback, and codex fallback",
+  JSON.stringify(mixedCapped.map((r) => r.model)) ===
+    JSON.stringify(["opencode/big-pickle", "gemini-4-carbon-medium", "gpt-5.6-luna"]),
+  mixedCapped.map((r) => r.model),
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);

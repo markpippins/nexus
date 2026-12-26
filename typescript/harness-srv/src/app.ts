@@ -26,7 +26,7 @@ import rateLimit from "express-rate-limit";
 import { resolveContext, resolveRoleModel, emitEvent, pool, redis, checkConfigAdmission, incrementConsumedUnits, emitGovernanceReceipt } from "./db";
 import { cooldownMsFromEnv, noteStall, orderAttempts, type StallMap } from "./rung-cooldown";
 import { buildChildEnv } from "./child-env";
-import { catalogFromEnv, maxRungsFromEnv, mergeLadder } from "./ladder";
+import { CATALOG_HARNESS_ID, catalogFromEnv, maxRungsFromEnv, mergeLadder } from "./ladder";
 import {
   noteRefusal,
   refusalAbandonMessage,
@@ -59,7 +59,7 @@ import {
   detectHarness,
   scanOpencodeStream,
 } from "./terminal";
-import { agyArgs, agyModelFromEnv } from "./agy-cli";
+import { agyArgs, agyModelFromEnv, buildAgySpawnEnv } from "./agy-cli";
 import { opencodeArgs } from "./opencode-cli";
 import { codexArgs, codexModelFromEnv } from "./codex-cli";
 import { runSupervisedChild } from "./child-process";
@@ -905,15 +905,15 @@ app.post("/run", async (req, res) => {
       ];
 
       // Widen beyond the role's bundles (src/ladder.ts): configured rungs keep
-      // their order inside a provider, catalog rungs fill the gaps, and the
-      // configured primary is never moved.
+      // their order inside a harness/provider, catalog rungs run on opencode
+      // and fill the gaps, and the configured primary is never moved.
       const attempts = mergeLadder(
         configuredAttempts,
         LADDER_CATALOG,
         (model) => ({
           model,
           model_identifier: model,
-          harness_id: effectiveHarnessId,
+          harness_id: CATALOG_HARNESS_ID,
           source: "fallback" as const,
         }),
         MAX_LADDER_RUNGS
@@ -1565,15 +1565,15 @@ app.post("/run-direct", async (req, res) => {
       })),
     ];
 
-    // Same widening as /run: catalog rungs ranked against the configured
-    // fallbacks, configured primary untouched.
+    // Same widening as /run: opencode catalog rungs ranked against the
+    // configured fallbacks, configured primary untouched.
     const attempts = mergeLadder(
       configuredAttempts,
       LADDER_CATALOG,
       (model) => ({
         model,
         model_identifier: model,
-        harness_id: harnessId,
+        harness_id: CATALOG_HARNESS_ID,
         source: "fallback" as const,
       }),
       MAX_LADDER_RUNGS
@@ -2563,7 +2563,9 @@ async function executeAgy(
     workDir: work_dir,
     // Same env rule as every other path: the resolved --model is the child's
     // truthful provenance, never the long-lived server's inherited value.
-    env: buildChildEnv({ role, jobId, model: agyModel }),
+    // On headless Linux (systemd --user), buildAgySpawnEnv also ensures
+    // SSH_CONNECTION is present so agy uses file-based OAuth token storage.
+    env: buildAgySpawnEnv(buildChildEnv({ role, jobId, model: agyModel })),
     promptContent,
     timeoutMs: timeout_ms,
     firstTokenGuardMs,

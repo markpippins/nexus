@@ -5,12 +5,17 @@ import { createRoutes } from './routes';
 import { startHeartbeat } from 'heartbeat-client';
 
 // ── PostgreSQL Connection ──────────────────────────────────────────
+const connectionString = process.env.DATABASE_URL || process.env.NEXUS_PG_DSN;
 const pool = new Pool({
-  host: 'localhost',
-  port: 5432,
-  user: 'pguser',
-  password: 'pgpass',
-  database: 'nexus',
+  ...(connectionString
+    ? { connectionString }
+    : {
+        host: process.env.PGHOST || process.env.PG_HOST || process.env.DB_HOST || 'localhost',
+        port: parseInt(process.env.PGPORT || process.env.PG_PORT || process.env.DB_PORT || '5432', 10),
+        user: process.env.PGUSER || process.env.PG_USER || process.env.DB_USER || 'pguser',
+        password: process.env.PGPASSWORD || process.env.PG_PASSWORD || process.env.DB_PASS || 'pgpass',
+        database: process.env.PGDATABASE || process.env.PG_DATABASE || process.env.DB_NAME || 'nexus',
+      }),
   max: 5,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,

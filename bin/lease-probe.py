@@ -29,8 +29,11 @@ Usage:
     LEASE_PROBE_ROLES=dba,planner python3 bin/lease-probe.py --print
 """
 
+from __future__ import annotations
+
 import json
 import os
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -67,12 +70,48 @@ def _http_post(url: str, payload: dict, timeout: int = 20) -> tuple:
         return 0, {"error": str(e)}
 
 
+def _build_psql_cmd(
+    extra_args: list,
+    *,
+    env: dict | None = None,
+) -> tuple:
+    """Build a psql command supporting local docker exec and remote PGHOST."""
+    run_env = dict(os.environ if env is None else env)
+    pg_host = (run_env.get("PGHOST") or "").strip()
+    pg_port = (run_env.get("PGPORT") or "").strip() or "5432"
+    pg_user = (run_env.get("PGUSER") or "").strip() or "pguser"
+    pg_db = (run_env.get("PGDATABASE") or "").strip() or "nexus"
+    pg_password = run_env.get("PGPASSWORD") or ""
+    container = (run_env.get("PG_DOCKER_CONTAINER") or "").strip() or "pgvector_db"
+
+    if pg_host:
+        if shutil.which("psql", path=run_env.get("PATH")):
+            cmd = [
+                "psql", "-h", pg_host, "-p", pg_port,
+                "-U", pg_user, "-d", pg_db, *extra_args,
+            ]
+        else:
+            cmd = ["docker", "exec", "-i"]
+            if pg_password:
+                cmd.extend(["-e", f"PGPASSWORD={pg_password}"])
+            cmd.extend([
+                container, "psql", "-h", pg_host, "-p", pg_port,
+                "-U", pg_user, "-d", pg_db, *extra_args,
+            ])
+    else:
+        cmd = [
+            "docker", "exec", "-i", container, "psql",
+            "-U", pg_user, "-d", pg_db, *extra_args,
+        ]
+    return cmd, run_env
+
+
 def _discover_roles() -> list:
     """Roles with /chat history (operator.prompts_responses) + operator."""
     try:
+        cmd, run_env = _build_psql_cmd(["-t", "-A", "-c", ROLE_DISCOVERY_SQL])
         result = subprocess.run(
-            ["docker", "exec", "-i", "pgvector_db", "psql", "-U", "pguser",
-             "-d", "nexus", "-t", "-A", "-c", ROLE_DISCOVERY_SQL],
+            cmd, env=run_env,
             capture_output=True, text=True, timeout=15,
         )
         if result.returncode == 0 and result.stdout.strip():

@@ -1,0 +1,42 @@
+; docker/pgbouncer/pgbouncer.ini.template
+; Reference PgBouncer configuration template for Nexus hosts (titanium, cesium).
+;
+; By default, edoburu/pgbouncer:v1.23.1-p3 generates /etc/pgbouncer/pgbouncer.ini
+; automatically from the environment variables in docker-compose.yml / .env.
+; Render and mount this template only if you need settings not exposed as
+; edoburu env vars (e.g., track_extra_parameters or custom multi-DB routing).
+;
+; Never commit a rendered pgbouncer.ini or userlist.txt containing real secrets.
+
+[databases]
+${DB_NAME:-nexus} = host=${PG_PRIMARY_HOST:-192.168.1.207} port=${PG_PRIMARY_PORT:-5432} dbname=${DB_NAME:-nexus}
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 5432
+
+; Authentication — keep aligned with iridium pg_hba.conf (scram-sha-256)
+auth_type = ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}
+auth_file = /etc/pgbouncer/userlist.txt
+admin_users = ${PGBOUNCER_ADMIN_USERS:-pguser}
+stats_users = ${PGBOUNCER_STATS_USERS:-pguser}
+
+; CRITICAL: session pooling preserves LISTEN/NOTIFY SSE streams (kernel-srv,
+; wind-srv), server-side prepared statements, and session search_path.
+pool_mode = ${PGBOUNCER_POOL_MODE:-session}
+max_client_conn = ${PGBOUNCER_MAX_CLIENT_CONN:-400}
+default_pool_size = ${PGBOUNCER_DEFAULT_POOL_SIZE:-60}
+reserve_pool_size = ${PGBOUNCER_RESERVE_POOL_SIZE:-20}
+reserve_pool_timeout = ${PGBOUNCER_RESERVE_POOL_TIMEOUT:-5}
+server_idle_timeout = ${PGBOUNCER_SERVER_IDLE_TIMEOUT:-300}
+server_reset_query = ${PGBOUNCER_SERVER_RESET_QUERY:-DISCARD ALL}
+
+; Forward client search_path startup options (used by tackle-srv / conduit-mcp)
+; instead of ignoring them; ignore harmless driver float-formatting parameter.
+track_extra_parameters = IntervalStyle, search_path
+ignore_startup_parameters = ${PGBOUNCER_IGNORE_STARTUP_PARAMETERS:-extra_float_digits}
+
+; Logging hygiene
+log_connections = ${PGBOUNCER_LOG_CONNECTIONS:-0}
+log_disconnections = ${PGBOUNCER_LOG_DISCONNECTIONS:-0}
+log_pooler_errors = 1

@@ -40,6 +40,8 @@ Env overrides (all optional, for tests and split deployments):
     TACKLE_MCP_BASE      tackle-mcp base      (default http://localhost:3400)
     ASSEMBLY_API         assembly-srv API     (default http://localhost:3107/api)
     NEXUS_TIMECLOCK_URL  timeclock base       (default http://localhost:3600)
+    NEXUS_FLEET_ENV      optional env file    (default ~/.config/nexus/fleet.env)
+    NEXUS_NO_FLEET_ENV   set to 1 to skip loading fleet.env
 """
 
 from __future__ import annotations
@@ -64,6 +66,79 @@ try:
 except Exception as _e:  # pragma: no cover - only when repo layout broken
     McpClient = None  # type: ignore
     _MCP_IMPORT_ERROR = _e
+
+_ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_DOUBLE_QUOTED_RE = re.compile(r'^"((?:\\.|[^"\\])*)"(?:\s*(?:#.*)?)?$')
+_SINGLE_QUOTED_RE = re.compile(r"^'([^']*)'(?:\s*(?:#.*)?)?$")
+_BRACE_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^{}]*))?\}")
+_SIMPLE_VAR_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _expand_fleet_value(raw: str, env: dict[str, str]) -> str:
+    """Expand ${VAR}, ${VAR:-default}, ${VAR-default}, and $VAR using env."""
+    val = raw
+    for _ in range(8):
+        def _repl_brace(m: re.Match[str]) -> str:
+            name, op, default = m.group(1), m.group(2), m.group(3)
+            if op == ":-":
+                cur = env.get(name, "")
+                return cur if cur != "" else (default or "")
+            if op == "-":
+                return env[name] if name in env else (default or "")
+            return env.get(name, "")
+
+        nxt = _BRACE_VAR_RE.sub(_repl_brace, val)
+        if nxt == val:
+            break
+        val = nxt
+    return _SIMPLE_VAR_RE.sub(lambda m: env.get(m.group(1), ""), val)
+
+
+def _load_fleet_env_defaults(path: str | None = None) -> None:
+    """Populate os.environ defaults from ~/.config/nexus/fleet.env (optional).
+
+    Explicit env vars always win (never overwritten). Set NEXUS_NO_FLEET_ENV=1
+    to disable loading, or NEXUS_FLEET_ENV to point at an alternate file.
+    Missing or unreadable files are silently ignored.
+    """
+    if os.environ.get("NEXUS_NO_FLEET_ENV") == "1":
+        return
+    env_path = path or os.environ.get("NEXUS_FLEET_ENV") or os.path.expanduser(
+        "~/.config/nexus/fleet.env"
+    )
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return
+
+    preexisting = set(os.environ.keys())
+    view = dict(os.environ)
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _ENV_LINE_RE.match(line)
+        if not m:
+            continue
+        key, rhs = m.group(1), m.group(2).strip()
+        sq = _SINGLE_QUOTED_RE.match(rhs)
+        if sq:
+            val = sq.group(1)
+        else:
+            dq = _DOUBLE_QUOTED_RE.match(rhs)
+            if dq:
+                inner = dq.group(1).replace(r"\"", '"').replace(r"\\", "\\")
+                val = _expand_fleet_value(inner, view)
+            else:
+                rhs = re.sub(r"\s+#.*$", "", rhs).strip()
+                val = _expand_fleet_value(rhs, view)
+        if key not in preexisting:
+            os.environ[key] = val
+            view[key] = val
+
+
+_load_fleet_env_defaults()
 
 NEBULA_MCP = os.environ.get("NEBULA_MCP_BASE", "http://localhost:3102")
 TACKLE_MCP = os.environ.get("TACKLE_MCP_BASE", "http://localhost:3400")

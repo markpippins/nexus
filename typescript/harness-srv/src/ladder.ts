@@ -10,16 +10,20 @@
  * whole time. Configuring a role is an expression of intent, not an inventory
  * of what the machine can run.
  *
- * What this adds is a CATALOG: known-good rungs appended to every ladder and
- * ordered by provider preference —
+ * What this adds is a CATALOG: known-good opencode rungs appended to every
+ * ladder and ordered by harness + provider preference —
  *
- *     nvidia → opencode → opencode-go → openrouter → ollama → everything else
+ *     harn-agy-cli → harn-codex-cli → nvidia → opencode → opencode-go → openrouter → ollama → everything else
  *
- * Catalog rungs are ranked against the configured fallbacks rather than
- * dumped at the end, so a role whose fallbacks are all OpenCode still reaches
- * Nvidia before paying for a dead rung. The configured PRIMARY is never moved:
- * whoever configured the role chose it, and silently replacing a deliberate
- * primary with a catalog entry would make the config a suggestion.
+ * Dedicated CLI harnesses (`harn-agy-cli`, `harn-codex-cli`) use bare model
+ * ids without an opencode `<provider>/` prefix, so ranking is harness-aware:
+ * configured agy/codex failover rungs always stay ahead of opencode catalog
+ * rungs. Within opencode, catalog rungs are ranked against configured
+ * fallbacks rather than dumped at the end, so a role whose fallbacks are all
+ * OpenCode still reaches Nvidia before paying for a dead rung. The configured
+ * PRIMARY is never moved: whoever configured the role chose it, and silently
+ * replacing a deliberate primary with a catalog entry would make the config a
+ * suggestion.
  *
  * Everything here is pure (no db/redis/env reads apart from the two parsers
  * that take their raw value as an argument) so the ordering rules can be
@@ -60,6 +64,14 @@ export const DEFAULT_CATALOG: readonly string[] = [
 export const DEFAULT_MAX_RUNGS = 6;
 
 /**
+ * Harness id for DEFAULT_CATALOG entries: every entry in DEFAULT_CATALOG is an
+ * opencode wire model id (`<provider>/<model>`), so catalog rungs execute on
+ * `harn-opencode` even when the role's primary harness is `harn-agy-cli` or
+ * `harn-codex-cli`.
+ */
+export const CATALOG_HARNESS_ID = "harn-opencode";
+
+/**
  * opencode provider prefix → preference rank (lower is tried earlier).
  *
  * Nvidia is first because it is the reliable primary here; `opencode` and
@@ -80,6 +92,20 @@ const PROVIDER_MODEL_RANK: Record<string, number> = {
 const UNKNOWN_PROVIDER_RANK = 6;
 
 /**
+ * Harness-level preference rank for dedicated CLI harnesses that use bare model
+ * ids (without an opencode `<provider>/` prefix). Ranking them ahead of the
+ * opencode provider scale (`HARNESS_RANK_OFFSET + providerRankOfModel(...)`)
+ * guarantees configured agy/codex failover rungs never sort behind opencode
+ * catalog rungs.
+ */
+const HARNESS_RANK: Record<string, number> = {
+  "harn-agy-cli": 0,
+  "harn-codex-cli": 1,
+};
+
+const HARNESS_RANK_OFFSET = 2;
+
+/**
  * Preference rank of an opencode wire model id, read from its provider
  * prefix. `nvidia/nvidia/nemotron-…` and `opencode/big-pickle` both split on
  * the FIRST slash, which is the opencode provider in both cases.
@@ -89,6 +115,29 @@ export function providerRankOfModel(model: string | null | undefined): number {
   const slash = model.indexOf("/");
   const provider = (slash > 0 ? model.slice(0, slash) : model).trim().toLowerCase();
   return PROVIDER_MODEL_RANK[provider] ?? UNKNOWN_PROVIDER_RANK;
+}
+
+/**
+ * Harness-aware preference rank for a ladder rung (lower is tried earlier):
+ *
+ *   harn-agy-cli (0) → harn-codex-cli (1) → opencode providers (2 + providerRankOfModel):
+ *     nvidia (2) → opencode (3) → opencode-go (4) → openrouter (5) → ollama (6) → deepseek (7) → unknown (8)
+ *
+ * For rungs with no `harness_id` or `harn-opencode`, relative ordering matches
+ * `providerRankOfModel(rung.model)` identically.
+ */
+export function rankLadderRung(rung: {
+  model?: string | null;
+  harness_id?: string | null;
+}): number {
+  const harness = (rung.harness_id ?? "").trim().toLowerCase();
+  if (harness && harness in HARNESS_RANK) {
+    return HARNESS_RANK[harness];
+  }
+  if (harness === "harn-ollama") {
+    return HARNESS_RANK_OFFSET + PROVIDER_MODEL_RANK.ollama;
+  }
+  return HARNESS_RANK_OFFSET + providerRankOfModel(rung.model);
 }
 
 /**
@@ -145,9 +194,9 @@ function modelKey(model: string | null | undefined): string {
  * `makeRung` builds a ladder entry for a catalog model id, so this module
  * never needs to know how attempts carry their harness or provider.
  */
-export function mergeLadder<T extends { model?: string | null }>(
-  configured: T[],
-  catalog: string[],
+export function mergeLadder<T extends { model?: string | null; harness_id?: string | null }>(
+  configured: readonly T[],
+  catalog: readonly string[],
   makeRung: (model: string) => T,
   maxRungs: number = DEFAULT_MAX_RUNGS,
 ): T[] {
@@ -168,7 +217,7 @@ export function mergeLadder<T extends { model?: string | null }>(
       if (seen.has(key)) return;
       seen.add(key);
     }
-    candidates.push({ rung, rank: providerRankOfModel(rung.model), index, fromCatalog: false });
+    candidates.push({ rung, rank: rankLadderRung(rung), index, fromCatalog: false });
   });
 
   let nextIndex = rest.length;
@@ -176,9 +225,10 @@ export function mergeLadder<T extends { model?: string | null }>(
     const key = modelKey(model);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    const catalogRung = makeRung(model);
     candidates.push({
-      rung: makeRung(model),
-      rank: providerRankOfModel(model),
+      rung: catalogRung,
+      rank: rankLadderRung(catalogRung),
       index: nextIndex++,
       fromCatalog: true,
     });

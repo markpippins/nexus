@@ -1,0 +1,53 @@
+# docker/pgbouncer/docker-compose.yml
+# Local PgBouncer connection pooler + drop-in localhost:5432 transition bridge
+# routing Nexus host traffic to the permanent primary PostgreSQL host on
+# iridium (192.168.1.207:5432).
+#
+#   cp .env.example .env   # set DB_PASSWORD (never commit .env)
+#   docker compose up -d
+#   psql -h 127.0.0.1 -p 5432 -U pguser -d pgbouncer -c 'SHOW POOLS;'
+name: nexus-pgbouncer
+
+services:
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p3
+    container_name: ${PGBOUNCER_CONTAINER_NAME:-nexus-pgbouncer}
+    restart: unless-stopped
+    ports:
+      - "${PGBOUNCER_BIND_HOST:-127.0.0.1}:${PGBOUNCER_HOST_PORT:-5432}:5432"
+    environment:
+      # Upstream primary PostgreSQL (iridium)
+      DB_HOST: ${PG_PRIMARY_HOST:-192.168.1.207}
+      DB_PORT: ${PG_PRIMARY_PORT:-5432}
+      DB_USER: ${DB_USER:-pguser}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      DB_NAME: ${DB_NAME:-nexus}
+
+      # Listener & authentication
+      LISTEN_ADDR: 0.0.0.0
+      LISTEN_PORT: 5432
+      AUTH_TYPE: ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}
+      ADMIN_USERS: ${PGBOUNCER_ADMIN_USERS:-pguser}
+      STATS_USERS: ${PGBOUNCER_STATS_USERS:-pguser}
+
+      # CRITICAL: session mode is required for drop-in localhost:5432 parity.
+      # Nexus services use LISTEN/NOTIFY (pg_notify SSE in kernel-srv/wind-srv),
+      # server-side prepared statements, and session-level SET search_path.
+      POOL_MODE: ${PGBOUNCER_POOL_MODE:-session}
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-400}
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-60}
+      RESERVE_POOL_SIZE: ${PGBOUNCER_RESERVE_POOL_SIZE:-20}
+      RESERVE_POOL_TIMEOUT: ${PGBOUNCER_RESERVE_POOL_TIMEOUT:-5}
+      SERVER_IDLE_TIMEOUT: ${PGBOUNCER_SERVER_IDLE_TIMEOUT:-300}
+      SERVER_RESET_QUERY: ${PGBOUNCER_SERVER_RESET_QUERY:-DISCARD ALL}
+      IGNORE_STARTUP_PARAMETERS: ${PGBOUNCER_IGNORE_STARTUP_PARAMETERS:-extra_float_digits}
+
+      # Keep routine connection churn out of container logs
+      LOG_CONNECTIONS: ${PGBOUNCER_LOG_CONNECTIONS:-0}
+      LOG_DISCONNECTIONS: ${PGBOUNCER_LOG_DISCONNECTIONS:-0}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

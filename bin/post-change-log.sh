@@ -15,7 +15,7 @@
 #                   e.g. issues-and-open-questions)
 #   --role          Role name (default: engineer)
 #   --model         Model ID (default: $NEXUS_AGENT_MODEL or "opencode/big-pickle")
-#   --assembly-url  Assembly API base URL (default: http://localhost:3107)
+#   --assembly-url  Assembly API base URL (default: $ASSEMBLY_URL or http://localhost:3107)
 #   -h, --help      Show this help
 #
 # Verification and self-repair
@@ -42,7 +42,13 @@ set -euo pipefail
 # ── defaults ──────────────────────────────────────────────────────
 ROLE="engineer"
 MODEL="${NEXUS_AGENT_MODEL:-opencode/big-pickle}"
-ASSEMBLY_URL="http://localhost:3107"
+if [[ -z "${ASSEMBLY_URL:-}" && "${NEXUS_NO_FLEET_ENV:-0}" != "1" ]]; then
+  _FLEET_ENV="${NEXUS_FLEET_ENV:-${HOME:-}/.config/nexus/fleet.env}"
+  if [[ -n "$_FLEET_ENV" && -r "$_FLEET_ENV" ]]; then
+    ASSEMBLY_URL="$(bash -c 'source "$1" >/dev/null 2>&1 || true; printf "%s" "${ASSEMBLY_URL:-}"' _ "$_FLEET_ENV" || true)"
+  fi
+fi
+ASSEMBLY_URL="${ASSEMBLY_URL:-http://localhost:3107}"
 FORUM="change-log"
 TITLE=""
 BODY=""

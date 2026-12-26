@@ -10,7 +10,7 @@
 #   --role, -r       Role name (required)
 #   --timestamp, -t   ISO 8601 timestamp to set pointer to (required unless --now)
 #   --now             Set pointer to current UTC time
-#   --nebula-url      Nebula API base URL (default: http://localhost:3101)
+#   --nebula-url      Nebula API base URL (default: $NEBULA_URL or http://localhost:3101)
 #   -h, --help        Show this help
 #
 # Exit codes: 0 ok, 1 API error, 2 usage error
@@ -20,7 +20,13 @@ set -euo pipefail
 # ── defaults ──────────────────────────────────────────────────────
 ROLE=""
 TIMESTAMP=""
-NEBULA_URL="http://localhost:3101"
+if [[ -z "${NEBULA_URL:-}" && "${NEXUS_NO_FLEET_ENV:-0}" != "1" ]]; then
+  _FLEET_ENV="${NEXUS_FLEET_ENV:-${HOME:-}/.config/nexus/fleet.env}"
+  if [[ -n "$_FLEET_ENV" && -r "$_FLEET_ENV" ]]; then
+    NEBULA_URL="$(bash -c 'source "$1" >/dev/null 2>&1 || true; printf "%s" "${NEBULA_URL:-}"' _ "$_FLEET_ENV" || true)"
+  fi
+fi
+NEBULA_URL="${NEBULA_URL:-http://localhost:3101}"
 USE_NOW=false
 
 # ── parse args ────────────────────────────────────────────────────

@@ -42,16 +42,36 @@
 # ============================================================================
 set -euo pipefail
 
-NEXUS_ROOT="/home/codex/dev/nexus"
+NEXUS_ROOT="${NEXUS_ROOT:-/home/codex/dev/nexus}"
 VENV_PY="${NEXUS_ROOT}/python/rover/.venv/bin/python"
 MIGRATE_SCRIPT="${NEXUS_ROOT}/python/steward/migrate_graph.py"
 V083_SQL="${NEXUS_ROOT}/sql/V083__graph_entities_asset_id_backfill.sql"
 EMBED_SCRIPT="${NEXUS_ROOT}/bin/embed-knowledge-graph.sh"
 DEFAULT_FILE="${NEXUS_ROOT}/graph/nexus-knowledge-graph.json"
+PG_CONTAINER="${PG_DOCKER_CONTAINER:-pgvector_db}"
+PG_PORT="${PGPORT:-5432}"
+PG_USER="${PGUSER:-pguser}"
+PG_DATABASE="${PGDATABASE:-nexus}"
 # migrate_graph.py default DSN is now fixed to pguser/pgpass@localhost:5432/nexus;
 # keep the explicit override for deterministic pinning across shells:
-export NEXUS_DB_DSN="${NEXUS_DB_DSN:-postgresql://pguser:pgpass@localhost:5432/nexus}"
-PSQL=(docker exec -i pgvector_db psql -U pguser -d nexus -t -A -q)
+export NEXUS_DB_DSN="${NEXUS_DB_DSN:-postgresql://${PG_USER}:${PGPASSWORD:-pgpass}@${PGHOST:-localhost}:${PG_PORT}/${PG_DATABASE}}"
+if [[ -n "${PGHOST:-}" ]]; then
+  if command -v psql >/dev/null 2>&1; then
+    PSQL_USES_DOCKER=0
+    PSQL_BASE=(psql -h "${PGHOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DATABASE}")
+  else
+    PSQL_USES_DOCKER=1
+    PSQL_BASE=(docker exec -i)
+    if [[ -n "${PGPASSWORD:-}" ]]; then
+      PSQL_BASE+=(-e "PGPASSWORD=${PGPASSWORD}")
+    fi
+    PSQL_BASE+=("${PG_CONTAINER}" psql -h "${PGHOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DATABASE}")
+  fi
+else
+  PSQL_USES_DOCKER=1
+  PSQL_BASE=(docker exec -i "${PG_CONTAINER}" psql -U "${PG_USER}" -d "${PG_DATABASE}")
+fi
+PSQL=("${PSQL_BASE[@]}" -t -A -q)
 
 FILE="${DEFAULT_FILE}"
 SKIP_EMBED=0
@@ -77,8 +97,8 @@ fi
 if [[ ! -x "${VENV_PY}" ]]; then
   echo "ERROR: rover venv missing: ${VENV_PY}" >&2; exit 1
 fi
-if ! docker ps --format '{{.Names}}' | grep -qx pgvector_db; then
-  echo "ERROR: pgvector_db container not running" >&2; exit 1
+if [[ "${PSQL_USES_DOCKER}" == "1" ]] && ! docker ps --format '{{.Names}}' | grep -qx "${PG_CONTAINER}"; then
+  echo "ERROR: ${PG_CONTAINER} container not running" >&2; exit 1
 fi
 if [[ ! -f "${V083_SQL}" ]]; then
   echo "ERROR: V083 backfill SQL missing: ${V083_SQL}" >&2; exit 1
@@ -124,7 +144,7 @@ say "step 3/4: purge orphan embeddings + run V083 asset_id backfill"
 "${PSQL[@]}" -c "
 DELETE FROM knowledge.graph_entity_embeddings
 WHERE entity_id NOT IN (SELECT id FROM knowledge.graph_entities);"
-docker exec -i pgvector_db psql -U pguser -d nexus -v ON_ERROR_STOP=1 -f - < "${V083_SQL}"
+"${PSQL_BASE[@]}" -v ON_ERROR_STOP=1 -f - < "${V083_SQL}"
 
 # ── 4. embed (backfill missing only) ───────────────────────────────────────
 if [[ "${SKIP_EMBED}" == "1" ]]; then
