@@ -29,10 +29,12 @@ concurrency:
 
 jobs:
   sonar:
-    # Titanium is the X64 runner. Vanadium hosts SonarQube and backups.
-    # Co-locating the scanner there exhausted swap and left the TypeScript
-    # analysis incomplete even though the scanner returned success.
-    runs-on: [self-hosted, Linux, X64]
+    # Dedicated non-SonarQube LAN runner pool: lithium (ARM64 Pi 4B) and
+    # titanium / future Proxmox X64 hosts carry `sonar-runner`. Vanadium hosts
+    # SonarQube itself and must stay out of this pool — co-locating the scanner
+    # there exhausted swap and left the TypeScript analysis incomplete even
+    # though the scanner returned success (PR #1314).
+    runs-on: [self-hosted, sonar-runner]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

@@ -611,7 +611,7 @@ class WorkflowWiringTest(unittest.TestCase):
         wf_path = os.path.join(REPO_ROOT, ".github", "workflows", "vanadium-sonar.yml")
         with open(wf_path, "r", encoding="utf-8") as fh:
             wf = fh.read()
-        self.assertIn("runs-on: [self-hosted, Linux, X64]", wf)
+        self.assertIn("runs-on: [self-hosted, sonar-runner]", wf)
         self.assertNotIn("runs-on: [self-hosted, vanadium]", wf)
 
 
