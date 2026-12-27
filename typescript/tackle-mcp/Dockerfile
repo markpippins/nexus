@@ -7,9 +7,9 @@
 FROM node:20-bookworm AS build
 WORKDIR /app/tackle-mcp
 COPY tackle-mcp/package.json ./
+COPY tackle-mcp/package-lock.json ./
 COPY tackle-seeds ../tackle-seeds
-# --no-package-lock: same stale-lockfile workaround as tackle-srv/Dockerfile
-RUN npm install --no-package-lock
+RUN npm ci --no-audit --no-fund
 # Build the tackle-seeds file: dep so its dist/ exists at runtime.
 RUN cd ../tackle-seeds && npm install --no-package-lock && npm run build
 COPY tackle-mcp/tsconfig.json ./

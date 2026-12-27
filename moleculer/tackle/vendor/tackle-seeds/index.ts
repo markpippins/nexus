@@ -4754,4 +4754,5 @@ END $mem$;`;
 }
 
 export * from "./canonical-shape";
+export * from "./model-lifecycle";
 

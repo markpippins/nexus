@@ -1,5 +1,29 @@
 import { Pool, PoolClient, types } from "pg";
-import { seedMemoryProcedures, loadCanonicalRoleMemoryShape } from "tackle-seeds";
+import {
+  seedMemoryProcedures,
+  loadCanonicalRoleMemoryShape,
+  createModelsTableDdl,
+  normalizeModelRow,
+  buildModelsListQuery,
+  UPSERT_AI_MODEL_SQL,
+  buildUpsertAIModelParams,
+  IMPORT_AI_MODEL_SQL,
+  UPDATE_MODEL_REPLACEMENT_SQL,
+  buildImportAIModelParams,
+  collectImportedModelReplacements,
+  type ModelLifecycleStatus,
+  type ModelDeprecatedSource,
+  type AIModelRow,
+  type AIModelFilter,
+  type UpsertAIModelInput,
+} from "tackle-seeds";
+export type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+  UpsertAIModelInput,
+};
 
 // ── Keep timestamps as ISO strings ─────────────────────────────────
 // pg parses TIMESTAMPTZ into Date objects by default. Override to keep
@@ -157,16 +181,7 @@ async function createSchema(
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
-    CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.models (
-      id               TEXT PRIMARY KEY,
-      name             TEXT NOT NULL,
-      harness_id       TEXT NOT NULL REFERENCES ${TACKLE_SCHEMA}.harnesses(id) ON DELETE CASCADE,
-      provider_id      TEXT REFERENCES ${TACKLE_SCHEMA}.providers(id),
-      model_identifier TEXT NOT NULL,
-      verified         BOOLEAN NOT NULL DEFAULT false,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+    ${createModelsTableDdl(TACKLE_SCHEMA)}
 
     CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.config_bundle (
       id              TEXT PRIMARY KEY,
@@ -629,12 +644,6 @@ export interface AIHarnessRow {
   created_at: string; updated_at: string;
 }
 
-export interface AIModelRow {
-  id: string; name: string; harness_id: string;
-  provider_id: string | null; model_identifier: string;
-  created_at: string; updated_at: string;
-}
-
 export interface AIRoleConfigRow {
   id: string; role: string;
   provider_id: string; harness_id: string; model_id: string;
@@ -767,28 +776,19 @@ export async function deleteAIHarness(id: string): Promise<boolean> {
 
 // ── Models ────────────────────────────────────────────────────────
 
-export async function getAIModels(): Promise<AIModelRow[]> {
-  return qAll("SELECT * FROM models ORDER BY name");
+export async function getAIModels(filter: AIModelFilter = {}): Promise<AIModelRow[]> {
+  const { sql, params } = buildModelsListQuery(filter);
+  const rows = await qAll(sql, params);
+  return rows.map(normalizeModelRow);
 }
 
 export async function getAIModel(id: string): Promise<AIModelRow | undefined> {
-  return qOne("SELECT * FROM models WHERE id = @id", { id });
+  const row = await qOne("SELECT * FROM models WHERE id = @id", { id });
+  return row ? normalizeModelRow(row) : undefined;
 }
 
-export async function upsertAIModel(
-  m: Partial<AIModelRow> & { id: string; name: string; harness_id: string; model_identifier: string },
-): Promise<void> {
-  const now = new Date().toISOString();
-  await qRun(
-    `INSERT INTO models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at)
-     VALUES (@id, @name, @harness_id, @provider_id, @model_identifier, @created_at, @updated_at)
-     ON CONFLICT(id) DO UPDATE SET
-       name = EXCLUDED.name, harness_id = EXCLUDED.harness_id,
-       provider_id = EXCLUDED.provider_id, model_identifier = EXCLUDED.model_identifier,
-       updated_at = EXCLUDED.updated_at`,
-    { ...m, provider_id: m.provider_id ?? null,
-      created_at: m.created_at ?? now, updated_at: now }
-  );
+export async function upsertAIModel(m: UpsertAIModelInput): Promise<void> {
+  await qRun(UPSERT_AI_MODEL_SQL, buildUpsertAIModelParams(m));
 }
 
 export async function deleteAIModel(id: string): Promise<boolean> {
@@ -1322,7 +1322,7 @@ export async function getAIConfigSnapshot(): Promise<AIConfigSnapshot> {
   return {
     providers: await getAIProviders(),
     harnesses: await getAIHarnesses(),
-    models: await getAIModels(),
+    models: await getAIModels({ include_deprecated: true }),
     roles: await getAIRoleConfigs(),
     bundles: await getAllConfigBundles(),
   };
@@ -1373,13 +1373,12 @@ export async function importAIConfig(
     }
 
     for (const m of data.models || []) {
-      await tRun(client,
-        `INSERT INTO models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at)
-         VALUES (@id, @name, @harness_id, @provider_id, @model_identifier, @created_at, @updated_at)`,
-        { id: m.id, name: m.name, harness_id: m.harness_id, provider_id: m.provider_id ?? null,
-          model_identifier: m.model_identifier, created_at: m.created_at || now, updated_at: now }
-      );
+      await tRun(client, IMPORT_AI_MODEL_SQL, buildImportAIModelParams(m, now));
       mCount++;
+    }
+
+    for (const rep of collectImportedModelReplacements(data.models || [])) {
+      await tRun(client, UPDATE_MODEL_REPLACEMENT_SQL, rep);
     }
 
     // Convert legacy roles to config_bundle entries (priority=0 primary)

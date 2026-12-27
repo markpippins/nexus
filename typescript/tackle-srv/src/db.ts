@@ -1,7 +1,31 @@
 import { Pool, PoolClient, types } from "pg";
 import { readFileSync } from "fs";
 import path from "path";
-import { seedMemoryProcedures, loadCanonicalRoleMemoryShape } from "tackle-seeds";
+import {
+  seedMemoryProcedures,
+  loadCanonicalRoleMemoryShape,
+  createModelsTableDdl,
+  normalizeModelRow,
+  buildModelsListQuery,
+  UPSERT_AI_MODEL_SQL,
+  buildUpsertAIModelParams,
+  IMPORT_AI_MODEL_SQL,
+  UPDATE_MODEL_REPLACEMENT_SQL,
+  buildImportAIModelParams,
+  collectImportedModelReplacements,
+  type ModelLifecycleStatus,
+  type ModelDeprecatedSource,
+  type AIModelRow,
+  type AIModelFilter,
+  type UpsertAIModelInput,
+} from "tackle-seeds";
+export type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+  UpsertAIModelInput,
+};
 import { validateAIConfigSnapshot } from "./ai-config-validation.js";
 import { withoutPrimaryBundle } from "./resolved-fallbacks.js";
 
@@ -161,16 +185,7 @@ async function createSchema(
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
-    CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.models (
-      id               TEXT PRIMARY KEY,
-      name             TEXT NOT NULL,
-      harness_id       TEXT NOT NULL REFERENCES ${TACKLE_SCHEMA}.harnesses(id) ON DELETE CASCADE,
-      provider_id      TEXT REFERENCES ${TACKLE_SCHEMA}.providers(id),
-      model_identifier TEXT NOT NULL,
-      verified         BOOLEAN NOT NULL DEFAULT false,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+    ${createModelsTableDdl(TACKLE_SCHEMA)}
 
     CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.config_bundle (
       id              TEXT PRIMARY KEY,
@@ -193,6 +208,20 @@ async function createSchema(
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE(role, model_id)
     );
+  `);
+
+  // V245 model lifecycle & metadata columns — additive, idempotent for
+  // pre-V245 or throwaway test databases without touching migration_ledger.
+  await exec(`
+    ALTER TABLE ${TACKLE_SCHEMA}.models
+      ADD COLUMN IF NOT EXISTS lifecycle_status TEXT NOT NULL DEFAULT 'active',
+      ADD COLUMN IF NOT EXISTS deprecated_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS deprecated_reason TEXT,
+      ADD COLUMN IF NOT EXISTS deprecated_source TEXT,
+      ADD COLUMN IF NOT EXISTS replacement_model_id TEXT REFERENCES ${TACKLE_SCHEMA}.models(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS model_type TEXT NOT NULL DEFAULT 'chat',
+      ADD COLUMN IF NOT EXISTS catalog_source TEXT NOT NULL DEFAULT 'manual',
+      ADD COLUMN IF NOT EXISTS metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb
   `);
 
   // ── Sessions (for test invoke flow) ──────────────────────────────
@@ -1138,11 +1167,21 @@ export interface AIHarnessRow {
   created_at: string; updated_at: string;
 }
 
-export interface AIModelRow {
-  id: string; name: string; harness_id: string;
-  provider_id: string | null; model_identifier: string;
-  verified: boolean;
-  created_at: string; updated_at: string;
+export interface DeprecateModelResult {
+  id: string;
+  lifecycle_status: "deprecated";
+  deprecated: true;
+  deprecated_at: string;
+  deprecated_reason: string | null;
+  deprecated_source: ModelDeprecatedSource;
+  replacement_model_id: string | null;
+  deactivated_bundles: number;
+}
+
+export interface UndeprecateModelResult {
+  id: string;
+  lifecycle_status: "active";
+  deprecated: false;
 }
 
 export interface AIRoleConfigRow {
@@ -1277,28 +1316,108 @@ export async function deleteAIHarness(id: string): Promise<boolean> {
 
 // ── Models ────────────────────────────────────────────────────────
 
-export async function getAIModels(): Promise<AIModelRow[]> {
-  return qAll("SELECT * FROM models ORDER BY name");
+export async function getAIModels(filter: AIModelFilter = {}): Promise<AIModelRow[]> {
+  const { sql, params } = buildModelsListQuery(filter);
+  const rows = await qAll(sql, params);
+  return rows.map(normalizeModelRow);
 }
 
 export async function getAIModel(id: string): Promise<AIModelRow | undefined> {
-  return qOne("SELECT * FROM models WHERE id = @id", { id });
+  const row = await qOne("SELECT * FROM models WHERE id = @id", { id });
+  return row ? normalizeModelRow(row) : undefined;
 }
 
-export async function upsertAIModel(
-  m: Partial<AIModelRow> & { id: string; name: string; harness_id: string; model_identifier: string },
-): Promise<void> {
+export async function upsertAIModel(m: UpsertAIModelInput): Promise<void> {
+  await qRun(UPSERT_AI_MODEL_SQL, buildUpsertAIModelParams(m));
+}
+
+export async function deprecateAIModel(
+  id: string,
+  opts: {
+    reason?: string | null;
+    source?: ModelDeprecatedSource;
+    replacement_model_id?: string | null;
+  } = {},
+): Promise<DeprecateModelResult | null> {
+  const source: ModelDeprecatedSource = opts.source ?? "manual";
   const now = new Date().toISOString();
-  await qRun(
-    `INSERT INTO models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at)
-     VALUES (@id, @name, @harness_id, @provider_id, @model_identifier, @created_at, @updated_at)
-     ON CONFLICT(id) DO UPDATE SET
-       name = EXCLUDED.name, harness_id = EXCLUDED.harness_id,
-       provider_id = EXCLUDED.provider_id, model_identifier = EXCLUDED.model_identifier,
-       updated_at = EXCLUDED.updated_at`,
-    { ...m, provider_id: m.provider_id ?? null,
-      created_at: m.created_at ?? now, updated_at: now }
+  return withTransaction(async (client) => {
+    const existing = await client.query("SELECT id FROM models WHERE id = $1", [id]);
+    if (existing.rows.length === 0) return null;
+
+    const activeBefore = await client.query(
+      `SELECT id FROM config_bundle
+        WHERE model_id = $1 AND is_active = 1 AND invocation_mode <> 'INTERACTIVE'`,
+      [id]
+    );
+
+    const hasReason = opts.reason !== undefined;
+    const hasReplacement = opts.replacement_model_id !== undefined;
+
+    const updated = await client.query(
+      `UPDATE models
+          SET lifecycle_status = 'deprecated',
+              deprecated_at = COALESCE(deprecated_at, $2::timestamptz),
+              deprecated_source = $3,
+              deprecated_reason = CASE WHEN $4 THEN $5 ELSE deprecated_reason END,
+              replacement_model_id = CASE WHEN $6 THEN $7 ELSE replacement_model_id END,
+              updated_at = $2::timestamptz
+        WHERE id = $1
+        RETURNING id, lifecycle_status, deprecated_at, deprecated_reason, deprecated_source, replacement_model_id`,
+      [
+        id,
+        now,
+        source,
+        hasReason,
+        opts.reason ?? null,
+        hasReplacement,
+        opts.replacement_model_id ?? null,
+      ]
+    );
+
+    // Belt-and-braces: V245's trigger cascades active non-INTERACTIVE bundles
+    // on lifecycle_status -> 'deprecated'; run an explicit sweep in case the
+    // model was already deprecated or the trigger is absent in a test DB.
+    await client.query(
+      `UPDATE config_bundle
+          SET is_active = 0, updated_at = $2::timestamptz
+        WHERE model_id = $1 AND is_active = 1 AND invocation_mode <> 'INTERACTIVE'`,
+      [id, now]
+    );
+
+    const row = updated.rows[0];
+    return {
+      id: row.id,
+      lifecycle_status: "deprecated",
+      deprecated: true,
+      deprecated_at: row.deprecated_at ?? now,
+      deprecated_reason: row.deprecated_reason ?? null,
+      deprecated_source: (row.deprecated_source ?? source) as ModelDeprecatedSource,
+      replacement_model_id: row.replacement_model_id ?? null,
+      deactivated_bundles: activeBefore.rows.length,
+    };
+  });
+}
+
+export async function undeprecateAIModel(id: string): Promise<UndeprecateModelResult | null> {
+  const now = new Date().toISOString();
+  const row = await qOne(
+    `UPDATE models
+        SET lifecycle_status = 'active',
+            deprecated_at = NULL,
+            deprecated_reason = NULL,
+            deprecated_source = NULL,
+            updated_at = @updated_at
+      WHERE id = @id
+      RETURNING id`,
+    { id, updated_at: now }
   );
+  if (!row) return null;
+  return {
+    id: row.id,
+    lifecycle_status: "active",
+    deprecated: false,
+  };
 }
 
 export async function deleteAIModel(id: string): Promise<boolean> {
@@ -1310,7 +1429,8 @@ export async function deleteAIModel(id: string): Promise<boolean> {
 // setModelVerified marks a model as verified after a successful harness
 // run; rearmBundlesForModel re-activates every config bundle referencing
 // the model (the verified-model gate trigger allows the flip now that the
-// model is verified).
+// model is verified), except for deprecated models which must never be
+// re-armed automatically.
 
 export async function setModelVerified(id: string, verified: boolean): Promise<void> {
   await qRun(
@@ -1321,7 +1441,13 @@ export async function setModelVerified(id: string, verified: boolean): Promise<v
 
 export async function rearmBundlesForModel(modelId: string): Promise<number> {
   return qRun(
-    "UPDATE config_bundle SET is_active = 1, updated_at = @updated_at WHERE model_id = @model_id AND is_active = 0",
+    `UPDATE config_bundle cb
+        SET is_active = 1, updated_at = @updated_at
+       FROM models m
+      WHERE cb.model_id = m.id
+        AND cb.model_id = @model_id
+        AND cb.is_active = 0
+        AND m.lifecycle_status <> 'deprecated'`,
     { model_id: modelId, updated_at: new Date().toISOString() }
   );
 }
@@ -1359,17 +1485,58 @@ export async function deactivateBundlesForUnverifiedModels(): Promise<PurgeResul
   return affected;
 }
 
-// ── Verified-model gate helpers ────────────────────────────────────
+// deactivateBundlesForDeprecatedModels safety-sweeps every active
+// non-INTERACTIVE bundle whose model is deprecated.
+export async function deactivateBundlesForDeprecatedModels(): Promise<PurgeResult[]> {
+  const affected: PurgeResult[] = [];
+  const bundles = await qAll(
+    `SELECT cb.id, cb.role, cb.model_id
+     FROM config_bundle cb
+     JOIN models m ON m.id = cb.model_id
+     WHERE cb.is_active = 1
+       AND cb.invocation_mode <> 'INTERACTIVE'
+       AND m.lifecycle_status = 'deprecated'`
+  );
+  const now = new Date().toISOString();
+  for (const b of bundles) {
+    await qRun(
+      "UPDATE config_bundle SET is_active = 0, updated_at = @updated_at WHERE id = @id AND is_active = 1",
+      { id: b.id, updated_at: now }
+    );
+    let entry = affected.find((r) => r.role === b.role);
+    if (!entry) {
+      entry = { role: b.role, bundleIds: [] };
+      affected.push(entry);
+    }
+    entry.bundleIds.push(b.id);
+  }
+  return affected;
+}
+
+// ── Verified-model & deprecation gate helpers ──────────────────────
 // A model only becomes usable once it has been verified (an inference
-// test actually passed through a harness). Bundles referencing unverified
-// models are forced inactive on every write path so they can never enter
-// the resolver queue — the UI filters them from model dropdowns, and the
-// test-invoke endpoint refuses them outright.
+// test actually passed through a harness) and is not deprecated.
+
+export async function getDeprecatedModelIds(ids: string[]): Promise<Set<string>> {
+  const unique = Array.from(new Set(ids.filter(Boolean)));
+  if (unique.length === 0) return new Set();
+  const rows = await qAll(
+    "SELECT id FROM models WHERE id = ANY(@ids) AND lifecycle_status = 'deprecated'",
+    { ids: unique }
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+export async function isModelDeprecated(id: string): Promise<boolean> {
+  if (!id) return false;
+  const row = await qOne("SELECT lifecycle_status FROM models WHERE id = @id", { id });
+  return !!(row && row.lifecycle_status === "deprecated");
+}
 
 async function getVerifiedModelIds(ids: string[]): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const rows = await qAll(
-    "SELECT id FROM models WHERE id = ANY(@ids) AND verified IS TRUE",
+    "SELECT id FROM models WHERE id = ANY(@ids) AND verified IS TRUE AND lifecycle_status <> 'deprecated'",
     { ids }
   );
   return new Set(rows.map((r) => r.id));
@@ -1377,8 +1544,11 @@ async function getVerifiedModelIds(ids: string[]): Promise<Set<string>> {
 
 async function isModelVerified(id: string): Promise<boolean> {
   if (!id) return false;
-  const row = await qOne("SELECT verified FROM models WHERE id = @id", { id });
-  return !!(row && row.verified);
+  const row = await qOne(
+    "SELECT verified, lifecycle_status FROM models WHERE id = @id",
+    { id }
+  );
+  return !!(row && row.verified && row.lifecycle_status !== "deprecated");
 }
 
 // ── Role Configs (via config_bundle) ─────────────────────────────
@@ -2761,7 +2931,7 @@ export async function getAIConfigSnapshot(): Promise<AIConfigSnapshot> {
   return {
     providers: await getAIProviders(),
     harnesses: await getAIHarnesses(),
-    models: await getAIModels(),
+    models: await getAIModels({ include_deprecated: true }),
     roles: await getAIRoleConfigs(),
     bundles: await getAllConfigBundles(),
   };
@@ -2812,13 +2982,14 @@ export async function importAIConfig(
     }
 
     for (const m of data.models || []) {
-      await tRun(client,
-        `INSERT INTO models (id, name, harness_id, provider_id, model_identifier, created_at, updated_at)
-         VALUES (@id, @name, @harness_id, @provider_id, @model_identifier, @created_at, @updated_at)`,
-        { id: m.id, name: m.name, harness_id: m.harness_id, provider_id: m.provider_id ?? null,
-          model_identifier: m.model_identifier, created_at: m.created_at || now, updated_at: now }
-      );
+      await tRun(client, IMPORT_AI_MODEL_SQL, buildImportAIModelParams(m, now));
       mCount++;
+    }
+
+    // Second pass for self-FK replacement_model_id so model ordering in the
+    // snapshot cannot trigger a foreign-key violation.
+    for (const rep of collectImportedModelReplacements(data.models || [])) {
+      await tRun(client, UPDATE_MODEL_REPLACEMENT_SQL, rep);
     }
 
     // Convert legacy roles to config_bundle entries (priority=0 primary)
@@ -2886,6 +3057,7 @@ function parseJsonSafe(text: string, fallback: any): any {
 export interface ResolvedRoleConfig {
   role: string;
   model_identifier: string;
+  model_status: ModelLifecycleStatus;
   provider_id: string;
   provider_name: string;
   provider_type: string;
@@ -2901,6 +3073,7 @@ export interface ResolvedFallbackModel {
   bundle_id?: string;
   priority: number;
   model_identifier: string;
+  model_status: ModelLifecycleStatus;
   provider_type: string;
   provider_name: string;
   provider_id: string;
@@ -2924,6 +3097,7 @@ export async function getResolvedRoleConfig(role: string): Promise<ResolvedRoleC
     `SELECT cb.id            AS bundle_id,
             cb.role,
             m.model_identifier,
+            COALESCE(m.lifecycle_status, 'active') AS model_status,
             p.id            AS provider_id,
             p.name          AS provider_name,
             COALESCE(p.type, '') AS provider_type,
@@ -2949,6 +3123,7 @@ export async function getResolvedRoleConfig(role: string): Promise<ResolvedRoleC
   return {
     role: row.role,
     model_identifier: row.model_identifier,
+    model_status: row.model_status === "deprecated" ? "deprecated" : "active",
     provider_id: row.provider_id ?? "",
     provider_name: row.provider_name ?? "",
     provider_type: row.provider_type,
@@ -2965,6 +3140,7 @@ export async function getResolvedFallbackModels(role: string): Promise<ResolvedF
     `SELECT cb.id            AS bundle_id,
             cb.priority,
             m.model_identifier,
+            COALESCE(m.lifecycle_status, 'active') AS model_status,
             p.type          AS provider_type,
             p.name          AS provider_name,
             p.api_key,
@@ -2989,6 +3165,7 @@ export async function getResolvedFallbackModels(role: string): Promise<ResolvedF
     bundle_id: row.bundle_id ?? undefined,
     priority: row.priority,
     model_identifier: row.model_identifier,
+    model_status: row.model_status === "deprecated" ? "deprecated" : "active",
     provider_type: row.provider_type ?? "",
     provider_name: row.provider_name ?? "",
     provider_id: row.provider_id ?? "",

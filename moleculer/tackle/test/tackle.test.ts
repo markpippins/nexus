@@ -103,6 +103,7 @@ const INCUMBENT_SRC = path.join(REPO, "typescript/tackle-srv/src");
 const SEEDS_FILES: Array<[string, string]> = [
   ["typescript/tackle-seeds/index.ts", "vendor/tackle-seeds/index.ts"],
   ["typescript/tackle-seeds/canonical-shape.ts", "vendor/tackle-seeds/canonical-shape.ts"],
+  ["typescript/tackle-seeds/model-lifecycle.ts", "vendor/tackle-seeds/model-lifecycle.ts"],
   ["typescript/tackle-seeds/seed-manifest.json", "vendor/tackle-seeds/seed-manifest.json"],
   ["sql/canonical/tackle_role_memory_shape.sql", "vendor/tackle-seeds/sql/canonical/tackle_role_memory_shape.sql"],
 ];

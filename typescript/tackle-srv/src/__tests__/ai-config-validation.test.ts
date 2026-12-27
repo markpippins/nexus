@@ -148,6 +148,94 @@ describe("validateAIConfigSnapshot — severity contract", () => {
       true,
     );
   });
+
+  it("emits a warning when an ACTIVE bundle points at a deprecated model", () => {
+    const cfg = snapshot({
+      models: [
+        {
+          ...model("mod-a"),
+          lifecycle_status: "deprecated",
+          deprecated: true,
+          replacement_model_id: "mod-b",
+        },
+      ],
+    });
+    const all = findings(cfg);
+    expect(configValidationErrors(all)).toEqual([]);
+    const depFinding = all.find((w) => w.field === "lifecycle_status");
+    expect(depFinding).toBeDefined();
+    expect(depFinding?.severity).toBe("warning");
+    expect(depFinding?.message).toMatch(/deprecated model 'mod-a'/);
+    expect(depFinding?.message).toMatch(/mod-b/);
+  });
+
+  it("emits info when an INACTIVE bundle points at a deprecated model", () => {
+    const cfg = snapshot({
+      models: [
+        model("mod-a"),
+        {
+          ...model("mod-old"),
+          lifecycle_status: "deprecated",
+          deprecated: true,
+        },
+      ],
+      bundles: [
+        bundle(),
+        bundle({
+          id: "bundle-old",
+          model_id: "mod-old",
+          priority: 5,
+          is_active: 0,
+        }),
+      ],
+    });
+    const all = findings(cfg);
+    expect(configValidationErrors(all)).toEqual([]);
+    const depFinding = all.find((w) => w.field === "lifecycle_status");
+    expect(depFinding).toBeDefined();
+    expect(depFinding?.severity).toBe("info");
+    expect(depFinding?.message).toMatch(/Inactive bundle 'bundle-old'/);
+  });
+
+  it("emits a warning when an ACTIVE CLI bundle points at a non-chat model_type", () => {
+    const cfg = snapshot({
+      models: [{ ...model("mod-a"), model_type: "embedding" }],
+    });
+    const all = findings(cfg);
+    expect(configValidationErrors(all)).toEqual([]);
+    const typeFinding = all.find((w) => w.field === "model_type");
+    expect(typeFinding).toBeDefined();
+    expect(typeFinding?.severity).toBe("warning");
+    expect(typeFinding?.message).toMatch(/non-chat model_type 'embedding'/);
+  });
+
+  it("does not emit non-chat CLI warning for inactive or non-CLI bundles", () => {
+    const cfg = snapshot({
+      models: [
+        model("mod-a"),
+        { ...model("mod-embed", "harn-freebuff"), model_type: "embedding" },
+      ],
+      bundles: [
+        bundle(),
+        bundle({
+          id: "bundle-embed-inactive",
+          model_id: "mod-embed",
+          priority: 2,
+          is_active: 0,
+          invocation_mode: "CLI",
+        }),
+        bundle({
+          id: "bundle-embed-http",
+          model_id: "mod-embed",
+          priority: 3,
+          is_active: 1,
+          invocation_mode: "HTTP",
+        }),
+      ],
+    });
+    const all = findings(cfg);
+    expect(all.filter((w) => w.field === "model_type")).toEqual([]);
+  });
 });
 
 describe("bundleNeedsBinary", () => {

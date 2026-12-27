@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Zap, X, Code } from 'lucide-react';
 import { showToast } from '../components/Toast';
-import { ConfigBundle, AIModel, Provider, Harness, SystemRole } from '../types';
+import { ConfigBundle, AIModel, Provider, Harness, SystemRole, isModelDeprecated, isModelChat } from '../types';
 
 interface BundleModalProps {
   /**
@@ -35,12 +35,18 @@ export const BundleModal: React.FC<BundleModalProps> = ({
   const isEdit = !!(initial && initial.id);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
+  // Verified-model + active-chat gate: only verified, non-deprecated chat
+  // models are offered in the dropdown. When editing a bundle that still
+  // points at an unverified, deprecated, or non-chat model, the current model
+  // is kept as a flagged option so the form never silently retargets it.
+  const selectableModels = models.filter(m => m.verified).filter(m => !isModelDeprecated(m) && isModelChat(m));
+
   // Form state is initialized once on mount — see `initial` note above.
   const [formName, setFormName] = useState<string>(initial?.name || '');
   const [formRole, setFormRole] = useState<string>(
     initial?.role || defaultRole || roles[0]?.name || 'operator'
   );
-  const [formModelId, setFormModelId] = useState<string>(initial?.model_id || models[0]?.id || '');
+  const [formModelId, setFormModelId] = useState<string>(initial?.model_id || selectableModels[0]?.id || '');
   const [formProviderId, setFormProviderId] = useState<string>(
     initial === null ? providers[0]?.id || '' : initial.provider_id || ''
   );
@@ -69,17 +75,21 @@ export const BundleModal: React.FC<BundleModalProps> = ({
         : '{\n  "environment": "production"\n}'
   );
 
-  // Verified-model gate: only verified models are offered in the dropdown.
-  // When editing a bundle that still points at an unverified model, the
-  // current model is kept as a flagged option so the form never silently
-  // retargets it — and the bundle is forced inactive until the model is
-  // verified (mirrors the server-side gate in upsertConfigBundle).
-  const selectableModels = models.filter(m => m.verified);
   const currentModel = models.find(m => m.id === formModelId);
+  const currentModelDeprecated = isModelDeprecated(currentModel);
   const currentModelUnverified = !!currentModel && !currentModel.verified;
+  const currentModelNonChat = !!currentModel && !isModelChat(currentModel);
+  const currentModelFlagged =
+    !!currentModel && !selectableModels.some(m => m.id === currentModel.id);
   const currentModelMissing =
     !!formModelId && !currentModel && !selectableModels.some(m => m.id === formModelId);
-  const effectiveIsActive = currentModelUnverified ? false : formIsActive;
+  const currentModelFlagLabel = [
+    currentModelDeprecated ? 'DEPRECATED' : null,
+    currentModelUnverified ? 'UNVERIFIED' : null,
+    currentModelNonChat ? (currentModel?.model_type || 'NON-CHAT').toUpperCase() : null
+  ].filter(Boolean).join(', ');
+  const activeLocked = currentModelUnverified || currentModelDeprecated;
+  const effectiveIsActive = activeLocked ? false : formIsActive;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,12 +182,12 @@ export const BundleModal: React.FC<BundleModalProps> = ({
                 onChange={e => setFormModelId(e.target.value)}
                 className="w-full bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-3 py-2 text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent-color)]"
               >
-                {selectableModels.length === 0 && !currentModelUnverified && !currentModelMissing && (
-                  <option value="">(No verified models — verify a model first)</option>
+                {selectableModels.length === 0 && !currentModelFlagged && !currentModelMissing && (
+                  <option value="">(No verified active chat models — verify a model first)</option>
                 )}
-                {currentModelUnverified && (
+                {currentModelFlagged && currentModel && (
                   <option value={currentModel.id}>
-                    {currentModel.name} ({currentModel.model_identifier}) — UNVERIFIED
+                    {currentModel.name} ({currentModel.model_identifier}) — {currentModelFlagLabel}
                   </option>
                 )}
                 {currentModelMissing && (
@@ -189,7 +199,12 @@ export const BundleModal: React.FC<BundleModalProps> = ({
                   </option>
                 ))}
               </select>
-              {currentModelUnverified && (
+              {currentModelDeprecated && (
+                <p className="text-[10px] text-rose-400 mt-1 font-mono">
+                  ⚠ Model is deprecated{currentModel?.deprecated_reason ? ` (${currentModel.deprecated_reason})` : ''} — select an active verified chat model to re-enable this bundle.
+                </p>
+              )}
+              {currentModelUnverified && !currentModelDeprecated && (
                 <p className="text-[10px] text-amber-400 mt-1 font-mono">
                   ⚠ Model is unverified — this bundle will be saved INACTIVE until the model is verified.
                 </p>
@@ -308,16 +323,16 @@ export const BundleModal: React.FC<BundleModalProps> = ({
               type="checkbox"
               id="bundleActiveCheck"
               checked={effectiveIsActive}
-              disabled={currentModelUnverified}
+              disabled={activeLocked}
               onChange={e => setFormIsActive(e.target.checked)}
               className="rounded border-[var(--border-color)] bg-[var(--bg-tertiary)] text-[var(--accent-color)] focus:ring-0 disabled:opacity-40"
             />
             <label htmlFor="bundleActiveCheck" className="text-sm text-[var(--text-primary)] font-semibold cursor-pointer">
               Bundle Active in Resolver Queue
             </label>
-            {currentModelUnverified && (
+            {activeLocked && (
               <span className="text-[10px] font-mono text-amber-400">
-                (locked — unverified model)
+                (locked — {currentModelDeprecated ? 'deprecated' : 'unverified'} model)
               </span>
             )}
           </div>

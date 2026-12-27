@@ -19,15 +19,18 @@ export interface AIHarnessRow {
   updated_at: string;
 }
 
-export interface AIModelRow {
-  id: string;
-  name: string;
-  harness_id: string;
-  provider_id: string | null;
-  model_identifier: string;
-  created_at: string;
-  updated_at: string;
-}
+import type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+} from "tackle-seeds";
+export type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+};
 
 export interface AIRoleConfigRow {
   id: string;
@@ -60,5 +63,5 @@ export interface ConfigValidationWarning {
   role: string;
   field: string;
   message: string;
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "info";
 }

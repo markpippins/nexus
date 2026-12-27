@@ -19,10 +19,11 @@ import {
   Send,
   Calendar,
   X,
-  Package
+  Package,
+  Archive
 } from 'lucide-react';
 import { showConfirm } from '../components/ConfirmDialog';
-import { SystemRole, ValidationReport, AIModel, Provider, Harness, ConfigBundle } from '../types';
+import { SystemRole, ValidationReport, AIModel, Provider, Harness, ConfigBundle, isModelDeprecated } from '../types';
 import { BundleModal } from './BundleModal';
 
 // Badge colors per invocation channel (matches the tackle.config_bundle
@@ -45,6 +46,7 @@ interface OverviewTabProps {
   onValidate: () => void;
   onRunTest: (role: string, modelId: string, prompt: string) => void | Promise<unknown>;
   onPurgeUnverified: () => void | Promise<unknown>;
+  onPurgeDeprecated: () => void | Promise<unknown>;
   onVerifyBundle: (bundleId: string, modelId: string) => void | Promise<unknown>;
   onSeedDefaults: () => void;
   onNavigateToTab: (tab: string) => void;
@@ -63,6 +65,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   onValidate,
   onRunTest,
   onPurgeUnverified,
+  onPurgeDeprecated,
   onVerifyBundle,
   onSeedDefaults,
   onNavigateToTab,
@@ -254,6 +257,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   // models (400) — surface that up front and stop the user from firing a test
   // that would just fail.
   const testModelUnverified = !!testModelObj && !testModelObj.verified;
+  const testModelDeprecated = isModelDeprecated(testModelObj);
 
   return (
     <div className="space-y-4">
@@ -291,6 +295,18 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             >
               <Shield className="w-3.5 h-3.5 text-rose-400" />
               <span>Purge Unverified</span>
+            </button>
+            <button
+              onClick={async () => {
+                if (await showConfirm('Purge deprecated models from the inference chain? This deactivates config bundles referencing deprecated models and cleans up deprecated entries.')) {
+                  await onPurgeDeprecated();
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg text-sm font-medium bg-[var(--bg-tertiary)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition flex items-center gap-1.5 cursor-pointer"
+              title="Deactivate config bundles referencing deprecated models and purge deprecated catalog entries"
+            >
+              <Archive className="w-3.5 h-3.5 text-amber-400" />
+              <span>Purge Deprecated</span>
             </button>
             <button
               onClick={onSeedDefaults}
@@ -452,6 +468,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <div className="divide-y divide-[var(--border-subtle)]">
                 {roleBundles.map((bundle, idx) => {
                   const modelObj = models.find(m => m.id === bundle.model_id);
+                  const modelDeprecated = isModelDeprecated(modelObj);
                   const providerObj = providers.find(p => p.id === (bundle.provider_id || modelObj?.provider_id));
                   const harnessObj = harnesses.find(h => h.id === (bundle.harness_id || modelObj?.harness_id));
 
@@ -484,6 +501,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                             <span className="font-bold text-sm text-[var(--text-primary)]">{bundle.name}</span>
                             <span className={`text-[10px] font-mono px-2 py-0.5 rounded border uppercase font-semibold ${INVOCATION_MODE_COLORS[bundle.invocation_mode] ?? 'bg-slate-800 text-slate-300 border-slate-700'}`}>{bundle.invocation_mode}</span>
                             <button onClick={() => handleToggleActive(bundle)} className={`text-[10px] font-mono px-2 py-0.5 rounded border font-semibold cursor-pointer transition ${bundle.is_active ? 'bg-emerald-950/40 text-emerald-400 border-emerald-800/50' : 'bg-slate-800 text-slate-400 border-slate-700'}`}>{bundle.is_active ? 'ACTIVE' : 'INACTIVE'}</button>
+                            {modelDeprecated && (
+                              <span
+                                title={[
+                                  'This bundle references a deprecated model',
+                                  modelObj?.deprecated_reason ? `Reason: ${modelObj.deprecated_reason}` : null,
+                                  modelObj?.deprecated_at ? `Deprecated at: ${new Date(modelObj.deprecated_at).toLocaleString()}` : null
+                                ].filter(Boolean).join('\n')}
+                                className="text-[10px] font-mono px-2 py-0.5 rounded border uppercase font-bold inline-flex items-center gap-1 bg-rose-950/50 text-rose-300 border-rose-800/50"
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                DEPRECATED
+                              </span>
+                            )}
                           </div>
                           <div className="text-sm text-[var(--text-secondary)] font-mono flex items-center gap-3 flex-wrap">
                             <span className="flex items-center gap-1 text-[var(--text-primary)] font-semibold"><Cpu className="w-3 h-3 text-[var(--accent-color)]" />{modelObj?.name || bundle.model_id}</span>
@@ -535,7 +565,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     className="flex-1 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded-lg px-3 py-2 font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-color)]"
                   >
                     {roleBundles.length === 0 && (<option value="">No bundles for this role</option>)}
-                    {roleBundles.map(b => { const m = models.find(mm => mm.id === b.model_id); return (<option key={b.id} value={b.id}>#{b.priority} {b.name} — {m?.name || b.model_id} ({b.invocation_mode})</option>); })}
+                    {roleBundles.map(b => { const m = models.find(mm => mm.id === b.model_id); return (<option key={b.id} value={b.id}>#{b.priority} {b.name} — {m?.name || b.model_id} ({b.invocation_mode}){isModelDeprecated(m) ? ' [DEPRECATED]' : ''}</option>); })}
                   </select>
                   <button
                     onClick={() => selectedTestBundle && handleVerifyBundle(selectedTestBundle)}
@@ -573,6 +603,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       {selectedTestBundle.provider_id && ` • Provider override: ${selectedTestBundle.provider_id}`}
                       {selectedTestBundle.harness_id && ` • Harness override: ${selectedTestBundle.harness_id}`}
                       {!selectedTestBundle.is_active && (<span className="ml-1 text-amber-400 font-bold">(INACTIVE)</span>)}
+                      {testModelDeprecated && (<span className="ml-1 text-rose-400 font-bold">(model deprecated)</span>)}
                       {testModelUnverified && (<span className="ml-1 text-rose-400 font-bold">(model unverified — test refused)</span>)}
                     </span>
                     <button
