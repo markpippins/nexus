@@ -65,7 +65,8 @@ def executable(path, body):
 
 @pytest.mark.parametrize("service, label", [
     ("conduit-mcp", "TypeScript"), ("harness-srv", "harness-srv"),
-    ("nebula-srv", "nebula-srv"),
+    ("nebula-srv", "nebula-srv"), ("tackle-srv", "tackle-srv"),
+    ("tackle-mcp", "tackle-mcp"),
 ])
 def test_stale_modules_never_hide_failed_install(tmp_path, service, label):
     (tmp_path / "typescript" / service / "node_modules").mkdir(parents=True)

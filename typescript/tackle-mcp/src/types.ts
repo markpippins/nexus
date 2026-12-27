@@ -19,36 +19,18 @@ export interface AIHarnessRow {
   updated_at: string;
 }
 
-export type ModelLifecycleStatus = "active" | "deprecated";
-export type ModelDeprecatedSource = "catalog_sync" | "probe_404" | "manual" | "migration";
-
-export interface AIModelRow {
-  id: string;
-  name: string;
-  harness_id: string;
-  provider_id: string | null;
-  model_identifier: string;
-  verified: boolean;
-  lifecycle_status: ModelLifecycleStatus;
-  deprecated: boolean;
-  deprecated_at: string | null;
-  deprecated_reason: string | null;
-  deprecated_source: ModelDeprecatedSource | null;
-  replacement_model_id: string | null;
-  model_type: string;
-  catalog_source: string;
-  metadata_json: Record<string, any>;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface AIModelFilter {
-  include_deprecated?: boolean;
-  lifecycle_status?: ModelLifecycleStatus;
-  model_type?: string;
-  provider_id?: string;
-  harness_id?: string;
-}
+import type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+} from "tackle-seeds";
+export type {
+  ModelLifecycleStatus,
+  ModelDeprecatedSource,
+  AIModelRow,
+  AIModelFilter,
+};
 
 export interface AIRoleConfigRow {
   id: string;

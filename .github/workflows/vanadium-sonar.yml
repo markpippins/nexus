@@ -553,6 +553,65 @@ jobs:
           fi
           echo "coverage/nebula.lcov: $(grep -c '^SF:' coverage/nebula.lcov) files"
 
+      - name: Generate tackle-srv coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Hermetic AI config validation and V245 model-deprecation route/DB
+        # suites (in-memory PG Pool mock; no live database).
+        run: |
+          mkdir -p coverage
+          cd typescript/tackle-srv
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/vitest run --maxWorkers=1 \
+            src/__tests__/ai-config-validation.test.ts \
+            src/__tests__/model-deprecation.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/tackle-srv-raw \
+            --coverage.include=src/ai-config-validation.ts \
+            --coverage.include=src/db.ts \
+            --coverage.include=src/routes/ai-config.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/tackle-srv-raw/lcov.info ]; then
+            echo "::error::coverage/tackle-srv-raw/lcov.info missing or empty — Sonar would record no tackle-srv coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/tackle-srv/src/|' \
+            coverage/tackle-srv-raw/lcov.info > coverage/tackle-srv.lcov
+          rm -rf coverage/tackle-srv-raw
+          if ! grep -q '^SF:' coverage/tackle-srv.lcov; then
+            echo "::error::coverage/tackle-srv.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/tackle-srv.lcov: $(grep -c '^SF:' coverage/tackle-srv.lcov) files"
+
+      - name: Generate tackle-mcp coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Hermetic MCP tool/client suite for V245 model deprecation (mocked fetch).
+        run: |
+          mkdir -p coverage
+          cd typescript/tackle-mcp
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/vitest run --maxWorkers=1 \
+            src/__tests__/model-deprecation.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/tackle-mcp-raw \
+            --coverage.include=src/tackle-client.ts \
+            --coverage.include=src/tools.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/tackle-mcp-raw/lcov.info ]; then
+            echo "::error::coverage/tackle-mcp-raw/lcov.info missing or empty — Sonar would record no tackle-mcp coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/tackle-mcp/src/|' \
+            coverage/tackle-mcp-raw/lcov.info > coverage/tackle-mcp.lcov
+          rm -rf coverage/tackle-mcp-raw
+          if ! grep -q '^SF:' coverage/tackle-mcp.lcov; then
+            echo "::error::coverage/tackle-mcp.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/tackle-mcp.lcov: $(grep -c '^SF:' coverage/tackle-mcp.lcov) files"
+
       - name: Test fixture cleanup, seed targeting and filesystem origin policy
         if: steps.sonar-preflight.outputs.ready == 'true'
         run: |
@@ -562,7 +621,8 @@ jobs:
             --include=typescript/nebula-srv/tests/fixture-cleanup.ts \
             --include=typescript/tackle-srv/src/cli-invocation.ts \
             --include=typescript/tackle-srv/src/resolve-auth.ts \
-            node --experimental-strip-types --test bin/tests/sonar-scope.test.mjs
+            --include=typescript/tackle-seeds/model-lifecycle.ts \
+            node --experimental-strip-types --test bin/tests/sonar-scope.test.mjs bin/tests/model-lifecycle.test.mjs
 
       - name: Assemble TypeScript lcov report
         if: steps.sonar-preflight.outputs.ready == 'true'
@@ -572,13 +632,13 @@ jobs:
         # new_coverage for that service, which is the failure this wiring
         # exists to end.
         run: |
-          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/guards/lcov.info; do
+          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/guards/lcov.info; do
             if [ ! -s "$part" ]; then
               echo "::error::$part missing or empty — refusing to scan with partial TypeScript coverage"
               exit 1
             fi
           done
-          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/guards/lcov.info \
+          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/guards/lcov.info \
             > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 
