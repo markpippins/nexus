@@ -102,6 +102,17 @@ describe('agy-cli argv & defaults', () => {
     assert.deepEqual(agyArgs({ model: null, prompt: 'x' }).slice(2, 4), ['--model', AGY_DEFAULT_MODEL])
   })
 
+  test('provider-qualified agy model ids are stripped to bare ids', () => {
+    assert.equal(agyModelFromEnv('google/gemini-4-neon-high'), 'gemini-4-neon-high')
+    assert.equal(agyModelFromEnv('agy/gemini-4-carbon-medium'), 'gemini-4-carbon-medium')
+    assert.equal(agyModelFromEnv('google/agy/gemini-4-neon-high'), 'gemini-4-neon-high')
+    assert.equal(agyModelFromEnv('google/'), AGY_DEFAULT_MODEL)
+    assert.deepEqual(agyArgs({ model: 'google/gemini-4-neon-high', prompt: 'x' }).slice(2, 4), [
+      '--model',
+      'gemini-4-neon-high',
+    ])
+  })
+
   test('buildAgySpawnEnv sets synthetic SSH_CONNECTION on headless Linux without mutating baseEnv', () => {
     const base = {
       PATH: '/usr/bin',
@@ -194,6 +205,17 @@ describe('codex-cli argv & defaults', () => {
     assert.equal(codexModelFromEnv(undefined), CODEX_DEFAULT_MODEL)
     assert.equal(codexModelFromEnv(''), CODEX_DEFAULT_MODEL)
     assert.equal(codexModelFromEnv('  gpt-5.4  '), 'gpt-5.4')
+    assert.equal(codexModelFromEnv('codex/gpt-5.6-luna'), 'gpt-5.6-luna')
+    assert.equal(codexModelFromEnv('openai/gpt-5.6-luna'), 'gpt-5.6-luna')
+    assert.equal(codexModelFromEnv('codex/'), CODEX_DEFAULT_MODEL)
+    assert.deepEqual(codexArgs({ workDir: '/tmp/wd', model: 'codex/gpt-5.6-luna' }).slice(5, 7), [
+      '--model',
+      'gpt-5.6-luna',
+    ])
+    assert.deepEqual(codexArgs({ workDir: '/tmp/wd', model: 'openai/gpt-5.6-luna' }).slice(5, 7), [
+      '--model',
+      'gpt-5.6-luna',
+    ])
 
     assert.equal(codexSandboxFromEnv('read-only'), 'read-only')
     assert.equal(codexSandboxFromEnv('workspace-write'), 'workspace-write')
@@ -231,6 +253,33 @@ describe('harness-model bare vs opencode-prefixed & ladder resolution', () => {
         harnessId: 'harn-codex-cli',
         providerId: 'prov-openai',
         modelIdentifier: 'gpt-5.6-luna',
+        opencodeProviderOverride: 'openai',
+      }),
+      'gpt-5.6-luna',
+    )
+    assert.equal(
+      resolveHarnessModelId({
+        harnessId: 'harn-agy-cli',
+        providerId: 'prov-google',
+        modelIdentifier: 'google/gemini-4-neon-high',
+        opencodeProviderOverride: 'google',
+      }),
+      'gemini-4-neon-high',
+    )
+    assert.equal(
+      resolveHarnessModelId({
+        harnessId: 'harn-codex-cli',
+        providerId: 'prov-codex',
+        modelIdentifier: 'codex/gpt-5.6-luna',
+        opencodeProviderOverride: 'codex',
+      }),
+      'gpt-5.6-luna',
+    )
+    assert.equal(
+      resolveHarnessModelId({
+        harnessId: 'harn-codex-cli',
+        providerId: 'prov-openai',
+        modelIdentifier: 'openai/gpt-5.6-luna',
         opencodeProviderOverride: 'openai',
       }),
       'gpt-5.6-luna',

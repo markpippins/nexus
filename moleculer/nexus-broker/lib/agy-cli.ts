@@ -23,9 +23,21 @@ export interface AgyArgParams {
   prompt: string;
 }
 
-/** AGY_MODEL (or resolved model), trimmed; anything blank keeps AGY_DEFAULT_MODEL. */
+/**
+ * Strip any leading provider prefix from a model id (e.g.
+ * `google/gemini-4-neon-high` → `gemini-4-neon-high`,
+ * `agy/gemini-4-carbon-medium` → `gemini-4-carbon-medium`).
+ * `agy --model` only accepts bare model ids and rejects opencode-qualified ids.
+ */
+export function stripAgyModelPrefix(value: string): string {
+  const trimmed = value.trim();
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+}
+
+/** AGY_MODEL (or resolved model), trimmed and stripped of any provider prefix; blank keeps AGY_DEFAULT_MODEL. */
 export function agyModelFromEnv(value: string | undefined | null): string {
-  const m = (value ?? "").trim();
+  const m = stripAgyModelPrefix(value ?? "");
   return m ? m : AGY_DEFAULT_MODEL;
 }
 

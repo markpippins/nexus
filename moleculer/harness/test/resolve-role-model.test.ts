@@ -80,4 +80,71 @@ describe("moleculer/harness resolveRoleModel — model_status and deprecation ti
       ["old-nvidia-model", "deprecated"],
     ]);
   });
+
+  test("returns bare model_identifier for harn-agy-cli and harn-codex-cli while qualifying harn-opencode", async () => {
+    queryMock.mockResolvedValueOnce({
+      rows: [
+        {
+          priority: 0,
+          model_identifier: "gemini-4-neon-high",
+          model_status: "active",
+          provider_id: "prov-google",
+          provider_name: "Google",
+          provider_type: "google",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"google"}',
+          endpoint_url: null,
+          harness_id: "harn-agy-cli",
+          harness_name: "Agy CLI",
+          invocation_semantics: '{"binary":"agy"}',
+          invocation_mode: "CLI",
+        },
+        {
+          priority: 1,
+          model_identifier: "gpt-5.6-luna",
+          model_status: "active",
+          provider_id: "prov-codex",
+          provider_name: "Codex",
+          provider_type: "codex",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"codex"}',
+          endpoint_url: null,
+          harness_id: "harn-codex-cli",
+          harness_name: "Codex CLI",
+          invocation_semantics: '{"binary":"codex"}',
+          invocation_mode: "CLI",
+        },
+        {
+          priority: 2,
+          model_identifier: "z-ai/glm-5.3-flash",
+          model_status: "active",
+          provider_id: "prov-1783906359513",
+          provider_name: "Nvidia",
+          provider_type: "openai",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"nvidia"}',
+          endpoint_url: null,
+          harness_id: "harn-opencode",
+          harness_name: "OpenCode",
+          invocation_semantics: '{"binary":"opencode"}',
+          invocation_mode: "CLI",
+        },
+      ],
+    });
+
+    const resolved = await resolveRoleModel("dba");
+    expect(resolved).not.toBeNull();
+    expect(resolved?.harness_id).toBe("harn-agy-cli");
+    expect(resolved?.opencode_model_id).toBe("gemini-4-neon-high");
+    expect(resolved?.fallback_models[0]).toMatchObject({
+      harness_id: "harn-codex-cli",
+      model_identifier: "gpt-5.6-luna",
+      opencode_model_id: "gpt-5.6-luna",
+    });
+    expect(resolved?.fallback_models[1]).toMatchObject({
+      harness_id: "harn-opencode",
+      model_identifier: "z-ai/glm-5.3-flash",
+      opencode_model_id: "nvidia/z-ai/glm-5.3-flash",
+    });
+  });
 });

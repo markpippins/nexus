@@ -39,9 +39,20 @@ export interface CodexArgParams {
   persistSession?: boolean;
 }
 
-/** CODEX_MODEL (or resolved model), trimmed; anything blank keeps CODEX_DEFAULT_MODEL. */
+/**
+ * Strip any leading provider prefix from a model id (e.g.
+ * `codex/gpt-5.6-luna` → `gpt-5.6-luna`, `openai/gpt-5.6-luna` → `gpt-5.6-luna`).
+ * `codex exec --model` only accepts bare model ids and rejects opencode-qualified ids.
+ */
+export function stripCodexModelPrefix(value: string): string {
+  const trimmed = value.trim();
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+}
+
+/** CODEX_MODEL (or resolved model), trimmed and stripped of any provider prefix; blank keeps CODEX_DEFAULT_MODEL. */
 export function codexModelFromEnv(value: string | undefined | null): string {
-  const m = (value ?? "").trim();
+  const m = stripCodexModelPrefix(value ?? "");
   return m ? m : CODEX_DEFAULT_MODEL;
 }
 

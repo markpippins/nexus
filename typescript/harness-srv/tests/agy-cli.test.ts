@@ -27,6 +27,7 @@ import {
   agyArgs,
   agyModelFromEnv,
   buildAgySpawnEnv,
+  stripAgyModelPrefix,
 } from "../src/agy-cli";
 import {
   agyErrorMessages,
@@ -97,6 +98,20 @@ console.log("== agyArgs ==");
   eq(agyModelFromEnv(undefined), AGY_DEFAULT_MODEL, "unset AGY_MODEL keeps AGY_DEFAULT_MODEL");
   eq(agyModelFromEnv("  "), AGY_DEFAULT_MODEL, "blank AGY_MODEL keeps AGY_DEFAULT_MODEL");
   eq(agyModelFromEnv(" gemini-4-hydrogen-low "), "gemini-4-hydrogen-low", "AGY_MODEL override is trimmed and honored");
+
+  // Provider-prefix stripping: agy rejects opencode-qualified model ids.
+  eq(stripAgyModelPrefix("google/gemini-4-neon-high"), "gemini-4-neon-high", "stripAgyModelPrefix strips google/ prefix");
+  eq(stripAgyModelPrefix("agy/gemini-4-carbon-medium"), "gemini-4-carbon-medium", "stripAgyModelPrefix strips agy/ prefix");
+  eq(stripAgyModelPrefix("google/agy/gemini-4-neon-high"), "gemini-4-neon-high", "stripAgyModelPrefix strips nested prefixes");
+  eq(stripAgyModelPrefix("gemini-4-neon-high"), "gemini-4-neon-high", "stripAgyModelPrefix preserves bare model id");
+  eq(agyModelFromEnv("google/gemini-4-neon-high"), "gemini-4-neon-high", "agyModelFromEnv strips google/ prefix");
+  eq(agyModelFromEnv("agy/gemini-4-carbon-high"), "gemini-4-carbon-high", "agyModelFromEnv strips agy/ prefix");
+  eq(agyModelFromEnv("google/"), AGY_DEFAULT_MODEL, "trailing slash with empty bare id falls back to AGY_DEFAULT_MODEL");
+  eq(
+    agyArgs({ model: "google/gemini-4-neon-high", prompt: "hi" }).slice(2, 4),
+    ["--model", "gemini-4-neon-high"],
+    "agyArgs strips provider prefix before emitting --model"
+  );
 }
 
 console.log("== buildAgySpawnEnv ==");

@@ -80,7 +80,8 @@ export function opencodeModelId(
 /**
  * Resolve the model value to pass on the wire for a specific harness/binary.
  *
- * Returns bare `modelIdentifier` for `harn-agy-cli`, `harn-codex-cli`, and
+ * Returns bare `modelIdentifier` (stripped of any leading provider prefix for
+ * `harn-agy-cli`/`harn-codex-cli`) for `harn-agy-cli`, `harn-codex-cli`, and
  * `harn-ollama` (or binaries `agy`/`codex`/`ollama`); returns the
  * opencode-prefixed wire id otherwise.
  */
@@ -93,6 +94,14 @@ export function resolveHarnessModelId(params: {
 }): string {
   const { harnessId, binary, providerId, modelIdentifier, opencodeProviderOverride } = params;
   if (usesBareModelIdentifier(harnessId, binary)) {
+    const h = (harnessId ?? "").trim().toLowerCase();
+    const b = (binary ?? "").trim().toLowerCase();
+    if (h === "harn-agy-cli" || h === "harn-codex-cli" || b === "agy" || b === "codex") {
+      const trimmed = modelIdentifier.trim();
+      const slash = trimmed.lastIndexOf("/");
+      const bare = slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+      return bare || trimmed;
+    }
     return modelIdentifier;
   }
   return opencodeModelId(providerId ?? "", modelIdentifier, opencodeProviderOverride);

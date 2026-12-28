@@ -33,7 +33,7 @@ import {
   scanHarnessStream,
   scanOpencodeStream,
 } from "./terminal.js";
-import { agyArgs, agyModelFromEnv } from "./agy-cli.js";
+import { agyArgs, agyModelFromEnv, buildAgySpawnEnv } from "./agy-cli.js";
 import { codexArgs, codexModelFromEnv } from "./codex-cli.js";
 import { ADMISSION_OUTCOME } from "./admission.js";
 import { checkCapacityAdmission, type CapacityAdmissionResult } from "./capacity-admission.js";
@@ -2232,14 +2232,14 @@ async function executeAgy(
   return new Promise((resolve) => {
     const child = spawn(agyBin, cmdArgs, {
       cwd: work_dir,
-      env: {
+      env: buildAgySpawnEnv({
         ...process.env,
         HARNESS_ROLE: role,
         HARNESS_JOB_ID: jobId,
         // The resolved --model is the child's truthful provenance — never the
         // long-lived server's inherited value (2026-11-06 misattribution).
         NEXUS_AGENT_MODEL: agyModel,
-      },
+      }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 

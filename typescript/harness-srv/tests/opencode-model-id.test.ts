@@ -14,7 +14,7 @@
  * Usage: npx tsx tests/opencode-model-id.test.ts
  */
 
-import { opencodeModelId, opencodeProviderFromConfig } from "../src/model";
+import { opencodeModelId, opencodeProviderFromConfig, resolveBundleModelId } from "../src/model";
 
 let passed = 0;
 let failed = 0;
@@ -102,6 +102,30 @@ console.log("== unmapped provider (legacy behavior) ==");
   assert(
     opencodeModelId("", "z-ai/glm-5.2") === "z-ai/z-ai/glm-5.2",
     "empty provider + namespaced → first-segment heuristic"
+  );
+}
+
+console.log("== resolveBundleModelId (CLI bare vs opencode qualified) ==");
+{
+  assert(
+    resolveBundleModelId("harn-agy-cli", "prov-google", "gemini-4-neon-high", "google") === "gemini-4-neon-high",
+    "harn-agy-cli returns bare model_identifier without google/ prefix"
+  );
+  assert(
+    resolveBundleModelId("harn-agy-cli", "prov-google", "google/gemini-4-neon-high", "google") === "gemini-4-neon-high",
+    "harn-agy-cli strips pre-existing provider prefix"
+  );
+  assert(
+    resolveBundleModelId("harn-codex-cli", "prov-codex", "gpt-5.6-luna", "codex") === "gpt-5.6-luna",
+    "harn-codex-cli returns bare model_identifier without codex/ prefix"
+  );
+  assert(
+    resolveBundleModelId("harn-codex-cli", "prov-openai", "openai/gpt-5.6-luna", "openai") === "gpt-5.6-luna",
+    "harn-codex-cli strips pre-existing openai/ prefix"
+  );
+  assert(
+    resolveBundleModelId("harn-opencode", "prov-1783906359513", "z-ai/glm-5.2", "nvidia") === "nvidia/z-ai/glm-5.2",
+    "harn-opencode retains opencode provider qualification"
   );
 }
 
