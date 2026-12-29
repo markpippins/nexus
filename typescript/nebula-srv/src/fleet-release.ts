@@ -444,30 +444,22 @@ export function fleetReleaseHandlers(pool: Pool) {
         return sendError(res, 400, 'validation_failed', 'offset/cursor must be a non-negative integer');
       }
 
-      const conditions: string[] = [];
-      const params: unknown[] = [];
-      if (rawState) {
-        params.push(rawState);
-        conditions.push(`state = $${params.length}`);
-      }
-      if (shaFilter) {
-        params.push(shaFilter);
-        conditions.push(`(desired_sha = $${params.length} OR merged_sha = $${params.length})`);
-      }
-
-      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-      const listParams = [...params, limit, offset];
+      const stateParam = rawState || null;
 
       const [dataRes, countRes] = await Promise.all([
         pool.query(
-          `SELECT * FROM deploy.releases ${where}
+          `SELECT * FROM deploy.releases
+            WHERE ($1::text IS NULL OR state = $1)
+              AND ($2::text IS NULL OR desired_sha = $2 OR merged_sha = $2)
             ORDER BY created_at DESC, release_id DESC
-            LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-          listParams,
+            LIMIT $3 OFFSET $4`,
+          [stateParam, shaFilter, limit, offset],
         ),
         pool.query(
-          `SELECT COUNT(*)::int AS total FROM deploy.releases ${where}`,
-          params,
+          `SELECT COUNT(*)::int AS total FROM deploy.releases
+            WHERE ($1::text IS NULL OR state = $1)
+              AND ($2::text IS NULL OR desired_sha = $2 OR merged_sha = $2)`,
+          [stateParam, shaFilter],
         ),
       ]);
 
@@ -1116,39 +1108,30 @@ export function fleetReleaseHandlers(pool: Pool) {
         return sendError(res, 400, 'validation_failed', 'enabled must be true or false');
       }
 
-      const conditions: string[] = [];
-      const params: unknown[] = [];
+      const serviceParam = serviceFilter || null;
+      const waveParam = waveFilter !== null && waveFilter >= 0 ? waveFilter : null;
+      const enabledParam = enabledFilter;
+      const hostParam = hostFilter || null;
 
-      if (serviceFilter) {
-        params.push(serviceFilter);
-        conditions.push(`ss.service_name = $${params.length}`);
-      }
-      if (waveFilter !== null && waveFilter >= 0) {
-        params.push(waveFilter);
-        conditions.push(`ss.wave = $${params.length}`);
-      }
-      if (enabledFilter !== null) {
-        params.push(enabledFilter);
-        conditions.push(`ss.enabled = $${params.length}`);
-      }
-      if (hostFilter) {
-        params.push(hostFilter);
-        conditions.push(`EXISTS (
-          SELECT 1
-            FROM terrain.service_endpoints ep
-            JOIN terrain.servers ts
-              ON ts.active_flag IS TRUE
-             AND (ts.hostname = ep.host OR ts.ip_address = host(ep.ip) OR ts.ip_address = ep.ip::text)
-           WHERE (ep.instance = ss.service_name OR (ss.unit_name IS NOT NULL AND ep.unit = ss.unit_name))
-             AND (ts.hostname = $${params.length} OR ep.host = $${params.length})
-        )`);
-      }
-
-      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
       const result = await pool.query(
-        `SELECT ss.* FROM deploy.service_specs ss ${where}
+        `SELECT ss.* FROM deploy.service_specs ss
+          WHERE ($1::text IS NULL OR ss.service_name = $1)
+            AND ($2::int IS NULL OR ss.wave = $2)
+            AND ($3::boolean IS NULL OR ss.enabled = $3)
+            AND (
+              $4::text IS NULL
+              OR EXISTS (
+                SELECT 1
+                  FROM terrain.service_endpoints ep
+                  JOIN terrain.servers ts
+                    ON ts.active_flag IS TRUE
+                   AND (ts.hostname = ep.host OR ts.ip_address = host(ep.ip) OR ts.ip_address = ep.ip::text)
+                 WHERE (ep.instance = ss.service_name OR (ss.unit_name IS NOT NULL AND ep.unit = ss.unit_name))
+                   AND (ts.hostname = $4 OR ep.host = $4)
+              )
+            )
           ORDER BY ss.wave ASC, ss.service_name ASC`,
-        params,
+        [serviceParam, waveParam, enabledParam, hostParam],
       );
 
       const items = result.rows.map(formatServiceSpec);
@@ -1684,55 +1667,42 @@ export function fleetReleaseHandlers(pool: Pool) {
         return sendError(res, 400, 'validation_failed', 'offset must be a non-negative integer');
       }
 
-      const conditions: string[] = [];
-      const params: unknown[] = [];
-
-      if (rawReleaseId) {
-        params.push(rawReleaseId);
-        conditions.push(`r.release_id = $${params.length}`);
-      }
-      if (host) {
-        params.push(host);
-        conditions.push(`r.host = $${params.length}`);
-      }
-      if (service) {
-        params.push(service);
-        conditions.push(`r.service = $${params.length}`);
-      }
-      if (rawOutcome) {
-        params.push(rawOutcome);
-        conditions.push(`r.outcome = $${params.length}`);
-      }
-      if (wave !== null && wave >= 0) {
-        params.push(wave);
-        conditions.push(`ss.wave = $${params.length}`);
-      }
-      if (since) {
-        params.push(since);
-        conditions.push(`r.recorded_at >= $${params.length}::timestamptz`);
-      }
-      if (until) {
-        params.push(until);
-        conditions.push(`r.recorded_at <= $${params.length}::timestamptz`);
-      }
-
-      const joinSpec =
-        wave !== null && wave >= 0
-          ? 'JOIN deploy.service_specs ss ON ss.service_name = r.service'
-          : '';
-      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-      const listParams = [...params, limit, offset];
+      const filterParams = [
+        rawReleaseId || null,
+        host || null,
+        service || null,
+        rawOutcome || null,
+        wave !== null && wave >= 0 ? wave : null,
+        since,
+        until,
+      ];
 
       const [dataRes, countRes] = await Promise.all([
         pool.query(
-          `SELECT r.* FROM deploy.receipts r ${joinSpec} ${where}
+          `SELECT r.* FROM deploy.receipts r
+            LEFT JOIN deploy.service_specs ss ON ss.service_name = r.service
+            WHERE ($1::uuid IS NULL OR r.release_id = $1)
+              AND ($2::text IS NULL OR r.host = $2)
+              AND ($3::text IS NULL OR r.service = $3)
+              AND ($4::text IS NULL OR r.outcome = $4)
+              AND ($5::int IS NULL OR ss.wave = $5)
+              AND ($6::timestamptz IS NULL OR r.recorded_at >= $6)
+              AND ($7::timestamptz IS NULL OR r.recorded_at <= $7)
             ORDER BY r.recorded_at DESC, r.attempt DESC, r.receipt_id DESC
-            LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-          listParams,
+            LIMIT $8 OFFSET $9`,
+          [...filterParams, limit, offset],
         ),
         pool.query(
-          `SELECT COUNT(*)::int AS total FROM deploy.receipts r ${joinSpec} ${where}`,
-          params,
+          `SELECT COUNT(*)::int AS total FROM deploy.receipts r
+            LEFT JOIN deploy.service_specs ss ON ss.service_name = r.service
+            WHERE ($1::uuid IS NULL OR r.release_id = $1)
+              AND ($2::text IS NULL OR r.host = $2)
+              AND ($3::text IS NULL OR r.service = $3)
+              AND ($4::text IS NULL OR r.outcome = $4)
+              AND ($5::int IS NULL OR ss.wave = $5)
+              AND ($6::timestamptz IS NULL OR r.recorded_at >= $6)
+              AND ($7::timestamptz IS NULL OR r.recorded_at <= $7)`,
+          filterParams,
         ),
       ]);
 
@@ -1839,27 +1809,21 @@ export function fleetReleaseHandlers(pool: Pool) {
       const formattedRel = formatRelease(rel);
 
       // Query deploy.v_fleet_release_status (filtered by host if requested)
-      const statusParams: unknown[] = [];
-      const statusWhere: string[] = [];
-      if (hostFilter) {
-        statusParams.push(hostFilter);
-        statusWhere.push(`host = $${statusParams.length}`);
-      }
+      const hostParam = hostFilter || null;
       const statusRowsRes = await pool.query(
-        `SELECT * FROM deploy.v_fleet_release_status ${statusWhere.length ? `WHERE ${statusWhere.join(' AND ')}` : ''}
+        `SELECT * FROM deploy.v_fleet_release_status
+          WHERE ($1::text IS NULL OR host = $1)
           ORDER BY wave ASC, host ASC, service ASC`,
-        statusParams,
+        [hostParam],
       );
 
       // Also fetch receipts for this specific release so host/wave state reflects explicit releaseId queries
-      const recParams: unknown[] = [rel.release_id];
-      const recHostClause = hostFilter ? `AND host = $2` : '';
-      if (hostFilter) recParams.push(hostFilter);
       const receiptsRes = await pool.query(
         `SELECT * FROM deploy.receipts
-          WHERE release_id = $1 ${recHostClause}
+          WHERE release_id = $1
+            AND ($2::text IS NULL OR host = $2)
           ORDER BY recorded_at DESC, attempt DESC, receipt_id DESC`,
-        recParams,
+        [rel.release_id, hostParam],
       );
 
       const statusRows = statusRowsRes.rows.filter(

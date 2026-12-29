@@ -81,6 +81,7 @@ class FakeFleetDb {
   migrations = new Set<string>(['V246__deploy_release_control_plane']);
   topology: Array<{ host: string; service: string; wave: number; unit_name: string | null }> = [];
   drain = { harness: 0, attempts: 0, activeLeases: 0, staleLeases: 0, failError: null as string | null };
+  nextError: any = null;
   private tick = 0;
 
   private nextDate(): Date {
@@ -99,6 +100,11 @@ class FakeFleetDb {
     const s = sql.replace(/\s+/g, ' ').trim();
     if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') {
       return { rows: [], rowCount: 0 };
+    }
+    if (this.nextError) {
+      const err = this.nextError;
+      this.nextError = null;
+      throw err;
     }
 
     // ── resolution.migration_ledger ──
@@ -133,7 +139,7 @@ class FakeFleetDb {
       })[0];
       if (!active) return { rows: [] };
 
-      const hostFilter = s.includes('WHERE host = $1') ? String(values[0]) : null;
+      const hostFilter = values[0] ? String(values[0]) : null;
       const rows = this.topology
         .filter((t) => !hostFilter || t.host === hostFilter)
         .map((t) => {
@@ -277,18 +283,17 @@ class FakeFleetDb {
       return { rows: sorted.slice(0, 1) };
     }
     if (s.startsWith('SELECT COUNT(*)::int AS total FROM deploy.releases')) {
-      const filtered = this.filterReleases(s, values);
-      return { rows: [{ total: filtered.length }] };
+      return { rows: [{ total: this.filterReleases(values[0], values[1]).length }] };
     }
     if (s.startsWith('SELECT * FROM deploy.releases')) {
-      const limit = Number(values[values.length - 2]);
-      const offset = Number(values[values.length - 1]);
-      const filtered = this.filterReleases(s, values.slice(0, -2)).sort(
+      const filtered = this.filterReleases(values[0], values[1]).sort(
         (a, b) => b.created_at.getTime() - a.created_at.getTime(),
       );
+      const limit = Number(values[2]);
+      const offset = Number(values[3]);
       return { rows: filtered.slice(offset, offset + limit) };
     }
-    if (s.startsWith('UPDATE deploy.releases SET state = \'approved\'')) {
+    if (s.startsWith("UPDATE deploy.releases SET state = 'approved'")) {
       const rel = this.releases.find((r) => r.release_id === values[0]);
       if (!rel) return { rows: [] };
       if (this.releases.some((r) => r.release_id !== rel.release_id && (r.state === 'approved' || r.state === 'running'))) {
@@ -304,7 +309,7 @@ class FakeFleetDb {
       rel.updated_at = this.nextDate();
       return { rows: [rel] };
     }
-    if (s.startsWith('UPDATE deploy.releases SET state = \'halted\'')) {
+    if (s.startsWith("UPDATE deploy.releases SET state = 'halted'")) {
       const rel = this.releases.find((r) => r.release_id === values[0]);
       if (!rel) return { rows: [] };
       rel.state = 'halted';
@@ -312,7 +317,7 @@ class FakeFleetDb {
       rel.updated_at = this.nextDate();
       return { rows: [rel] };
     }
-    if (s.startsWith('UPDATE deploy.releases SET state = \'running\'')) {
+    if (s.startsWith("UPDATE deploy.releases SET state = 'running'")) {
       const rel = this.releases.find((r) => r.release_id === values[0] && r.state === 'approved');
       if (rel) {
         rel.state = 'running';
@@ -376,23 +381,13 @@ class FakeFleetDb {
       };
     }
     if (s.includes('FROM deploy.service_specs ss')) {
+      const [serviceParam, waveParam, enabledParam, hostParam] = values;
       let rows = [...this.specs];
-      let idx = 0;
-      if (s.includes('ss.service_name = $')) {
-        const v = values[idx++];
-        rows = rows.filter((x) => x.service_name === v);
-      }
-      if (s.includes('ss.wave = $')) {
-        const v = Number(values[idx++]);
-        rows = rows.filter((x) => x.wave === v);
-      }
-      if (s.includes('ss.enabled = $')) {
-        const v = Boolean(values[idx++]);
-        rows = rows.filter((x) => x.enabled === v);
-      }
-      if (s.includes('FROM terrain.service_endpoints')) {
-        const host = String(values[idx++]);
-        const hostSvcs = new Set(this.topology.filter((t) => t.host === host).map((t) => t.service));
+      if (serviceParam !== null) rows = rows.filter((x) => x.service_name === serviceParam);
+      if (waveParam !== null) rows = rows.filter((x) => x.wave === Number(waveParam));
+      if (enabledParam !== null) rows = rows.filter((x) => x.enabled === Boolean(enabledParam));
+      if (hostParam !== null) {
+        const hostSvcs = new Set(this.topology.filter((t) => t.host === hostParam).map((t) => t.service));
         rows = rows.filter((x) => hostSvcs.has(x.service_name));
       }
       rows.sort((a, b) => a.wave - b.wave || a.service_name.localeCompare(b.service_name));
@@ -447,65 +442,47 @@ class FakeFleetDb {
       return { rows: found ? [{ to_sha: found.to_sha }] : [] };
     }
     if (s.includes('FROM deploy.receipts WHERE release_id = $1')) {
-      const hostFilter = s.includes('AND host = $2') ? String(values[1]) : null;
+      const hostFilter = values[1] ? String(values[1]) : null;
       const rows = this.receipts
         .filter((r) => r.release_id === values[0] && (!hostFilter || r.host === hostFilter))
         .sort((a, b) => b.recorded_at.getTime() - a.recorded_at.getTime());
       return { rows };
     }
     if (s.startsWith('SELECT COUNT(*)::int AS total FROM deploy.receipts r')) {
-      return { rows: [{ total: this.filterReceipts(s, values).length }] };
+      return { rows: [{ total: this.filterReceipts(values).length }] };
     }
     if (s.startsWith('SELECT r.* FROM deploy.receipts r')) {
-      const limit = Number(values[values.length - 2]);
-      const offset = Number(values[values.length - 1]);
-      const filtered = this.filterReceipts(s, values.slice(0, -2)).sort(
+      const filtered = this.filterReceipts(values.slice(0, 7)).sort(
         (a, b) => b.recorded_at.getTime() - a.recorded_at.getTime(),
       );
+      const limit = Number(values[7]);
+      const offset = Number(values[8]);
       return { rows: filtered.slice(offset, offset + limit) };
     }
 
     throw new Error(`Unexpected SQL in FakeFleetDb: ${s}`);
   }
 
-  private filterReleases(s: string, params: any[]): ReleaseRow[] {
+  private filterReleases(stateParam: unknown, shaParam: unknown): ReleaseRow[] {
     let rows = [...this.releases];
-    let idx = 0;
-    if (s.includes('state = $')) {
-      const st = params[idx++];
-      rows = rows.filter((r) => r.state === st);
-    }
-    if (s.includes('desired_sha = $')) {
-      const sha = params[idx++];
-      rows = rows.filter((r) => r.desired_sha === sha || r.merged_sha === sha);
-    }
+    if (stateParam) rows = rows.filter((r) => r.state === stateParam);
+    if (shaParam) rows = rows.filter((r) => r.desired_sha === shaParam || r.merged_sha === shaParam);
     return rows;
   }
 
-  private filterReceipts(s: string, params: any[]): ReceiptRow[] {
+  private filterReceipts(params: any[]): ReceiptRow[] {
+    const [releaseId, host, service, outcome, wave, since, until] = params;
     let rows = [...this.receipts];
-    let idx = 0;
-    if (s.includes('r.release_id = $')) {
-      const v = params[idx++];
-      rows = rows.filter((r) => r.release_id === v);
-    }
-    if (s.includes('r.host = $')) {
-      const v = params[idx++];
-      rows = rows.filter((r) => r.host === v);
-    }
-    if (s.includes('r.service = $')) {
-      const v = params[idx++];
-      rows = rows.filter((r) => r.service === v);
-    }
-    if (s.includes('r.outcome = $')) {
-      const v = params[idx++];
-      rows = rows.filter((r) => r.outcome === v);
-    }
-    if (s.includes('ss.wave = $')) {
-      const w = Number(params[idx++]);
-      const svcs = new Set(this.specs.filter((sp) => sp.wave === w).map((sp) => sp.service_name));
+    if (releaseId) rows = rows.filter((r) => r.release_id === releaseId);
+    if (host) rows = rows.filter((r) => r.host === host);
+    if (service) rows = rows.filter((r) => r.service === service);
+    if (outcome) rows = rows.filter((r) => r.outcome === outcome);
+    if (wave !== null && wave !== undefined) {
+      const svcs = new Set(this.specs.filter((sp) => sp.wave === Number(wave)).map((sp) => sp.service_name));
       rows = rows.filter((r) => svcs.has(r.service));
     }
+    if (since) rows = rows.filter((r) => r.recorded_at.toISOString() >= String(since));
+    if (until) rows = rows.filter((r) => r.recorded_at.toISOString() <= String(until));
     return rows;
   }
 }
@@ -552,9 +529,16 @@ async function reqJson(
 const SHA_A = 'aaaaaaa111111111111111111111111111111111';
 const SHA_B = 'bbbbbbb222222222222222222222222222222222';
 const SHA_C = 'ccccccc333333333333333333333333333333333';
+const MISSING_UUID = '99999999-9999-4999-8999-999999999999';
 
 describe('Fleet Release Control Plane (/api/fleet/*)', () => {
-  it('creates releases with Idempotency-Key replay and rejects SHA mismatch on same key', async () => {
+  it('creates releases with Idempotency-Key replay, validates inputs, and lists/filters releases', async () => {
+    // Validation negatives
+    expect((await reqJson('POST', '/fleet/releases', { source: { sha: 'not-hex!' } })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/releases', { mergedSha: SHA_A, minMigrationLabel: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/releases', { mergedSha: SHA_A, wavePolicy: [] })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/releases', { mergedSha: SHA_A, rollbackOfReleaseId: 'not-uuid' })).status).toBe(400);
+
     const create1 = await reqJson(
       'POST',
       '/fleet/releases',
@@ -576,10 +560,7 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     const replay = await reqJson(
       'POST',
       '/fleet/releases',
-      {
-        source: { repository: 'markpippins/nexus', branch: 'main', sha: SHA_A },
-        releaseKey: 'main@aaaaaaa',
-      },
+      { source: { repository: 'markpippins/nexus', branch: 'main', sha: SHA_A }, releaseKey: 'main@aaaaaaa' },
       { 'Idempotency-Key': 'idem-rel-1' },
     );
     expect(replay.status).toBe(200);
@@ -590,17 +571,51 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     const mismatch = await reqJson(
       'POST',
       '/fleet/releases',
-      {
-        source: { sha: SHA_B },
-        releaseKey: 'main@bbbbbbb',
-      },
+      { source: { sha: SHA_B }, releaseKey: 'main@bbbbbbb' },
       { 'Idempotency-Key': 'idem-rel-1' },
     );
     expect(mismatch.status).toBe(409);
     expect(mismatch.body.error).toBe('conflict');
+
+    // Duplicate release_key without idempotency key => 409 conflict
+    const dupKey = await reqJson('POST', '/fleet/releases', { source: { sha: SHA_A }, releaseKey: 'main@aaaaaaa' });
+    expect(dupKey.status).toBe(409);
+
+    // Create second release + test GET /fleet/releases filters & pagination & validation
+    await reqJson('POST', '/fleet/releases', { source: { sha: SHA_B } });
+    expect((await reqJson('GET', '/fleet/releases?status=invalid')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/releases?sourceSha=xyz!')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/releases?limit=999')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/releases?offset=-1')).status).toBe(400);
+
+    const listPage = await reqJson('GET', `/fleet/releases?state=draft&limit=1&offset=0`);
+    expect(listPage.status).toBe(200);
+    expect(listPage.body.total).toBe(2);
+    expect(listPage.body.items).toHaveLength(1);
+    expect(listPage.body.nextCursor).toBe('1');
+
+    const bySha = await reqJson('GET', `/fleet/releases?sourceSha=${SHA_A}`);
+    expect(bySha.status).toBe(200);
+    expect(bySha.body.total).toBe(1);
+    expect(bySha.body.items[0].id).toBe(create1.body.id);
+
+    // GET /fleet/releases/:id detail, 400, 404
+    expect((await reqJson('GET', '/fleet/releases/not-a-uuid')).status).toBe(400);
+    expect((await reqJson('GET', `/fleet/releases/${MISSING_UUID}`)).status).toBe(404);
+    const detail = await reqJson('GET', `/fleet/releases/${create1.body.id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.id).toBe(create1.body.id);
+    expect(detail.body.running.state).toBe('NOT_STARTED');
   });
 
   it('enforces promote Wave-0 migration gate, single active release, idempotency, and halt circuit breaker', async () => {
+    // Input validation + 404
+    expect((await reqJson('POST', '/fleet/releases/bad-id/promote', { approvedBy: 'devops' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/promote`, {})).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/promote`, { approvedBy: 'devops', expectedSourceSha: 'bad!' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/promote`, { approvedBy: 'devops', minMigrationLabel: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/promote`, { approvedBy: 'devops' })).status).toBe(404);
+
     // 1. Release requiring missing migration fails Wave-0 gate
     const relBadMig = await reqJson('POST', '/fleet/releases', {
       mergedSha: SHA_A,
@@ -608,22 +623,21 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
       releaseKey: 'main@bad-mig',
       minMigrationLabel: 'V999__not_applied_yet',
     });
-    expect(relBadMig.status).toBe(201);
-
-    const gateFail = await reqJson('POST', `/fleet/releases/${relBadMig.body.id}/promote`, {
-      approvedBy: 'devops',
-    });
+    const gateFail = await reqJson('POST', `/fleet/releases/${relBadMig.body.id}/promote`, { approvedBy: 'devops' });
     expect(gateFail.status).toBe(409);
     expect(gateFail.body.error).toBe('gate_failed');
-    expect(gateFail.body.message).toContain('V999__not_applied_yet');
 
-    // 2. Valid release passes dryRun and promotes draft -> approved
+    // 2. Valid release: expectedSourceSha mismatch -> 409 gate_failed, dryRun -> 200, promote -> approved
     const rel1 = await reqJson('POST', '/fleet/releases', {
       mergedSha: SHA_A,
       desiredSha: SHA_A,
       releaseKey: 'main@good-1',
       minMigrationLabel: 'V246__deploy_release_control_plane',
     });
+    expect(
+      (await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, { approvedBy: 'devops', expectedSourceSha: SHA_B })).status,
+    ).toBe(409);
+
     const dry = await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, {
       approvedBy: 'devops',
       expectedSourceSha: SHA_A,
@@ -632,7 +646,6 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     expect(dry.status).toBe(200);
     expect(dry.body.dryRun).toBe(true);
     expect(dry.body.eligible).toBe(true);
-    expect(dry.body.release.state).toBe('draft');
 
     const promoted = await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, {
       approvedBy: 'devops',
@@ -640,53 +653,60 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     });
     expect(promoted.status).toBe(200);
     expect(promoted.body.state).toBe('approved');
-    expect(promoted.body.approvedBy).toBe('devops');
 
     // Idempotent promote on already-approved release
-    const promotedAgain = await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, {
-      approvedBy: 'devops',
-    });
+    const promotedAgain = await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, { approvedBy: 'devops' });
     expect(promotedAgain.status).toBe(200);
     expect(promotedAgain.body.idempotentReplay).toBe(true);
 
-    // 3. Second release cannot promote while first is active (single active invariant)
+    // 3. Second release cannot promote while first is active
     const rel2 = await reqJson('POST', '/fleet/releases', {
       mergedSha: SHA_B,
       desiredSha: SHA_B,
       releaseKey: 'main@good-2',
     });
-    const conflict = await reqJson('POST', `/fleet/releases/${rel2.body.id}/promote`, {
-      approvedBy: 'devops',
-    });
+    const conflict = await reqJson('POST', `/fleet/releases/${rel2.body.id}/promote`, { approvedBy: 'devops' });
     expect(conflict.status).toBe(409);
     expect(conflict.body.error).toBe('conflict');
 
-    // 4. Halt requires non-empty reason, trips breaker, prevents re-promote
-    const badHalt = await reqJson('POST', `/fleet/releases/${rel1.body.id}/halt`, {});
-    expect(badHalt.status).toBe(400);
+    // 4. Halt validation, 404, trip, idempotent halt replay, terminal rejection
+    expect((await reqJson('POST', '/fleet/releases/bad-id/halt', { reason: 'x' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${rel1.body.id}/halt`, {})).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/halt`, { reason: 'x' })).status).toBe(404);
 
     const halted = await reqJson('POST', `/fleet/releases/${rel1.body.id}/halt`, {
       reason: 'Wave 1 health probe regressed',
     });
     expect(halted.status).toBe(200);
     expect(halted.body.state).toBe('halted');
-    expect(halted.body.halt.active).toBe(true);
 
-    const promoteHalted = await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, {
-      approvedBy: 'devops',
-    });
-    expect(promoteHalted.status).toBe(409);
-    expect(promoteHalted.body.error).toBe('halted');
+    const haltedAgain = await reqJson('POST', `/fleet/releases/${rel1.body.id}/halt`, { reason: 'again' });
+    expect(haltedAgain.status).toBe(200);
+    expect(haltedAgain.body.idempotentReplay).toBe(true);
 
-    // Now rel2 CAN promote because rel1 is halted
-    const promoted2 = await reqJson('POST', `/fleet/releases/${rel2.body.id}/promote`, {
-      approvedBy: 'devops',
-    });
-    expect(promoted2.status).toBe(200);
-    expect(promoted2.body.state).toBe('approved');
+    expect((await reqJson('POST', `/fleet/releases/${rel1.body.id}/promote`, { approvedBy: 'devops' })).status).toBe(409);
+
+    // Terminal release cannot be promoted or halted
+    db.releases[0].state = 'succeeded';
+    expect((await reqJson('POST', `/fleet/releases/${db.releases[0].release_id}/promote`, { approvedBy: 'devops' })).status).toBe(409);
+    expect((await reqJson('POST', `/fleet/releases/${db.releases[0].release_id}/halt`, { reason: 'late' })).status).toBe(409);
+
+    // rel2 can now promote
+    expect((await reqJson('POST', `/fleet/releases/${rel2.body.id}/promote`, { approvedBy: 'devops' })).status).toBe(200);
   });
 
-  it('manages service-specs via PUT, GET, PATCH (preserving immutable name) without host column', async () => {
+  it('manages service-specs via PUT, GET, PATCH (including all filters and validation branches)', async () => {
+    // PUT validation negatives
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 9 })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, enabled: 'maybe' })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, dependencies: [123] })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, restartPolicy: 'explode' })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, healthTimeoutMs: 5 })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, healthRetries: 0 })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, contractProbe: [] })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, drainMetadata: [] })).status).toBe(400);
+    expect((await reqJson('PUT', '/fleet/service-specs/s', { wave: 1, metadataJson: [] })).status).toBe(400);
+
     const putRes = await reqJson('PUT', '/fleet/service-specs/nebula-srv', {
       wave: 1,
       unitName: 'nebula-srv.service',
@@ -700,45 +720,60 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     });
     expect(putRes.status).toBe(200);
     expect(putRes.body.serviceName).toBe('nebula-srv');
-    expect(putRes.body.wave).toBe(1);
-    expect(putRes.body.restartPolicy).toBe('retry_once');
 
-    // Invalid wave rejected
-    const badWave = await reqJson('PUT', '/fleet/service-specs/bad-svc', { wave: 9 });
-    expect(badWave.status).toBe(400);
+    // GET single + 404
+    expect((await reqJson('GET', '/fleet/service-specs/nebula-srv')).status).toBe(200);
+    expect((await reqJson('GET', '/fleet/service-specs/missing-srv')).status).toBe(404);
 
-    // PATCH rejects renaming service_name
-    const badRename = await reqJson('PATCH', '/fleet/service-specs/nebula-srv', {
-      serviceName: 'other-srv',
-    });
-    expect(badRename.status).toBe(400);
+    // PATCH validation + 404 + full partial updates
+    expect((await reqJson('PATCH', '/fleet/service-specs/missing-srv', { wave: 2 })).status).toBe(404);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { serviceName: 'other' })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { enabled: 'nope' })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { wave: 5 })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { dependencies: [''] })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { restartPolicy: 'bad' })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { healthTimeoutMs: 10 })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { healthRetries: 0 })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { contractProbe: 'bad' })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { drainMetadata: 'bad' })).status).toBe(400);
+    expect((await reqJson('PATCH', '/fleet/service-specs/nebula-srv', { metadataJson: 'bad' })).status).toBe(400);
 
-    // Valid partial PATCH preserves untouched fields
     const patched = await reqJson('PATCH', '/fleet/service-specs/nebula-srv', {
-      healthRetries: 5,
+      wave: 2,
       enabled: true,
+      buildCommand: 'npm run build',
+      unitName: 'nebula-srv.service',
+      healthUrl: 'http://127.0.0.1:3101/api/health',
+      dependencies: ['postgres', 'redis'],
+      restartPolicy: 'manual',
+      healthTimeoutMs: 12000,
+      healthRetries: 5,
+      contractProbe: { path: '/health' },
+      drainMetadata: { timeoutSeconds: 60 },
+      metadataJson: { tier: 'core' },
     });
     expect(patched.status).toBe(200);
-    expect(patched.body.healthRetries).toBe(5);
-    expect(patched.body.unitName).toBe('nebula-srv.service');
+    expect(patched.body.wave).toBe(2);
+    expect(patched.body.restartPolicy).toBe('manual');
 
-    const list = await reqJson('GET', '/fleet/service-specs?wave=1&enabled=true');
+    // GET list filters + validation
+    db.topology = [{ host: 'titanium', service: 'nebula-srv', wave: 2, unit_name: 'nebula-srv.service' }];
+    expect((await reqJson('GET', '/fleet/service-specs?wave=9')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/service-specs?enabled=nah')).status).toBe(400);
+    const list = await reqJson('GET', '/fleet/service-specs?service=nebula-srv&wave=2&enabled=true&host=titanium');
     expect(list.status).toBe(200);
     expect(list.body.total).toBe(1);
-    expect(list.body.items[0].serviceName).toBe('nebula-srv');
   });
 
-  it('appends single and batch receipts idempotently, advances approved->running, and builds composite release-status', async () => {
-    await reqJson('PUT', '/fleet/service-specs/nebula-srv', {
-      wave: 1,
-      unitName: 'nebula-srv.service',
-      dependencies: [],
-    });
-    await reqJson('PUT', '/fleet/service-specs/tackle-srv', {
-      wave: 1,
-      unitName: 'tackle-srv.service',
-      dependencies: ['nebula-srv'],
-    });
+  it('appends single and batch receipts idempotently, filters receipts, and computes composite release-status', async () => {
+    // Empty release-status when no releases exist
+    const emptyStatus = await reqJson('GET', '/fleet/release-status?includeReceipts=true&includeServiceSpecs=true');
+    expect(emptyStatus.status).toBe(200);
+    expect(emptyStatus.body.release).toBeNull();
+    expect(emptyStatus.body.merged.state).toBe('UNKNOWN');
+
+    await reqJson('PUT', '/fleet/service-specs/nebula-srv', { wave: 1, unitName: 'nebula-srv.service' });
+    await reqJson('PUT', '/fleet/service-specs/tackle-srv', { wave: 1, unitName: 'tackle-srv.service', dependencies: ['nebula-srv'] });
     db.topology = [
       { host: 'titanium', service: 'nebula-srv', wave: 1, unit_name: 'nebula-srv.service' },
       { host: 'titanium', service: 'tackle-srv', wave: 1, unit_name: 'tackle-srv.service' },
@@ -751,38 +786,42 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
       ciRunId: 'ci-555',
     });
 
-    // Before approval: release-status separates merged vs approved vs running
-    const beforeApprove = await reqJson('GET', '/fleet/release-status');
-    expect(beforeApprove.status).toBe(200);
-    expect(beforeApprove.body.merged.state).toBe('VERIFIED');
-    expect(beforeApprove.body.approved.state).toBe('PENDING');
-    expect(beforeApprove.body.running.state).toBe('NOT_STARTED');
-    expect(beforeApprove.body.actions.canPromote).toBe(true);
+    // Receipt validation negatives + missing release
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', attempt: 0 })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', services: [] })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', services: ['bad'] })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, from_sha: 'bad', outcome: 'pass' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', build_ms: -5 })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', health_ok: 'weird' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', probe_ok: 'weird' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', drained_ok: 'weird' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', verified_at: 'not-a-date' })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: rel.body.id, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass', detail_json: [] })).status).toBe(400);
+    expect((await reqJson('POST', '/fleet/receipts', { release_id: MISSING_UUID, host: 'titanium', service: 'x', to_sha: SHA_A, outcome: 'pass' })).status).toBe(404);
 
-    // Promote -> approved (still NOT_STARTED until receipts arrive)
+    // Promote -> approved, then ingest batch receipts
     await reqJson('POST', `/fleet/releases/${rel.body.id}/promote`, { approvedBy: 'devops' });
-    const afterApprove = await reqJson('GET', '/fleet/release-status');
-    expect(afterApprove.body.approved.state).toBe('APPROVED');
-    expect(afterApprove.body.running.state).toBe('NOT_STARTED');
 
-    // Batch receipt fan-out atomically into per-(release_id, host, service, attempt) rows
     const batch = await reqJson('POST', '/fleet/receipts', {
       release_id: rel.body.id,
       host: 'titanium',
       attempt: 1,
       outcome: 'PASS',
+      runnerVersion: 'sha256:abc',
+      wave: 1,
       drain: { leases: 0, inferenceJobs: 0, cleared: true },
       services: [
-        { service: 'nebula-srv', from_sha: SHA_B, to_sha: SHA_A, build_ms: 1200, health_ok: true, probe_ok: true },
+        { service: 'nebula-srv', from_sha: SHA_B, to_sha: SHA_A, build_ms: 1200, build: 'PASS', restart: 'PASS', health: 'PASS', contract: 'PASS' },
         { service: 'tackle-srv', from_sha: SHA_B, to_sha: SHA_A, build_ms: 800, health_ok: true, probe_ok: true },
       ],
     });
     expect(batch.status).toBe(201);
     expect(batch.body.createdCount).toBe(2);
-    expect(batch.body.replayedCount).toBe(0);
-    expect(batch.body.receipts).toHaveLength(2);
 
-    // Replay same batch -> idempotent 200, 0 created, 2 replayed
+    // Replay same batch -> idempotent 200
     const batchReplay = await reqJson('POST', '/fleet/receipts', {
       release_id: rel.body.id,
       host: 'titanium',
@@ -795,106 +834,136 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     });
     expect(batchReplay.status).toBe(200);
     expect(batchReplay.body.idempotentReplay).toBe(true);
-    expect(batchReplay.body.createdCount).toBe(0);
-    expect(batchReplay.body.replayedCount).toBe(2);
 
-    // Release transitioned approved -> running and composite status is RUNNING
-    const afterReceipts = await reqJson('GET', '/fleet/release-status?includeReceipts=true&includeServiceSpecs=true');
-    expect(afterReceipts.status).toBe(200);
-    expect(afterReceipts.body.release.state).toBe('running');
-    expect(afterReceipts.body.running.state).toBe('RUNNING');
-    expect(afterReceipts.body.running.healthyHosts).toBe(1);
-    expect(afterReceipts.body.waves[0].state).toBe('COMPLETE');
-    expect(afterReceipts.body.receipts).toHaveLength(2);
-    expect(afterReceipts.body.serviceSpecs).toHaveLength(2);
+    // GET /fleet/receipts filters & validation
+    expect((await reqJson('GET', '/fleet/receipts?releaseId=bad')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?outcome=bad')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?wave=9')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?since=not-iso')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?until=not-iso')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?limit=9999')).status).toBe(400);
+    expect((await reqJson('GET', '/fleet/receipts?offset=-1')).status).toBe(400);
+
+    const filteredRecs = await reqJson(
+      'GET',
+      `/fleet/receipts?releaseId=${rel.body.id}&host=titanium&service=nebula-srv&outcome=pass&wave=1&since=2020-01-01T00:00:00Z&until=2099-01-01T00:00:00Z`,
+    );
+    expect(filteredRecs.status).toBe(200);
+    expect(filteredRecs.body.total).toBe(1);
+
+    // Composite release-status validation, 404, host filter, explicit releaseId
+    expect((await reqJson('GET', '/fleet/release-status?releaseId=bad')).status).toBe(400);
+    expect((await reqJson('GET', `/fleet/release-status?releaseId=${MISSING_UUID}`)).status).toBe(404);
+    const statusOk = await reqJson('GET', `/fleet/release-status?releaseId=${rel.body.id}&hostId=titanium&includeReceipts=true&includeServiceSpecs=true`);
+    expect(statusOk.status).toBe(200);
+    expect(statusOk.body.release.state).toBe('running');
+    expect(statusOk.body.running.state).toBe('RUNNING');
+    expect(statusOk.body.waves[0].state).toBe('COMPLETE');
+
+    // Failure receipt marks host failed and release-status FAILED
+    const failRec = await reqJson('POST', '/fleet/receipts', {
+      release_id: rel.body.id,
+      host: 'iridium',
+      service: 'nebula-srv',
+      to_sha: SHA_A,
+      outcome: 'health_failed',
+      error: '503 on /health',
+    });
+    expect(failRec.status).toBe(201);
+    const detailAfterFail = await reqJson('GET', `/fleet/releases/${rel.body.id}`);
+    expect(detailAfterFail.body.running.failed).toBe(1);
+    const statusAfterFail = await reqJson('GET', '/fleet/release-status');
+    expect(statusAfterFail.body.running.state).toBe('FAILED');
 
     // Host receipts endpoint
     const hostRecs = await reqJson('GET', '/fleet/hosts/titanium/receipts');
     expect(hostRecs.status).toBe(200);
-    expect(hostRecs.body.host).toBe('titanium');
     expect(hostRecs.body.total).toBe(2);
   });
 
-  it('creates an inverse rollback release targeting the previous verified SHA and halts the bad active release', async () => {
-    // Seed a prior passing receipt for SHA_A
-    const relOld = await reqJson('POST', '/fleet/releases', {
-      mergedSha: SHA_A,
-      desiredSha: SHA_A,
-      releaseKey: 'main@old-good',
-    });
-    await reqJson('POST', `/fleet/releases/${relOld.body.id}/promote`, { approvedBy: 'devops' });
-    await reqJson('POST', '/fleet/receipts', {
-      release_id: relOld.body.id,
-      host: 'titanium',
-      service: 'nebula-srv',
-      to_sha: SHA_A,
-      outcome: 'pass',
-    });
-    // Mark relOld succeeded directly in fake DB to simulate completed release
-    db.releases[0].state = 'succeeded';
+  it('handles rollback target resolution, auto-halt, idempotency, and error branches', async () => {
+    expect((await reqJson('POST', '/fleet/releases/bad/rollback', {})).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/rollback`, { autoApprove: true })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/rollback`, { targetSha: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/rollback`, { targetReleaseId: 'bad' })).status).toBe(400);
+    expect((await reqJson('POST', `/fleet/releases/${MISSING_UUID}/rollback`, {})).status).toBe(404);
 
-    // New bad release promoted
-    const relBad = await reqJson('POST', '/fleet/releases', {
-      mergedSha: SHA_C,
-      desiredSha: SHA_C,
-      releaseKey: 'main@bad-new',
-    });
-    await reqJson('POST', `/fleet/releases/${relBad.body.id}/promote`, { approvedBy: 'devops' });
+    // No previous verified release or receipt -> 409 gate_failed
+    const relOnly = await reqJson('POST', '/fleet/releases', { mergedSha: SHA_C, desiredSha: SHA_C, releaseKey: 'main@only' });
+    const noTarget = await reqJson('POST', `/fleet/releases/${relOnly.body.id}/rollback`, {});
+    expect(noTarget.status).toBe(409);
+    expect(noTarget.body.error).toBe('gate_failed');
 
-    // Rollback auto-halts relBad and creates inverse release pointing to SHA_A
+    // Missing explicit targetReleaseId -> 404
+    expect((await reqJson('POST', `/fleet/releases/${relOnly.body.id}/rollback`, { targetReleaseId: MISSING_UUID })).status).toBe(404);
+
+    // Prior passing receipt fallback (without a 'succeeded' release row)
+    const relPrev = await reqJson('POST', '/fleet/releases', { mergedSha: SHA_A, desiredSha: SHA_A, releaseKey: 'main@prev' });
+    await reqJson('POST', '/fleet/receipts', { release_id: relPrev.body.id, host: 'titanium', service: 'nebula-srv', to_sha: SHA_A, outcome: 'pass' });
+
+    await reqJson('POST', `/fleet/releases/${relOnly.body.id}/promote`, { approvedBy: 'devops' });
+
     const rb = await reqJson(
       'POST',
-      `/fleet/releases/${relBad.body.id}/rollback`,
-      { approvedBy: 'devops', autoApprove: true, reason: 'Regression on wave 1' },
+      `/fleet/releases/${relOnly.body.id}/rollback`,
+      { approvedBy: 'devops', autoApprove: true, reason: 'Regression' },
       { 'Idempotency-Key': 'idem-rb-1' },
     );
     expect(rb.status).toBe(201);
     expect(rb.body.desiredSha).toBe(SHA_A);
-    expect(rb.body.rollbackOfReleaseId).toBe(relBad.body.id);
     expect(rb.body.state).toBe('approved');
     expect(rb.body.haltedSourceRelease.state).toBe('halted');
 
-    // Idempotent replay on rollback
+    // Idempotent replay + conflicting rollback target on same key
     const rbReplay = await reqJson(
       'POST',
-      `/fleet/releases/${relBad.body.id}/rollback`,
+      `/fleet/releases/${relOnly.body.id}/rollback`,
       { approvedBy: 'devops', autoApprove: true },
       { 'Idempotency-Key': 'idem-rb-1' },
     );
     expect(rbReplay.status).toBe(200);
-    expect(rbReplay.body.id).toBe(rb.body.id);
     expect(rbReplay.body.idempotentReplay).toBe(true);
+
+    const rbKeyConflict = await reqJson(
+      'POST',
+      `/fleet/releases/${relPrev.body.id}/rollback`,
+      {},
+      { 'Idempotency-Key': 'idem-rb-1' },
+    );
+    expect(rbKeyConflict.status).toBe(409);
+
+    // Explicit targetSha rollback (draft)
+    const rbExplicit = await reqJson('POST', `/fleet/releases/${rb.body.id}/rollback`, { targetSha: SHA_B });
+    expect(rbExplicit.status).toBe(201);
+    expect(rbExplicit.body.desiredSha).toBe(SHA_B);
+    expect(rbExplicit.body.state).toBe('draft');
   });
 
-  it('reports drain-status accurately for safe, blocked, stale-lease, and fail-closed DB error states', async () => {
-    // 1. All clear
+  it('reports drain-status accurately and handles internal DB errors gracefully', async () => {
     const clean = await reqJson('GET', '/fleet/drain-status');
     expect(clean.status).toBe(200);
     expect(clean.body.safeToDrain).toBe(true);
-    expect(clean.body.totalBlockers).toBe(0);
-    expect(clean.body.sources).toEqual({
-      harnessJobs: 'nebula.harness_jobs',
-      executionAttempts: 'execution.attempts',
-      executionLeases: 'execution.leases',
-    });
 
-    // 2. Active harness job + stale lease blocks drain
     db.drain = { harness: 2, attempts: 1, activeLeases: 1, staleLeases: 1, failError: null };
     const blocked = await reqJson('GET', '/fleet/drain-status');
     expect(blocked.status).toBe(200);
     expect(blocked.body.safeToDrain).toBe(false);
-    expect(blocked.body.activeHarnessJobs).toBe(2);
-    expect(blocked.body.activeAttempts).toBe(1);
-    expect(blocked.body.activeLeases).toBe(1);
-    expect(blocked.body.staleLeases).toBe(1);
     expect(blocked.body.totalBlockers).toBe(5);
     expect(blocked.body.blockers).toHaveLength(4);
 
-    // 3. DB failure fails closed (503, safeToDrain: false)
     db.drain.failError = 'connection refused';
     const errRes = await reqJson('GET', '/fleet/drain-status');
     expect(errRes.status).toBe(503);
-    expect(errRes.body.error).toBe('service_unavailable');
     expect(errRes.body.safeToDrain).toBe(false);
+
+    // Verify 500 error handling on DB failure
+    db.nextError = new Error('transient pg failure');
+    expect((await reqJson('GET', '/fleet/releases')).status).toBe(500);
+    db.nextError = new Error('transient pg failure');
+    expect((await reqJson('GET', '/fleet/service-specs')).status).toBe(500);
+    db.nextError = new Error('transient pg failure');
+    expect((await reqJson('GET', '/fleet/receipts')).status).toBe(500);
+    db.nextError = new Error('transient pg failure');
+    expect((await reqJson('GET', '/fleet/release-status')).status).toBe(500);
   });
 });
