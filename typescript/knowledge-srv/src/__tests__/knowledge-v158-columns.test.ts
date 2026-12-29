@@ -22,6 +22,7 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
 
   beforeAll(async () => {
     const app = express();
+    app.disable("x-powered-by");
     app.use(express.json());
     app.use("/knowledge", knowledgeRouter);
     await new Promise<void>((resolve) => {
@@ -196,7 +197,7 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
       expect(mockQueryOne).not.toHaveBeenCalled();
     });
 
-    it("rejects malformed asset_id UUID and malformed valid_from timestamp with HTTP 400", async () => {
+    it("rejects malformed asset_id UUID, malformed timestamps, and null properties with HTTP 400", async () => {
       const r1 = await fetch(`${baseUrl}/knowledge/entities`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -212,7 +213,32 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
       });
       expect(r2.status).toBe(400);
       expect((await r2.json()).error).toMatch(/Invalid valid_from/i);
+
+      const r3 = await fetch(`${baseUrl}/knowledge/entities`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ section: "brainfood", entity_id: "x", valid_to: "not-a-date" }),
+      });
+      expect(r3.status).toBe(400);
+      expect((await r3.json()).error).toMatch(/Invalid valid_to/i);
+
+      const r4 = await fetch(`${baseUrl}/knowledge/entities`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ section: "brainfood", entity_id: "x", properties: null }),
+      });
+      expect(r4.status).toBe(400);
+      expect((await r4.json()).error).toMatch(/Invalid properties/i);
       expect(mockQueryOne).not.toHaveBeenCalled();
+
+      const pgErr = Object.assign(new Error("invalid input syntax"), { code: "22P02" });
+      mockQueryOne.mockRejectedValueOnce(pgErr);
+      const r5 = await fetch(`${baseUrl}/knowledge/entities`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ section: "brainfood", entity_id: "x" }),
+      });
+      expect(r5.status).toBe(400);
     });
   });
 
@@ -317,6 +343,13 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
         }),
       });
       expect(r3.status).toBe(400);
+
+      const r4 = await fetch(`${baseUrl}/knowledge/entities/brainfood/bf-1`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ properties: null }),
+      });
+      expect(r4.status).toBe(400);
       expect(mockQueryOne).not.toHaveBeenCalled();
     });
 
@@ -474,7 +507,60 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
         }),
       });
       expect(r2.status).toBe(400);
+
+      const r3 = await fetch(`${baseUrl}/knowledge/edges`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source_section: "brainfood",
+          source_id: "s1",
+          relation_type: "rel",
+          target_id: "t1",
+          source_migration_id: "not-a-uuid",
+        }),
+      });
+      expect(r3.status).toBe(400);
+
+      const r4 = await fetch(`${baseUrl}/knowledge/edges`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source_section: "brainfood",
+          source_id: "s1",
+          relation_type: "rel",
+          target_id: "t1",
+          properties: null,
+        }),
+      });
+      expect(r4.status).toBe(400);
+
+      const r5 = await fetch(`${baseUrl}/knowledge/edges`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source_section: "brainfood",
+          source_id: "s1",
+          relation_type: "rel",
+          target_id: "t1",
+          resolution: "  ",
+        }),
+      });
+      expect(r5.status).toBe(400);
       expect(mockQueryOne).not.toHaveBeenCalled();
+
+      const pgErr = Object.assign(new Error("violates check constraint"), { code: "23514" });
+      mockQueryOne.mockRejectedValueOnce(pgErr);
+      const r6 = await fetch(`${baseUrl}/knowledge/edges`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source_section: "brainfood",
+          source_id: "s1",
+          relation_type: "rel",
+          target_id: "t1",
+        }),
+      });
+      expect(r6.status).toBe(400);
     });
   });
 
@@ -494,6 +580,9 @@ describe("knowledge-srv V158/V105 epistemic & provenance columns", () => {
       expect(sql).toContain("e.assertion = $1");
       expect(sql).toContain("e.resolution = $2");
       expect(params).toEqual(["inferred", "unresolved", 100, 0]);
+
+      const bad = await fetch(`${baseUrl}/knowledge/edges?assertion=exploratory`);
+      expect(bad.status).toBe(400);
     });
 
     it("projects V158/V105 columns in outbound and inbound /relations queries", async () => {
