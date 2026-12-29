@@ -24,6 +24,7 @@ import {
   requirementCompileLimiter,
   requirementDeleteCascadeLimiter,
   requirementMoveLimiter,
+  roleLeasesLimiter,
 } from './limiter';
 
 const limiters = [
@@ -35,6 +36,7 @@ const limiters = [
   ['agent-record-create', agentRecordCreateLimiter],
   ['agent-record-patch', agentRecordPatchLimiter],
   ['requirement-delete-cascade', requirementDeleteCascadeLimiter],
+  ['role-leases', roleLeasesLimiter],
 ] as const;
 
 let server: Server;

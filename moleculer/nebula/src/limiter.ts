@@ -39,3 +39,14 @@ export const fleetReleaseLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "nebula-srv fleet release control-plane rate limit exceeded" },
 });
+
+/**
+ * Limiter for the Role Leases API (/api/role-leases/* — issue, list, status, consume).
+ */
+export const roleLeasesLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "nebula-srv role leases rate limit exceeded" },
+});

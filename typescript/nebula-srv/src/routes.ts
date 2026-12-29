@@ -13,7 +13,7 @@ import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
 import { normalizeTags } from './tagNormalizer';
 import { expandTags } from './tagExpansion';
-import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, artifactProvenanceLimiter, attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter } from './limiter';
+import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, artifactProvenanceLimiter, attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter, roleLeasesLimiter } from './limiter';
 import { fleetReleaseHandlers } from './fleet-release';
 import { routingTagErrorMessage, routingCaseErrorMessage } from './routing-tags';
 import { blankRecordError, bodyRequiredError, normalizeHarnessJobId } from './agent-record-write-guard';
@@ -8123,7 +8123,7 @@ export function createRoutes(pool: Pool): Router {
   };
 
   // POST /api/role-leases/issue — issue an ACTIVE role lease
-  router.post('/role-leases/issue', async (req: Request, res: Response) => {
+  router.post('/role-leases/issue', roleLeasesLimiter, async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -8333,7 +8333,7 @@ export function createRoutes(pool: Pool): Router {
   });
 
   // GET /api/role-leases — list role leases (filters: role, status, channel, scope)
-  router.get('/role-leases', async (req: Request, res: Response) => {
+  router.get('/role-leases', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
       const { role, status, channel, scope, limit } = req.query as Record<string, string | undefined>;
       const scopeParam = scope && scope.trim() ? scope.trim() : null;
@@ -8477,7 +8477,7 @@ export function createRoutes(pool: Pool): Router {
 
   // GET /api/role-leases/:role/status — derived lease state for (role, channel, scope)
   // (D-2026-08-16-008 R1 + V247). NEVER_LEASED / ACTIVE / REVOKED / EXPIRED.
-  router.get('/role-leases/:role/status', async (req: Request, res: Response) => {
+  router.get('/role-leases/:role/status', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
       const { role } = req.params;
       const { channel, scope } = req.query as Record<string, string | undefined>;
@@ -8544,7 +8544,7 @@ export function createRoutes(pool: Pool): Router {
   // Freebuff all hit this one endpoint for lease consumption. When the
   // budget is exhausted, the endpoint auto-revokes the lease and emits
   // a type:lease-exhausted agent record so the operator is notified.
-  router.post('/role-leases/consume', async (req: Request, res: Response) => {
+  router.post('/role-leases/consume', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
       const { role, channel, scope } = req.body;
       if (!role) return res.status(400).json({ error: 'role is required' });
