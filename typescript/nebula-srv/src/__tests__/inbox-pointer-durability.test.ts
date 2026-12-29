@@ -318,6 +318,7 @@ describe('V247: scoped inbox pointer isolation', () => {
   it('routes GET/PUT /api/inbox-pointer/:role with optional scope param', async () => {
     const { createRoutes } = await import('../routes');
     const app = express();
+    app.disable("x-powered-by");
     app.use(express.json());
     app.use('/api', createRoutes(fakePool as never));
     const server = await new Promise<Server>((resolve) => {

@@ -178,6 +178,7 @@ describe('V247 scoped role leases routes', () => {
   beforeEach(async () => {
     pool = new FakeLeasePool();
     const app = express();
+    app.disable("x-powered-by");
     app.use(express.json());
     app.use('/api', createRoutes(pool as never));
     server = await new Promise<Server>((resolve) => {
