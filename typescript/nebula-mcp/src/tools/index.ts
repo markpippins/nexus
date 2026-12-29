@@ -1033,25 +1033,33 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "nebula_get_inbox_pointer",
-    "Get the inbox pointer (watermark) for a role. Returns the ISO timestamp of the last-seen record, or null if no pointer exists.",
+    "Get the inbox pointer (watermark) for a role (optionally scoped). Returns the ISO timestamp of the last-seen record, or null if no pointer exists.",
     {
       role: z.string().describe("Role name (e.g., architect, engineer, planner)"),
+      scope: z.string().optional().describe("Optional scope for isolated multi-session watermarks (default: 'default')"),
     },
     async (args) => {
-      const result = await NebulaClient.getInboxPointer(normalizeRole(args.role));
+      const normalizedScope = args.scope?.trim();
+      const result = normalizedScope && normalizedScope !== "default"
+        ? await NebulaClient.getInboxPointer(normalizeRole(args.role), normalizedScope)
+        : await NebulaClient.getInboxPointer(normalizeRole(args.role));
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
   );
 
   server.tool(
     "nebula_set_inbox_pointer",
-    "Set the inbox pointer (watermark) for a role. Call this after surfacing new messages to mark them as seen.",
+    "Set the inbox pointer (watermark) for a role (optionally scoped). Call this after surfacing new messages to mark them as seen.",
     {
       role: z.string().describe("Role name (e.g., architect, engineer, planner)"),
       timestamp: z.string().describe("ISO timestamp of the last-seen record"),
+      scope: z.string().optional().describe("Optional scope for isolated multi-session watermarks (default: 'default')"),
     },
     async (args) => {
-      const result = await NebulaClient.setInboxPointer(normalizeRole(args.role), args.timestamp);
+      const normalizedScope = args.scope?.trim();
+      const result = normalizedScope && normalizedScope !== "default"
+        ? await NebulaClient.setInboxPointer(normalizeRole(args.role), args.timestamp, normalizedScope)
+        : await NebulaClient.setInboxPointer(normalizeRole(args.role), args.timestamp);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
   );
@@ -1061,16 +1069,21 @@ export function registerTools(server: McpServer) {
     "Get a role's inbox in one call: the stored pointer plus agent records addressed to that role (tags ['to:<role>']) created at or after the pointer. Replaces the manual pointer + list + filter dance (R17) with a single MCP call. Pass advance: true to ALSO advance the role's pointer to the newest returned record's createdAt (the deliberate, opt-in R17 end-of-turn pointer advance — the MCP equivalent of check-inbox.sh --update-pointer; no-op when no records are returned). Advancing is REFUSED (advanceError) when the returned window looks truncated (more matches than records returned, or returned == limit) — same guard as check-inbox.sh --update-pointer (#638) — and when no record carries a numeric createdAt (reported, never coerced — #657 shape).",
     {
       role: z.string().describe("Role name (e.g., architect, engineer, planner)"),
+      scope: z.string().optional().describe("Optional scope for isolated multi-session inbox pointers (default: 'default')"),
       limit: z.number().optional().describe("Max records to return (default 20, max 100)"),
       advance: z.boolean().optional().describe("After listing, advance the role's inbox pointer to the newest returned record's createdAt (opt-in; no-op with no records; REFUSED on a truncated window or when no record has a numeric createdAt)"),
     },
     async (args) => {
       const role = args.role;
       const roleKey = normalizeRole(role);
+      const normalizedScope = args.scope?.trim();
+      const hasCustomScope = Boolean(normalizedScope && normalizedScope !== "default");
       const limit = Math.min(args.limit ?? 20, 100);
       const advance = args.advance === true;
       // REST returns { role, pointer } — extract the ISO timestamp string.
-      const pointerResult = (await NebulaClient.getInboxPointer(roleKey)) as
+      const pointerResult = (hasCustomScope
+        ? await NebulaClient.getInboxPointer(roleKey, normalizedScope)
+        : await NebulaClient.getInboxPointer(roleKey)) as
         | { role?: string; pointer?: string | null }
         | string
         | null;
@@ -1133,7 +1146,11 @@ export function registerTools(server: McpServer) {
             const newest = Math.max(...withTs.map((r) => r.createdAt));
             const iso = new Date(newest).toISOString();
             try {
-              await NebulaClient.setInboxPointer(role, iso);
+              if (hasCustomScope) {
+                await NebulaClient.setInboxPointer(role, iso, normalizedScope);
+              } else {
+                await NebulaClient.setInboxPointer(role, iso);
+              }
               advancedTo = iso;
             } catch (e) {
               advanceError = e instanceof Error ? e.message : String(e);
@@ -1153,6 +1170,7 @@ export function registerTools(server: McpServer) {
           text: JSON.stringify(
             {
               role,
+              scope: hasCustomScope ? normalizedScope : "default",
               pointer,
               items: records,
               count: records.length,
@@ -1879,11 +1897,13 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "role_lease_issue",
-    "Issue an ACTIVE role lease (RoleLeases, plan 1286): a bounded window + budget under which a role on a channel may consume work. Mandatory time limit. One ACTIVE lease per role at a time.",
+    "Issue an ACTIVE role lease (RoleLeases, plan 1286 / V247 scoped leases): a bounded window + budget under which a role on a (channel, scope) may consume work. Mandatory time limit. One ACTIVE lease per (role, channel, scope) at a time.",
     {
-      role: z.string().describe("Role name (e.g. 'leased-builder', 'engineer')"),
-      channel: z.enum(["interactive","opencode","ollama","unknown"]).optional()
+      role: z.string().describe("Role name (e.g. 'leased-builder', 'engineer', 'planner')"),
+      channel: z.enum(["interactive","opencode","ollama","ui-fleet","workrequest","unknown"]).optional()
         .describe("Harness channel (default: interactive)"),
+      scope: z.string().optional().describe("Lease isolation scope (default: 'default'); allows concurrent active leases for the same (role, channel) across distinct scopes"),
+      holder_session_id: z.string().optional().describe("Optional session identifier of the lease holder (e.g. FreeBuff session ID)"),
       model: z.string().optional().describe("Model identifier (e.g. 'freebuff/glm-5.2')"),
       ttlSeconds: z.number().optional().describe("Window/lease length in seconds (default: 3600 — one hour)"),
       budgetUnits: z.number().optional().describe("Max work units the role may consume under this lease"),
@@ -1923,14 +1943,31 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "role_lease_status",
-    "List role leases (optionally filtered by role/status) — for orientation: does my role have an active lease right now?",
+    "List role leases (optionally filtered by role/status/channel/scope) — for orientation: does my role have an active lease right now?",
     {
       role: z.string().optional().describe("Filter by role"),
       status: z.string().optional().describe("Filter by status (ACTIVE/RELEASED/EXPIRED)"),
+      channel: z.string().optional().describe("Filter by channel"),
+      scope: z.string().optional().describe("Filter by scope (e.g. 'default', 'gestalt', 'rust')"),
       limit: z.number().optional().describe("Max rows (default: 50)"),
     },
     async (args) => {
       const result = await NebulaClient.listRoleLeases(args);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "role_lease_active",
+    "List ACTIVE role leases (optionally filtered by role/channel/scope).",
+    {
+      role: z.string().optional().describe("Filter by role"),
+      channel: z.string().optional().describe("Filter by channel"),
+      scope: z.string().optional().describe("Filter by scope (e.g. 'default', 'gestalt', 'rust')"),
+      limit: z.number().optional().describe("Max rows (default: 50)"),
+    },
+    async (args) => {
+      const result = await NebulaClient.listRoleLeases({ ...args, status: "ACTIVE" });
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     }
   );

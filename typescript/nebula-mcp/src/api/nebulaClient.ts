@@ -331,11 +331,19 @@ export const NebulaClient = {
   deleteAgentRecord: (id: string) => httpRequest("DELETE", `/api/agent-records/${encodeURIComponent(id)}`),
 
   // ── Inbox Pointers ─────────────────────────────────────────
-  /** GET /api/inbox-pointer/:role */
-  getInboxPointer: (role: string) => httpGet(`/api/inbox-pointer/${encodeURIComponent(role)}`),
+  /** GET /api/inbox-pointer/:role?scope= */
+  getInboxPointer: (role: string, scope?: string) => {
+    const trimmed = scope?.trim();
+    const qs = trimmed ? `?scope=${encodeURIComponent(trimmed)}` : "";
+    return httpGet(`/api/inbox-pointer/${encodeURIComponent(role)}${qs}`);
+  },
   /** PUT /api/inbox-pointer/:role */
-  setInboxPointer: (role: string, timestamp: string) =>
-    httpRequest("PUT", `/api/inbox-pointer/${encodeURIComponent(role)}`, { timestamp }),
+  setInboxPointer: (role: string, timestamp: string, scope?: string) => {
+    const body: { timestamp: string; scope?: string } = { timestamp };
+    const trimmed = scope?.trim();
+    if (trimmed) body.scope = trimmed;
+    return httpRequest("PUT", `/api/inbox-pointer/${encodeURIComponent(role)}`, body);
+  },
   /** GET /api/inbox-pointers */
   getAllInboxPointers: () => httpGet("/api/inbox-pointers"),
 
@@ -600,9 +608,10 @@ export const NebulaClient = {
     error?: string; exitCode?: number;
   }) => httpRequest("POST", "/api/execution/attempts", body),
 
-  /** POST /api/role-leases/issue (RoleLeases, plan 1286) */
+  /** POST /api/role-leases/issue (RoleLeases, plan 1286 / V247 scoped leases) */
   issueRoleLease: (body: {
     role: string; channel?: string; model?: string;
+    scope?: string; holder_session_id?: string; holderSessionId?: string;
     ttlSeconds?: number; budgetUnits?: number; windowEnd?: string;
   }) => httpRequest("POST", "/api/role-leases/issue", body),
 
@@ -614,8 +623,8 @@ export const NebulaClient = {
   revokeRoleLease: (id: string) =>
     httpRequest("POST", `/api/role-leases/${encodeURIComponent(id)}/revoke`),
 
-  /** GET /api/role-leases?role=&status=&limit= */
-  listRoleLeases: (params?: { role?: string; status?: string; limit?: number }) =>
+  /** GET /api/role-leases?role=&status=&channel=&scope=&limit= */
+  listRoleLeases: (params?: { role?: string; status?: string; channel?: string; scope?: string; limit?: number }) =>
     httpRequest("GET", `/api/role-leases?${new URLSearchParams(
       Object.entries(params || {}).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])
     )}`),

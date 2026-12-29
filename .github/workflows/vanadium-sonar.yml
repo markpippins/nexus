@@ -548,10 +548,13 @@ jobs:
             src/metadata-namespace.test.ts \
             src/limiter-modules.test.ts \
             src/__tests__/fleet-release.test.ts \
+            src/__tests__/inbox-pointer-durability.test.ts \
+            src/__tests__/scoped-role-leases.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
             --coverage.include=src/routes.ts \
+            --coverage.include=src/services/block-segmentation-redis.service.ts \
             --coverage.include=src/native-workrequests.ts \
             --coverage.include=src/requirement-delete.ts \
             --coverage.include=src/metadata-namespace.ts \

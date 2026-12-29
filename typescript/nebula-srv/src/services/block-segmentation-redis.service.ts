@@ -108,7 +108,21 @@ export async function closeRedis(): Promise<void> {
 /**
  * Key pattern for inbox pointers. CACHE ONLY — see the durability note below.
  */
-const KEY_INBOX_POINTER = (role: string) => `inbox:pointer:${role}`;
+const DEFAULT_INBOX_SCOPE = 'default';
+
+/** Normalize an optional inbox-pointer scope (empty/missing -> 'default'). */
+export function normalizeInboxScope(scope?: string): string {
+  if (typeof scope !== 'string') return DEFAULT_INBOX_SCOPE;
+  const trimmed = scope.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_INBOX_SCOPE;
+}
+
+const KEY_INBOX_POINTER = (role: string, scope?: string) => {
+  const normalized = normalizeInboxScope(scope);
+  return normalized === DEFAULT_INBOX_SCOPE
+    ? `inbox:pointer:${role}`
+    : `inbox:pointer:${role}:${normalized}`;
+};
 
 /**
  * Durable inbox-pointer table. Delivery watermarks are coordination state over records that
@@ -131,6 +145,16 @@ const POINTER_TABLE = 'nebula.role_inbox_pointers';
 /** Lazily-created pool, mirroring the module's lazy `redis`. Env-overridable like index.ts. */
 let pointerPool: Pool | null = null;
 let pointerTableMissingLogged = false;
+let pointerScopeMissingLogged = false;
+
+function isMissingScopeColumnError(err: any): boolean {
+  const msg = String(err?.message ?? err);
+  return (
+    err?.code === '42703' ||
+    err?.code === '42P10' ||
+    /column "scope" does not exist|no unique or exclusion constraint matching/i.test(msg)
+  );
+}
 
 function getPointerPool(): Pool {
   if (!pointerPool) {
@@ -163,15 +187,37 @@ export async function closePointerPool(): Promise<void> {
  * Read the durable pointer. Returns null when Postgres is unreachable OR the table has not
  * been applied yet — the caller cannot tell the difference, so the fallback logs loudly.
  */
-async function readDurablePointer(role: string): Promise<string | null> {
+async function readDurablePointer(role: string, scope?: string): Promise<string | null> {
+  const normalizedScope = normalizeInboxScope(scope);
   try {
     const { rows } = await getPointerPool().query(
       `SELECT to_char(pointer AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pointer
-         FROM ${POINTER_TABLE} WHERE role = $1`,
-      [role],
+         FROM nebula.role_inbox_pointers WHERE role = $1 AND scope = $2`,
+      [role, normalizedScope],
     );
     return rows[0]?.pointer ?? null;
   } catch (err: any) {
+    if (isMissingScopeColumnError(err)) {
+      if (normalizedScope === DEFAULT_INBOX_SCOPE) {
+        try {
+          const { rows } = await getPointerPool().query(
+            `SELECT to_char(pointer AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pointer
+               FROM nebula.role_inbox_pointers WHERE role = $1`,
+            [role],
+          );
+          return rows[0]?.pointer ?? null;
+        } catch {
+          return null;
+        }
+      }
+      if (!pointerScopeMissingLogged) {
+        pointerScopeMissingLogged = true;
+        console.warn(
+          `[inbox-pointer] ${POINTER_TABLE}.scope is not applied (V247 pending) — scoped pointers are served from Redis ONLY.`,
+        );
+      }
+      return null;
+    }
     if (/does not exist|relation/.test(String(err?.message ?? err))) {
       if (!pointerTableMissingLogged) {
         pointerTableMissingLogged = true;
@@ -186,16 +232,41 @@ async function readDurablePointer(role: string): Promise<string | null> {
 }
 
 /** Persist the durable pointer. Returns false when durability could NOT be achieved. */
-async function writeDurablePointer(role: string, timestamp: string): Promise<boolean> {
+async function writeDurablePointer(role: string, timestamp: string, scope?: string): Promise<boolean> {
+  const normalizedScope = normalizeInboxScope(scope);
   try {
     await getPointerPool().query(
-      `INSERT INTO ${POINTER_TABLE} (role, pointer) VALUES ($1, $2::timestamptz)
-       ON CONFLICT (role) DO UPDATE SET pointer = EXCLUDED.pointer, updated_at = now()`,
-      [role, timestamp],
+      `INSERT INTO nebula.role_inbox_pointers (role, pointer, scope) VALUES ($1, $2::timestamptz, $3)
+       ON CONFLICT (role, scope) DO UPDATE SET pointer = EXCLUDED.pointer, updated_at = now()`,
+      [role, timestamp, normalizedScope],
     );
     pointerTableMissingLogged = false;
+    pointerScopeMissingLogged = false;
     return true;
   } catch (err: any) {
+    if (isMissingScopeColumnError(err)) {
+      if (normalizedScope === DEFAULT_INBOX_SCOPE) {
+        try {
+          await getPointerPool().query(
+            `INSERT INTO nebula.role_inbox_pointers (role, pointer) VALUES ($1, $2::timestamptz)
+             ON CONFLICT (role) DO UPDATE SET pointer = EXCLUDED.pointer, updated_at = now()`,
+            [role, timestamp],
+          );
+          pointerTableMissingLogged = false;
+          return true;
+        } catch (fallbackErr: any) {
+          console.warn(`[inbox-pointer] durable fallback write failed for ${role}: ${fallbackErr?.message ?? fallbackErr}`);
+          return false;
+        }
+      }
+      if (!pointerScopeMissingLogged) {
+        pointerScopeMissingLogged = true;
+        console.warn(
+          `[inbox-pointer] ${POINTER_TABLE}.scope is not applied (V247 pending) — scoped pointer for ${role}:${normalizedScope} is cached in Redis ONLY.`,
+        );
+      }
+      return false;
+    }
     if (/does not exist|relation/.test(String(err?.message ?? err))) {
       if (!pointerTableMissingLogged) {
         pointerTableMissingLogged = true;
@@ -212,23 +283,24 @@ async function writeDurablePointer(role: string, timestamp: string): Promise<boo
 }
 
 /**
- * Get the inbox pointer for a role.
+ * Get the inbox pointer for a role (optionally scoped).
  *
  * Postgres is canonical; Redis is a cache. A cache miss is filled from Postgres, never the
  * reverse — reading Redis first would re-introduce exactly the silent-truncation failure.
  */
-export async function getInboxPointer(role: string): Promise<string | null> {
-  const durable = await readDurablePointer(role);
+export async function getInboxPointer(role: string, scope?: string): Promise<string | null> {
+  const normalizedScope = normalizeInboxScope(scope);
+  const durable = await readDurablePointer(role, normalizedScope);
   if (durable) {
-    if (redis) await redis.set(KEY_INBOX_POINTER(role), durable).catch(() => {});
+    if (redis) await redis.set(KEY_INBOX_POINTER(role, normalizedScope), durable).catch(() => {});
     return durable;
   }
   if (!redis) return null;
   try {
-    const cached = await redis.get(KEY_INBOX_POINTER(role));
+    const cached = await redis.get(KEY_INBOX_POINTER(role, normalizedScope));
     if (cached) {
       // Backfill: a Redis-only pointer is a real prior value, not something to discard.
-      await writeDurablePointer(role, cached).catch(() => {});
+      await writeDurablePointer(role, cached, normalizedScope).catch(() => {});
     }
     return cached;
   } catch {
@@ -237,21 +309,23 @@ export async function getInboxPointer(role: string): Promise<string | null> {
 }
 
 /**
- * Set the inbox pointer for a role.
+ * Set the inbox pointer for a role (optionally scoped).
  *
  * Durable write FIRST. If Postgres refuses, the Redis write still happens so the hot path
  * keeps working, but the caller is told the value is not durable — a silent success here is
  * how the original defect hid for so long.
  *
- * @param role - The role name (e.g., "architect", "engineer")
+ * @param role - The role name (e.g., "architect", "engineer", "planner")
  * @param timestamp - ISO timestamp of the last-seen record
+ * @param scope - Optional isolation scope (default: "default")
  * @returns true when the pointer is durable, false when it is cache-only
  */
-export async function setInboxPointer(role: string, timestamp: string): Promise<boolean> {
-  const durable = await writeDurablePointer(role, timestamp);
-  if (redis) await redis.set(KEY_INBOX_POINTER(role), timestamp).catch(() => {});
+export async function setInboxPointer(role: string, timestamp: string, scope?: string): Promise<boolean> {
+  const normalizedScope = normalizeInboxScope(scope);
+  const durable = await writeDurablePointer(role, timestamp, normalizedScope);
+  if (redis) await redis.set(KEY_INBOX_POINTER(role, normalizedScope), timestamp).catch(() => {});
   if (!redis && !durable) {
-    console.warn(`[inbox-pointer] ${role}: no durable store and no cache; pointer ${timestamp} not stored`);
+    console.warn(`[inbox-pointer] ${role}:${normalizedScope}: no durable store and no cache; pointer ${timestamp} not stored`);
   }
   return durable;
 }
@@ -259,17 +333,34 @@ export async function setInboxPointer(role: string, timestamp: string): Promise<
 /**
  * Get all inbox pointers (for debugging/monitoring).
  */
-export async function getAllInboxPointers(): Promise<Record<string, string | null>> {
+export async function getAllInboxPointers(scopeFilter?: string): Promise<Record<string, string | null>> {
   const result: Record<string, string | null> = {};
+  const wantScope = scopeFilter ? normalizeInboxScope(scopeFilter) : null;
 
   // Postgres first: a role whose pointer is durable but not yet cached must still appear,
   // otherwise the census looks like "never initialized" instead of "cache miss".
   try {
-    const { rows } = await getPointerPool().query(
-      `SELECT role, to_char(pointer AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pointer
-         FROM ${POINTER_TABLE}`,
-    );
-    for (const row of rows) result[row.role] = row.pointer;
+    let rows: Array<{ role: string; scope?: string; pointer: string | null }>;
+    try {
+      const res = await getPointerPool().query(
+        `SELECT role, scope, to_char(pointer AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pointer
+           FROM nebula.role_inbox_pointers`,
+      );
+      rows = res.rows;
+    } catch (err: any) {
+      if (!isMissingScopeColumnError(err)) throw err;
+      const res = await getPointerPool().query(
+        `SELECT role, to_char(pointer AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pointer
+           FROM nebula.role_inbox_pointers`,
+      );
+      rows = res.rows;
+    }
+    for (const row of rows) {
+      const rowScope = normalizeInboxScope(row.scope);
+      if (wantScope && rowScope !== wantScope) continue;
+      const entryKey = rowScope === DEFAULT_INBOX_SCOPE ? row.role : `${row.role}:${rowScope}`;
+      result[entryKey] = row.pointer;
+    }
   } catch {
     /* table not applied, or Postgres unreachable — fall through to the cache */
   }
@@ -283,16 +374,19 @@ export async function getAllInboxPointers(): Promise<Record<string, string | nul
       // mis-handles any key embedding the prefix twice. Same class as the CodeQL
       // js/incomplete-sanitization finding in the test fake.
       const PREFIX = 'inbox:pointer:';
-      const role = key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
+      const entryKey = key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
+      const colonIdx = entryKey.indexOf(':');
+      const keyScope = colonIdx >= 0 ? entryKey.slice(colonIdx + 1) : DEFAULT_INBOX_SCOPE;
+      if (wantScope && keyScope !== wantScope) continue;
       const cached = await redis.get(key);
       if (cached === null) continue;
       // `result` is Record<string, string | null>, so "no durable row" can surface as either
       // undefined (key absent) or null (explicitly cleared). Both mean no durable value.
-      const durable = result[role];
+      const durable = result[entryKey];
       if (durable === undefined || durable === null) {
         // Cache-only role: REPORT it, but do NOT persist it. Backfill belongs to the
         // single-role read (getInboxPointer), which a role actually uses to advance.
-        result[role] = cached;
+        result[entryKey] = cached;
         continue;
       }
       // Monotonic: never regress to an older value, and never synthesize one.
@@ -305,7 +399,7 @@ export async function getAllInboxPointers(): Promise<Record<string, string | nul
       //      key whose value had vanished, writing it durably. That is the re-anchoring-to-now
       //      that db3992b2 §Recovery forbids outright: it marks every record since the loss as
       //      SEEN, converting a detected loss into a permanent one.
-      if (Date.parse(cached) > Date.parse(durable)) result[role] = cached;
+      if (Date.parse(cached) > Date.parse(durable)) result[entryKey] = cached;
     }
   } catch {
     /* cache unavailable */

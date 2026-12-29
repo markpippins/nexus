@@ -110,41 +110,61 @@ export async function closeRedis(): Promise<void> {
  * Stores the ISO timestamp of the last-seen record per role.
  * All state is RECOMPUTABLE — on Redis loss, agents re-read from the beginning.
  */
-const KEY_INBOX_POINTER = (role: string) => `inbox:pointer:${role}`;
+const DEFAULT_INBOX_SCOPE = 'default';
+
+/** Normalize an optional inbox-pointer scope (empty/missing -> 'default'). */
+export function normalizeInboxScope(scope?: string): string {
+  if (typeof scope !== 'string') return DEFAULT_INBOX_SCOPE;
+  const trimmed = scope.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_INBOX_SCOPE;
+}
+
+const KEY_INBOX_POINTER = (role: string, scope?: string) => {
+  const normalized = normalizeInboxScope(scope);
+  return normalized === DEFAULT_INBOX_SCOPE
+    ? `inbox:pointer:${role}`
+    : `inbox:pointer:${role}:${normalized}`;
+};
 
 /**
- * Get the inbox pointer for a role.
+ * Get the inbox pointer for a role (optionally scoped).
  * Returns the ISO timestamp of the last-seen record, or null if no pointer exists.
  */
-export async function getInboxPointer(role: string): Promise<string | null> {
+export async function getInboxPointer(role: string, scope?: string): Promise<string | null> {
   if (!redis) return null;
   try {
-    return await redis.get(KEY_INBOX_POINTER(role));
+    return await redis.get(KEY_INBOX_POINTER(role, scope));
   } catch {
     return null;
   }
 }
 
 /**
- * Set the inbox pointer for a role.
- * @param role - The role name (e.g., "architect", "engineer")
+ * Set the inbox pointer for a role (optionally scoped).
+ * @param role - The role name (e.g., "architect", "engineer", "planner")
  * @param timestamp - ISO timestamp of the last-seen record
+ * @param scope - Optional isolation scope (default: "default")
  */
-export async function setInboxPointer(role: string, timestamp: string): Promise<void> {
+export async function setInboxPointer(role: string, timestamp: string, scope?: string): Promise<void> {
   if (!redis) return;
-  await redis.set(KEY_INBOX_POINTER(role), timestamp);
+  await redis.set(KEY_INBOX_POINTER(role, scope), timestamp);
 }
 
 /**
  * Get all inbox pointers (for debugging/monitoring).
  */
-export async function getAllInboxPointers(): Promise<Record<string, string | null>> {
+export async function getAllInboxPointers(scopeFilter?: string): Promise<Record<string, string | null>> {
   if (!redis) return {};
+  const wantScope = scopeFilter ? normalizeInboxScope(scopeFilter) : null;
   const keys = await redis.keys('inbox:pointer:*');
   const result: Record<string, string | null> = {};
+  const PREFIX = 'inbox:pointer:';
   for (const key of keys) {
-    const role = key.replace('inbox:pointer:', '');
-    result[role] = await redis.get(key);
+    const entryKey = key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
+    const colonIdx = entryKey.indexOf(':');
+    const keyScope = colonIdx >= 0 ? entryKey.slice(colonIdx + 1) : DEFAULT_INBOX_SCOPE;
+    if (wantScope && keyScope !== wantScope) continue;
+    result[entryKey] = await redis.get(key);
   }
   return result;
 }

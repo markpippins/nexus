@@ -21,6 +21,7 @@ seen (inbox fold); checkpoint (freshness rows).
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import socket
 
@@ -31,6 +32,7 @@ TODO_BUCKETS = ("action-needed", "awaiting-pickup", "stale",
                 "in-flight", "done", "unrouted")
 INBOX_BUCKETS = ("action-needed", "seen")
 CACHE_PREFIX = "nexus:blackboard:"
+DEFAULT_SCOPE = "default"
 DEFAULT_TTL = 300
 
 DIGEST_VERSION = "bb-v0.1"
@@ -141,16 +143,114 @@ def view_present(conn) -> bool:
         return bool(cur.fetchone()[0])
 
 
-def fetch_role_rows(conn, role: str) -> list[dict]:
+def canonical_scope(scope: str | None) -> str:
+    """Canonical form for coordination isolation scope (default -> 'default')."""
+    cleaned = (scope or "").strip()
+    return cleaned if cleaned else DEFAULT_SCOPE
+
+
+def cache_key_for(role: str, scope: str | None = None) -> str:
+    """Redis cache key: `nexus:blackboard:<role>` for default scope, or
+    `nexus:blackboard:<role>:<scope>` when a non-default scope is active."""
+    r = canonical_role(role)
+    s = canonical_scope(scope)
+    if s == DEFAULT_SCOPE:
+        return CACHE_PREFIX + r
+    return f"{CACHE_PREFIX}{r}:{s}"
+
+
+def _is_missing_scope_column_error(exc: Exception) -> bool:
+    code = getattr(exc, "pgcode", None)
+    if code in ("42703", "42P10"):
+        return True
+    msg = str(exc).lower()
+    return 'column "scope" does not exist' in msg or "no unique or exclusion constraint" in msg
+
+
+def _to_utc_comparable(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    try:
+        raw = str(value).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _format_checkpoint_reason(last_reviewed_at) -> str:
+    dt = _to_utc_comparable(last_reviewed_at)
+    if dt is None or dt.timestamp() == 0:
+        return "never reviewed"
+    return f"reviewed {dt.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M')}Z"
+
+
+def fetch_role_rows(conn, role: str, scope: str = DEFAULT_SCOPE) -> list[dict]:
     role = canonical_role(role)
+    scope = canonical_scope(scope)
+    if scope == DEFAULT_SCOPE:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT item_kind, bucket, title, status_rating, created, reason "
+                "FROM nebula.v_coordination_blackboard WHERE routed_role = %s "
+                "ORDER BY item_kind, bucket, created DESC NULLS LAST",
+                (role,))
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in cur.fetchall()]
+
     with conn.cursor() as cur:
         cur.execute(
             "SELECT item_kind, bucket, title, status_rating, created, reason "
-            "FROM nebula.v_coordination_blackboard WHERE routed_role = %s "
+            "FROM nebula.v_coordination_blackboard "
+            "WHERE routed_role = %s AND item_kind IN ('todo', 'inbox') "
             "ORDER BY item_kind, bucket, created DESC NULLS LAST",
             (role,))
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        base_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+        cur.execute(
+            "SELECT item_kind, last_reviewed_at, updated_at "
+            "FROM nebula.coordination_checkpoints "
+            "WHERE role = %s AND scope = %s "
+            "ORDER BY item_kind",
+            (role, scope))
+        cp_rows = cur.fetchall()
+
+    inbox_cp = None
+    for kind, last_reviewed_at, _updated_at in cp_rows:
+        if kind == "inbox":
+            inbox_cp = _to_utc_comparable(last_reviewed_at)
+            break
+
+    out: list[dict] = []
+    for r in base_rows:
+        if r["item_kind"] == "inbox":
+            created_dt = _to_utc_comparable(r.get("created"))
+            is_new = inbox_cp is None or created_dt is None or created_dt >= inbox_cp
+            row_copy = dict(r)
+            row_copy["bucket"] = "action-needed" if is_new else "seen"
+            row_copy["reason"] = (
+                f"newer than {scope} inbox checkpoint"
+                if is_new else f"predates {scope} inbox checkpoint"
+            )
+            out.append(row_copy)
+        else:
+            out.append(r)
+
+    for kind, last_reviewed_at, _updated_at in cp_rows:
+        out.append({
+            "item_kind": "checkpoint",
+            "bucket": "checkpoint",
+            "title": f"{role} ({scope}) / {kind} checkpoint",
+            "status_rating": None,
+            "created": last_reviewed_at,
+            "reason": _format_checkpoint_reason(last_reviewed_at),
+        })
+    return out
 
 
 def canonical_role(role: str) -> str:
@@ -168,32 +268,59 @@ def canonical_role(role: str) -> str:
 
 
 def advance_checkpoints(conn, role: str, model: str | None = None,
-                        kinds: tuple[str, ...] = ("inbox", "todo")) -> int:
+                        kinds: tuple[str, ...] = ("inbox", "todo"),
+                        scope: str = DEFAULT_SCOPE) -> int:
     """The deliberate agent act: mark every kind reviewed up to now().
     Returns the number of checkpoint rows advanced. Upsert so roles created
     after V192's born-seed still get a row. Role is canonicalized
     (lowercase) before the FK-resolved upsert — mixed-case input used to
-    fail the role FK and silently degrade the advance."""
+    fail the role FK and silently degrade the advance.
+
+    V247 adds `scope` (composite PK `(role, scope, item_kind)`). If V247 is not
+    yet applied on the target DB and `scope == 'default'`, gracefully falls back
+    to the legacy `(role, item_kind)` upsert; non-default scopes fail loudly so
+    they never clobber the default scope's checkpoint."""
     role = canonical_role(role)
+    scope = canonical_scope(scope)
     n = 0
-    with conn.cursor() as cur:
-        for kind in kinds:
-            cur.execute(
-                "INSERT INTO nebula.coordination_checkpoints "
-                " (role, item_kind, last_reviewed_at, reviewed_by_model, note) "
-                "VALUES (%s, %s, now(), %s, 'advanced by boot-shim slice 2') "
-                "ON CONFLICT (role, item_kind) DO UPDATE "
-                " SET last_reviewed_at = now(), reviewed_by_model = EXCLUDED.reviewed_by_model,"
-                "     note = EXCLUDED.note, updated_at = now()",
-                (role, kind, model))
-            n += cur.rowcount
-    conn.commit()
-    return n
+    try:
+        with conn.cursor() as cur:
+            for kind in kinds:
+                cur.execute(
+                    "INSERT INTO nebula.coordination_checkpoints "
+                    " (role, scope, item_kind, last_reviewed_at, reviewed_by_model, note) "
+                    "VALUES (%s, %s, %s, now(), %s, 'advanced by boot-shim slice 2') "
+                    "ON CONFLICT (role, scope, item_kind) DO UPDATE "
+                    " SET last_reviewed_at = now(), reviewed_by_model = EXCLUDED.reviewed_by_model,"
+                    "     note = EXCLUDED.note, updated_at = now()",
+                    (role, scope, kind, model))
+                n += cur.rowcount
+        conn.commit()
+        return n
+    except Exception as exc:
+        if not _is_missing_scope_column_error(exc) or scope != DEFAULT_SCOPE:
+            raise
+        conn.rollback()
+        n = 0
+        with conn.cursor() as cur:
+            for kind in kinds:
+                cur.execute(
+                    "INSERT INTO nebula.coordination_checkpoints "
+                    " (role, item_kind, last_reviewed_at, reviewed_by_model, note) "
+                    "VALUES (%s, %s, now(), %s, 'advanced by boot-shim slice 2') "
+                    "ON CONFLICT (role, item_kind) DO UPDATE "
+                    " SET last_reviewed_at = now(), reviewed_by_model = EXCLUDED.reviewed_by_model,"
+                    "     note = EXCLUDED.note, updated_at = now()",
+                    (role, kind, model))
+                n += cur.rowcount
+        conn.commit()
+        return n
 
 
 def advance_role_checkpoints(role: str, dsn: str | None = None, model: str | None = None,
                              conn_factory=None,
-                             kinds: tuple[str, ...] = ("inbox", "todo")) -> dict:
+                             kinds: tuple[str, ...] = ("inbox", "todo"),
+                             scope: str = DEFAULT_SCOPE) -> dict:
     """Standalone end-of-turn advance (session-protocol v2, R17.1).
 
     Checkpoints only — no digest, no other boot work. Returns
@@ -205,6 +332,7 @@ def advance_role_checkpoints(role: str, dsn: str | None = None, model: str | Non
     empty, resolves from NEXUS_BLACKBOARD_DSN / NEXUS_DB_DSN / PGHOST.
     """
     resolved_dsn = (dsn or "").strip() or resolve_pg_dsn()
+    norm_scope = canonical_scope(scope)
     try:
         import psycopg2  # noqa: F401 — needed by the default factory only
     except ImportError:
@@ -216,25 +344,31 @@ def advance_role_checkpoints(role: str, dsn: str | None = None, model: str | Non
     try:
         conn = conn_factory(resolved_dsn)
         try:
-            n = advance_checkpoints(conn, role, model, kinds=kinds)
+            n = advance_checkpoints(conn, role, model, kinds=kinds, scope=norm_scope)
         finally:
             try:
                 conn.close()
             except Exception:  # noqa: BLE001
                 pass
-        return {"status": "ok", "advanced": n}
+        res: dict = {"status": "ok", "advanced": n}
+        if norm_scope != DEFAULT_SCOPE:
+            res["scope"] = norm_scope
+        return res
     except Exception as e:  # noqa: BLE001 — degraded, never turn-fatal
         return {"status": "degraded", "reason": f"{e.__class__.__name__}: {e}"}
 
 
 # ── render ───────────────────────────────────────────────────────────────────
 
-def render_digest(rows: list[dict], role: str) -> dict:
+def render_digest(rows: list[dict], role: str, scope: str = DEFAULT_SCOPE) -> dict:
     """Pure function: rows -> digest. Bucket-order stability pinned by tests."""
+    norm_scope = canonical_scope(scope)
     d: dict = {"digest_version": DIGEST_VERSION, "role": role,
                "todo": {b: [] for b in TODO_BUCKETS},
                "inbox": {"action-needed": [], "seen_count": 0},
                "checkpoints": {}}
+    if norm_scope != DEFAULT_SCOPE:
+        d["scope"] = norm_scope
     for r in rows:
         kind, bucket = r["item_kind"], r["bucket"]
         if kind == "checkpoint":
@@ -266,7 +400,9 @@ def render_digest(rows: list[dict], role: str) -> dict:
 def format_digest(d: dict) -> str:
     """Human-facing one-screen summary (the shim prints this, then the JSON)."""
     c = d["counts"]
-    lines = [f"blackboard [{d['role']}]: "
+    scope = d.get("scope")
+    label = f"{d['role']}:{scope}" if scope and scope != DEFAULT_SCOPE else d["role"]
+    lines = [f"blackboard [{label}]: "
              f"todo action-needed={c['todo_action_needed']} "
              f"awaiting-pickup={c['todo_awaiting_pickup']} "
              f"stale={c['todo_stale']} in-flight={c['todo_in_flight']} "
@@ -290,7 +426,8 @@ def format_digest(d: dict) -> str:
 def render_role_digest(role: str, dsn: str | None = None, cache: RedisCache | None = None,
                        cache_ttl: int = DEFAULT_TTL, advance: bool = False,
                        model: str | None = None,
-                       conn_factory=None) -> dict:
+                       conn_factory=None,
+                       scope: str = DEFAULT_SCOPE) -> dict:
     """One call for the shim: inert-gate -> cache -> PG -> digest -> advance.
 
     Returns a result dict:
@@ -301,6 +438,7 @@ def render_role_digest(role: str, dsn: str | None = None, cache: RedisCache | No
     NEXUS_DB_DSN / PGHOST.
     """
     resolved_dsn = (dsn or "").strip() or resolve_pg_dsn()
+    norm_scope = canonical_scope(scope)
     try:
         import psycopg2  # noqa: F401 — needed by the default factory only
     except ImportError:
@@ -326,20 +464,21 @@ def render_role_digest(role: str, dsn: str | None = None, cache: RedisCache | No
                     "reason": f"{VIEW} absent — V192 staged inert, apply on operator go",
                     "cache": "off"}
 
-        key = CACHE_PREFIX + role
+        key = cache_key_for(role, norm_scope)
         cached = cache.get(key) if cache else None
         if cached:
             digest = json.loads(cached)
             src = "hit"
         else:
-            rows = fetch_role_rows(conn, role)
-            digest = render_digest(rows, role)
+            rows = fetch_role_rows(conn, role, scope=norm_scope)
+            digest = render_digest(rows, role, scope=norm_scope)
             src = "miss"
             if cache is not None:
                 cache.setex(key, cache_ttl, json.dumps(digest, default=str))
 
         if advance:
-            digest["checkpoints_advanced"] = advance_checkpoints(conn, role, model)
+            digest["checkpoints_advanced"] = advance_checkpoints(
+                conn, role, model, scope=norm_scope)
             if cache is not None and src == "miss":
                 cache.setex(key, cache_ttl, json.dumps(digest, default=str))
 

@@ -155,6 +155,7 @@ CALENDAR_STATE_DIR = os.environ.get(
 DEFAULT_TTL = 4 * 3600          # 4h lease window
 DEFAULT_BUDGET = 10             # budget units
 DEFAULT_CHANNEL = "interactive"  # R18: Freebuff agents lease the interactive channel
+DEFAULT_SCOPE = "default"        # V247: default lease/inbox/blackboard isolation scope
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -377,10 +378,19 @@ class Boot:
                  want_blackboard: bool = True, blackboard_advance: bool = False,
                  blackboard_advance_only: bool = False,
                  want_forum_hygiene: bool = True, hygiene_force: bool = False,
-                 hygiene_state_dir: str | None = None):
+                 hygiene_state_dir: str | None = None,
+                 scope: str | None = None,
+                 session_id: str | None = None):
         self.role = role
         self.model = model
         self.channel = channel
+        self.scope = (scope or "").strip() or DEFAULT_SCOPE
+        raw_sid = (session_id or "").strip() if session_id else ""
+        if not raw_sid:
+            raw_sid = (os.environ.get("FREEBUFF_SESSION_ID") or "").strip()
+        if not raw_sid and self.scope != DEFAULT_SCOPE:
+            raw_sid = f"{self.role}:{self.scope}:{os.getpid()}"
+        self.session_id: str | None = raw_sid or None
         self.ttl = ttl
         self.budget = budget
         self.lease_policy = lease_policy
@@ -405,6 +415,11 @@ class Boot:
         self.lease_id = None        # captured by the lease step (census provenance)
         self.digest_summary = None  # captured by the digest step (handoff affordance)
         self.steps: list[dict] = []
+
+    def _role_channel_label(self) -> str:
+        if self.scope == DEFAULT_SCOPE:
+            return f"{self.role}@{self.channel}"
+        return f"{self.role}@{self.channel}[{self.scope}]"
 
     def record(self, name: str, status: str, detail: str) -> None:
         self.steps.append({"step": name, "status": status, "detail": detail})
@@ -477,20 +492,29 @@ class Boot:
             return
         try:
             client = McpClient(NEBULA_MCP)
-            result = client.call("role_lease_status", {"role": self.role, "status": "ACTIVE"})
+            status_args: dict = {"role": self.role, "status": "ACTIVE"}
+            if self.scope != DEFAULT_SCOPE:
+                status_args["scope"] = self.scope
+            result = client.call("role_lease_status", status_args)
             data = parse_json(text_of(result)) or {}
             items = data.get("items") or []
-            mine = next((l for l in items if (l.get("channel") or self.channel) == self.channel), None)
+            mine = next(
+                (l for l in items
+                 if (l.get("channel") or self.channel) == self.channel
+                 and (l.get("scope") or DEFAULT_SCOPE) == self.scope),
+                None,
+            )
             if mine is not None:
                 action = "renew"
                 lease_id = mine.get("id")
             else:
                 action = "issue"
                 lease_id = None
+            label = self._role_channel_label()
             if self.dry_run:
                 self.record("lease", "skipped",
                             f"dry-run: would {action}" + (f" lease {lease_id}" if lease_id else
-                                                          f" ({self.role}@{self.channel}, ttl={self.ttl}s, budget={self.budget})"))
+                                                          f" ({label}, ttl={self.ttl}s, budget={self.budget})"))
                 return
             if action == "renew":
                 client.call("role_lease_renew", {
@@ -498,10 +522,16 @@ class Boot:
                 self.record("lease", "ok", f"renewed {lease_id} (ttl={self.ttl}s, budget={self.budget})")
                 self.lease_id = lease_id
             else:
-                res = parse_json(text_of(client.call("role_lease_issue", {
+                issue_args: dict = {
                     "role": self.role, "channel": self.channel, "model": self.model,
-                    "ttlSeconds": self.ttl, "budgetUnits": self.budget}))) or {}
-                self.record("lease", "ok", f"issued {res.get('id', '?')} for {self.role}@{self.channel} (ttl={self.ttl}s)")
+                    "ttlSeconds": self.ttl, "budgetUnits": self.budget,
+                }
+                if self.scope != DEFAULT_SCOPE:
+                    issue_args["scope"] = self.scope
+                if self.session_id:
+                    issue_args["holder_session_id"] = self.session_id
+                res = parse_json(text_of(client.call("role_lease_issue", issue_args))) or {}
+                self.record("lease", "ok", f"issued {res.get('id', '?')} for {label} (ttl={self.ttl}s)")
                 self.lease_id = res.get("id")
         except Exception as e:
             self.record("lease", "degraded", f"nebula-mcp lease tools unavailable: {type(e).__name__}: {str(e)[:120]}")
@@ -539,28 +569,36 @@ class Boot:
             return
         try:
             client = McpClient(NEBULA_MCP)
-            data = parse_json(text_of(client.call(
-                "role_lease_status", {"role": self.role, "status": "ACTIVE"}))) or {}
+            status_args: dict = {"role": self.role, "status": "ACTIVE"}
+            if self.scope != DEFAULT_SCOPE:
+                status_args["scope"] = self.scope
+            data = parse_json(text_of(client.call("role_lease_status", status_args))) or {}
             items = data.get("items") or []
         except Exception as e:  # noqa: BLE001 — degrade, never fail the turn
             self.record("lease-precheck", "degraded",
                         f"nebula-mcp lease tools unavailable: {type(e).__name__}: {str(e)[:120]}")
             return
-        mine = next((l for l in items
-                     if (l.get("channel") or self.channel) == self.channel), None)
+        mine = next(
+            (l for l in items
+             if (l.get("channel") or self.channel) == self.channel
+             and (l.get("scope") or DEFAULT_SCOPE) == self.scope),
+            None,
+        )
+        label = self._role_channel_label()
         if mine is not None:
             self.record("lease-precheck", "ok",
-                        f"active lease {mine.get('id')} for {self.role}@{self.channel} "
+                        f"active lease {mine.get('id')} for {label} "
                         f"(expires {mine.get('expires_at') or '?'})")
             return
         elsewhere = sorted({(l.get("channel") or "?") for l in items})
         other = (f"; {self.role} holds ACTIVE leases on {', '.join(elsewhere)} only"
                  if elsewhere else f"; no ACTIVE lease for {self.role} anywhere")
+        scope_flag = f" --scope {self.scope}" if self.scope != DEFAULT_SCOPE else ""
         self.record("lease-precheck", "degraded",
-                    f"no ACTIVE lease for {self.role}@{self.channel}{other} — "
+                    f"no ACTIVE lease for {label}{other} — "
                     "checkpoints advanced outside any lease window; run the full "
                     f"boot to issue one (freebuff-boot.py --role {self.role} "
-                    f"--model {self.model})")
+                    f"--model {self.model}{scope_flag})")
 
     # 3 ─ clock-in ---------------------------------------------------------
     def clock_in(self) -> None:
@@ -569,8 +607,11 @@ class Boot:
             self.record("clock-in", "skipped", f"dry-run: would POST {TIMECLOCK}/clock-in for {self.role}")
             return
         try:
+            payload: dict = {"role": self.role, "model": self.model}
+            if self.session_id:
+                payload["session_id"] = self.session_id
             status, body = http_json(f"{TIMECLOCK}/clock-in", method="POST",
-                                     body={"role": self.role, "model": self.model})
+                                     body=payload)
             # The timeclock answers 200 with {success: true, record: {...}}
             # (verified live); accept both that shape and the documented
             # {"status": "ok"} shape.
@@ -689,7 +730,7 @@ class Boot:
         try:
             row = collect_census(
                 self.role, self.model, self.channel,
-                session_id=os.environ.get("FREEBUFF_SESSION_ID"),
+                session_id=self.session_id or os.environ.get("FREEBUFF_SESSION_ID"),
                 lease_ref=self.lease_id,
                 digest_result=self.digest_summary)
             result = record_connection(row)
@@ -769,11 +810,15 @@ class Boot:
             return
         try:
             dsn = _resolve_blackboard_dsn()
-            r = advance_role_checkpoints(self.role, dsn, model=self.model)
+            if self.scope != DEFAULT_SCOPE:
+                r = advance_role_checkpoints(self.role, dsn, model=self.model, scope=self.scope)
+            else:
+                r = advance_role_checkpoints(self.role, dsn, model=self.model)
             if r["status"] == "ok":
+                scope_note = f" [{self.scope}]" if self.scope != DEFAULT_SCOPE else ""
                 self.record("blackboard-advance", "ok",
                             f"{r['advanced']} checkpoint(s) advanced to now() "
-                            f"by {self.role}")
+                            f"by {self.role}{scope_note}")
             else:
                 self.record("blackboard-advance", "degraded",
                             r.get("reason", "unknown"))
@@ -810,7 +855,10 @@ class Boot:
         print("== inbox (R17) ==")
         try:
             client = McpClient(NEBULA_MCP)
-            result = client.call("nebula_get_inbox", {"role": self.role, "limit": self.limit})
+            inbox_args: dict = {"role": self.role, "limit": self.limit}
+            if self.scope != DEFAULT_SCOPE:
+                inbox_args["scope"] = self.scope
+            result = client.call("nebula_get_inbox", inbox_args)
             data = parse_json(text_of(result)) or {}
             items = data.get("items") or []
             pointer = data.get("pointer")
@@ -836,7 +884,10 @@ class Boot:
                     return
                 newest = max((r.get("createdAt") or 0) for r in items)
                 if newest:
-                    client.call("nebula_set_inbox_pointer", {"role": self.role, "timestamp": iso_of(newest)})
+                    ptr_args: dict = {"role": self.role, "timestamp": iso_of(newest)}
+                    if self.scope != DEFAULT_SCOPE:
+                        ptr_args["scope"] = self.scope
+                    client.call("nebula_set_inbox_pointer", ptr_args)
                     self.record("inbox pointer", "ok", f"advanced to {iso_of(newest)}")
         except Exception as e:
             self.record("inbox", "degraded", f"nebula-mcp inbox unavailable: {type(e).__name__}: {str(e)[:120]}")
@@ -1108,9 +1159,14 @@ class Boot:
             dsn = _resolve_blackboard_dsn()
             redis_host, redis_port = _resolve_redis_endpoint()
             cache = RedisCache(host=redis_host, port=redis_port)
-            r = render_role_digest(self.role, dsn, cache=cache,
-                                   advance=self.blackboard_advance,
-                                   model=self.model)
+            if self.scope != DEFAULT_SCOPE:
+                r = render_role_digest(self.role, dsn, cache=cache,
+                                       advance=self.blackboard_advance,
+                                       model=self.model, scope=self.scope)
+            else:
+                r = render_role_digest(self.role, dsn, cache=cache,
+                                       advance=self.blackboard_advance,
+                                       model=self.model)
             if r["status"] == "ok":
                 print(r["format"])
                 print(json.dumps(r["digest"], indent=2, default=str))
@@ -1165,6 +1221,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--model", default=os.environ.get("NEXUS_AGENT_MODEL", "freebuff/agent"),
                     help="model ID recorded on the lease and clock-in")
     ap.add_argument("--channel", default=DEFAULT_CHANNEL, help=f"lease channel (default {DEFAULT_CHANNEL})")
+    ap.add_argument("--scope", default=os.environ.get("NEXUS_ROLE_SCOPE", DEFAULT_SCOPE),
+                    help=f"isolation scope for concurrent sessions of the same role (default {DEFAULT_SCOPE}, env NEXUS_ROLE_SCOPE)")
+    ap.add_argument("--session-id", default=os.environ.get("FREEBUFF_SESSION_ID"),
+                    help="explicit session ID for timeclock & lease correlation (env FREEBUFF_SESSION_ID; auto-generated <role>:<scope>:<pid> when --scope != default)")
     ap.add_argument("--ttl", type=int, default=DEFAULT_TTL, help=f"lease ttl seconds (default {DEFAULT_TTL})")
     ap.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help=f"lease budget units (default {DEFAULT_BUDGET})")
     ap.add_argument("--lease", choices=("auto", "skip"), default="auto",
@@ -1253,7 +1313,9 @@ def main(argv: list[str]) -> int:
         blackboard_advance_only=args.blackboard_advance_only,
         want_forum_hygiene=args.forum_hygiene,
         hygiene_force=args.hygiene_force,
-        hygiene_state_dir=args.hygiene_state_dir)
+        hygiene_state_dir=args.hygiene_state_dir,
+        scope=args.scope,
+        session_id=args.session_id)
 
     if args.attest:
         if not args.evidence:
@@ -1277,6 +1339,7 @@ def main(argv: list[str]) -> int:
     code = boot.run()
     if args.json:
         print(json.dumps({"role": args.role, "model": args.model, "channel": args.channel,
+                          "scope": boot.scope, "session_id": boot.session_id,
                           "dry_run": args.dry_run, "steps": boot.steps}, indent=2))
     return code
 

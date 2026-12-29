@@ -61,23 +61,39 @@ class FakeRedis {
 class FakePool {
   rows = new Map<string, string>();
   failWrites = false;
+  preV247 = false;
   constructor(_opts?: unknown) {}
   /** Called immediately by the service; without this, every write silently 'fails'. */
   on() { return this; }
   async end() {}
+  private rowKey(role: string, scope = 'default') {
+    return scope === 'default' ? role : `${role}:${scope}`;
+  }
   async query(text: string, values?: unknown[]) {
+    if (this.preV247 && /\bscope\b/i.test(text)) {
+      const err: any = new Error('column "scope" does not exist');
+      err.code = '42703';
+      throw err;
+    }
     if (/INSERT INTO/i.test(text)) {
       if (this.failWrites) throw new Error('relation "nebula.role_inbox_pointers" does not exist');
-      const [role, pointer] = values as [string, string];
-      this.rows.set(role, pointer);
+      const [role, pointer, scope] = values as [string, string, string | undefined];
+      this.rows.set(this.rowKey(role, scope ?? 'default'), pointer);
       return { rows: [] };
     }
     if (/WHERE role = \$1/i.test(text)) {
-      const role = (values as [string])[0];
-      const pointer = this.rows.get(role);
-      return { rows: pointer === undefined ? [] : [{ role, pointer }] };
+      const [role, scope] = values as [string, string | undefined];
+      const pointer = this.rows.get(this.rowKey(role, scope ?? 'default'));
+      return { rows: pointer === undefined ? [] : [{ role, scope: scope ?? 'default', pointer }] };
     }
-    return { rows: [...this.rows.entries()].map(([role, pointer]) => ({ role, pointer })) };
+    return {
+      rows: [...this.rows.entries()].map(([k, pointer]) => {
+        const idx = k.indexOf(':');
+        const role = idx >= 0 ? k.slice(0, idx) : k;
+        const scope = idx >= 0 ? k.slice(idx + 1) : 'default';
+        return { role, scope, pointer };
+      }),
+    };
   }
 }
 
@@ -257,5 +273,82 @@ describe('DBA-2: census reads are side-effect free and synthesize nothing', () =
     const all = await svc.getAllInboxPointers();
     expect(all['emptied-role']).toBeUndefined();
     expect(fakePool.rows.has('emptied-role')).toBe(false);
+  });
+});
+
+describe('V247: scoped inbox pointer isolation', () => {
+  it('isolates gestalt and rust scopes from each other and from default', async () => {
+    const tDefault = '2026-12-01T08:00:00.000Z';
+    const tGestalt = '2026-12-01T09:00:00.000Z';
+    const tRust = '2026-12-01T10:00:00.000Z';
+
+    expect(await svc.setInboxPointer('planner', tDefault)).toBe(true);
+    expect(await svc.setInboxPointer('planner', tGestalt, 'gestalt')).toBe(true);
+    expect(await svc.setInboxPointer('planner', tRust, 'rust')).toBe(true);
+
+    expect(fakeRedis.store.get('inbox:pointer:planner')).toBe(tDefault);
+    expect(fakeRedis.store.get('inbox:pointer:planner:gestalt')).toBe(tGestalt);
+    expect(fakeRedis.store.get('inbox:pointer:planner:rust')).toBe(tRust);
+
+    expect(await svc.getInboxPointer('planner')).toBe(tDefault);
+    expect(await svc.getInboxPointer('planner', 'gestalt')).toBe(tGestalt);
+    expect(await svc.getInboxPointer('planner', 'rust')).toBe(tRust);
+
+    const all = await svc.getAllInboxPointers();
+    expect(all['planner']).toBe(tDefault);
+    expect(all['planner:gestalt']).toBe(tGestalt);
+    expect(all['planner:rust']).toBe(tRust);
+
+    const onlyGestalt = await svc.getAllInboxPointers('gestalt');
+    expect(onlyGestalt).toEqual({ 'planner:gestalt': tGestalt });
+  });
+
+  it('falls back cleanly on pre-V247 DB for default scope and reports durable:false for non-default scope', async () => {
+    fakePool.preV247 = true;
+    const tDefault = '2026-12-01T08:00:00.000Z';
+    const tGestalt = '2026-12-01T09:00:00.000Z';
+
+    expect(await svc.setInboxPointer('planner', tDefault)).toBe(true);
+    expect(await svc.getInboxPointer('planner')).toBe(tDefault);
+
+    expect(await svc.setInboxPointer('planner', tGestalt, 'gestalt')).toBe(false);
+    expect(await svc.getInboxPointer('planner', 'gestalt')).toBe(tGestalt);
+  });
+
+  it('routes GET/PUT /api/inbox-pointer/:role with optional scope param', async () => {
+    const { createRoutes } = await import('../routes');
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createRoutes(fakePool as never));
+    const server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}/api`;
+    try {
+      const putRes = await fetch(`${base}/inbox-pointer/planner`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timestamp: ISO, scope: 'gestalt' }),
+      });
+      const putBody = (await putRes.json()) as { scope?: string; pointer?: string; durable?: boolean };
+      expect(putRes.status).toBe(200);
+      expect(putBody.scope).toBe('gestalt');
+      expect(putBody.pointer).toBe(ISO);
+      expect(putBody.durable).toBe(true);
+
+      const getScoped = await fetch(`${base}/inbox-pointer/planner?scope=gestalt`);
+      const scopedBody = (await getScoped.json()) as { scope?: string; pointer?: string | null };
+      expect(scopedBody.scope).toBe('gestalt');
+      expect(scopedBody.pointer).toBe(ISO);
+
+      const getDefault = await fetch(`${base}/inbox-pointer/planner`);
+      const defaultBody = (await getDefault.json()) as { scope?: string; pointer?: string | null };
+      expect(defaultBody.scope).toBe('default');
+      expect(defaultBody.pointer).toBeNull();
+    } finally {
+      await new Promise((r) => server.close(() => r(undefined)));
+    }
   });
 });

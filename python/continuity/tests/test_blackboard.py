@@ -415,5 +415,102 @@ class EnvRoutingTest(unittest.TestCase):
         self.assertEqual(seen, [remote_dsn, remote_dsn])
 
 
+class ScopedMultiPlannerBlackboardTest(unittest.TestCase):
+    """V247: scoped blackboard cache keys, checkpoint isolation, and pre-V247 fallback."""
+
+    def test_cache_key_for_default_vs_scoped(self):
+        self.assertEqual(bb.cache_key_for("Planner"), "nexus:blackboard:planner")
+        self.assertEqual(bb.cache_key_for("Planner", "default"), "nexus:blackboard:planner")
+        self.assertEqual(bb.cache_key_for("Planner", "  "), "nexus:blackboard:planner")
+        self.assertEqual(bb.cache_key_for("Planner", "gestalt"), "nexus:blackboard:planner:gestalt")
+        self.assertEqual(bb.cache_key_for("planner", "rust"), "nexus:blackboard:planner:rust")
+
+    def test_scoped_fetch_rebuckets_inbox_and_isolates_cache_keys(self):
+        conn = mock.MagicMock()
+        cu = conn.cursor.return_value.__enter__.return_value
+        cu.fetchone.side_effect = [(True,)]
+        cu.description = [
+            ("item_kind",), ("bucket",), ("title",),
+            ("status_rating",), ("created",), ("reason",),
+        ]
+        # 1st fetchall: base todo + inbox rows; 2nd fetchall: scoped checkpoints
+        cu.fetchall.side_effect = [
+            [
+                ("todo", "action-needed", "[planner] open task", 0,
+                 "2026-12-01T10:00:00+00:00", "inside 72h ack SLA"),
+                ("inbox", "seen", "older msg", None,
+                 "2026-12-01T08:00:00+00:00", "predates default checkpoint"),
+                ("inbox", "seen", "newer msg", None,
+                 "2026-12-01T12:00:00+00:00", "predates default checkpoint"),
+            ],
+            [
+                ("inbox", "2026-12-01T09:00:00+00:00", "2026-12-01T09:00:00+00:00"),
+                ("todo", "1970-01-01T00:00:00+00:00", "2026-12-01T09:00:00+00:00"),
+            ],
+        ]
+        cache = mock.MagicMock()
+        cache.get.return_value = None
+
+        r = bb.render_role_digest(
+            "planner", "postgresql://x", cache=cache,
+            conn_factory=lambda dsn: conn, scope="gestalt",
+        )
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["digest"]["scope"], "gestalt")
+        # older msg (08:00) < gestalt inbox checkpoint (09:00) -> seen
+        # newer msg (12:00) >= gestalt inbox checkpoint (09:00) -> action-needed
+        self.assertEqual(r["digest"]["counts"]["inbox_seen"], 1)
+        self.assertEqual(r["digest"]["counts"]["inbox_action_needed"], 1)
+        self.assertEqual(r["digest"]["counts"]["checkpoints_never_reviewed"], 1)
+        self.assertIn("blackboard [planner:gestalt]:", r["format"])
+        cache.get.assert_called_once_with("nexus:blackboard:planner:gestalt")
+        cache.setex.assert_called_once()
+        self.assertEqual(cache.setex.call_args[0][0], "nexus:blackboard:planner:gestalt")
+
+    def test_advance_checkpoints_scoped_and_pre_v247_fallback(self):
+        # 1. Scoped advance passes scope into (role, scope, item_kind)
+        conn = mock.MagicMock()
+        cu = conn.cursor.return_value.__enter__.return_value
+        cu.rowcount = 1
+        r = bb.advance_role_checkpoints(
+            "Planner", "postgresql://x", model="freebuff/buffy",
+            conn_factory=lambda dsn: conn, scope="rust",
+        )
+        self.assertEqual(r, {"status": "ok", "advanced": 2, "scope": "rust"})
+        for call in cu.execute.call_args_list:
+            self.assertEqual(call[0][1][0], "planner")
+            self.assertEqual(call[0][1][1], "rust")
+
+        # 2. Pre-V247 DB (42703 missing scope column): default scope falls back cleanly
+        class _MissingScopeErr(Exception):
+            pgcode = "42703"
+
+        conn_legacy = mock.MagicMock()
+        cu_legacy = conn_legacy.cursor.return_value.__enter__.return_value
+        cu_legacy.rowcount = 1
+        executed_sqls = []
+
+        def _exec(sql, params=None):
+            executed_sqls.append((sql, params))
+            if "ON CONFLICT (role, scope, item_kind)" in sql:
+                raise _MissingScopeErr('column "scope" does not exist')
+
+        cu_legacy.execute.side_effect = _exec
+        r_default = bb.advance_role_checkpoints(
+            "planner", "postgresql://x", model="m",
+            conn_factory=lambda dsn: conn_legacy, scope="default",
+        )
+        self.assertEqual(r_default, {"status": "ok", "advanced": 2})
+        conn_legacy.rollback.assert_called_once()
+        self.assertTrue(any("ON CONFLICT (role, item_kind)" in s for s, _ in executed_sqls))
+
+        # 3. Pre-V247 DB with non-default scope degrades honestly (never clobbers default)
+        r_scoped_fail = bb.advance_role_checkpoints(
+            "planner", "postgresql://x", model="m",
+            conn_factory=lambda dsn: conn_legacy, scope="gestalt",
+        )
+        self.assertEqual(r_scoped_fail["status"], "degraded")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

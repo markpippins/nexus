@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: nebula-srv — Nebula Knowledge-Graph API
-  version: 1.0.127dbb05
+  version: 1.0.58605f4c
   description: 'Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge
     graph, and cross-references.
 
@@ -4031,7 +4031,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
       summary: INBOX POINTERS — per-role watermark for unread messages GET /api/inbox-pointer/:role — get the inbox pointer
-        for a role
+        for a role (optionally scoped)
       parameters:
       - name: role
         in: path
@@ -4067,7 +4067,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: PUT /api/inbox-pointer/:role — set the inbox pointer for a role
+      summary: PUT /api/inbox-pointer/:role — set the inbox pointer for a role (optionally scoped)
       parameters:
       - name: role
         in: path
@@ -4104,7 +4104,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: GET /api/inbox-pointers — list all inbox pointers (debugging)
+      summary: GET /api/inbox-pointers — list all inbox pointers (debugging; optional ?scope= filter)
   /api/inventory:
     get:
       tags:
@@ -6123,7 +6123,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: 'GET /api/role-leases — list role leases (filters: role, status)'
+      summary: 'GET /api/role-leases — list role leases (filters: role, status, channel, scope)'
   /api/role-leases/{id}/renew:
     post:
       tags:
@@ -6228,8 +6228,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: GET /api/role-leases/:role/status — derived lease state for (role, channel) (D-2026-08-16-008 R1). NEVER_LEASED
-        / ACTIVE / REVOKED / EXPIRED
+      summary: GET /api/role-leases/:role/status — derived lease state for (role, channel, scope) (D-2026-08-16-008 R1 + V247).
+        NEVER_LEASED / ACTIVE / REV
       parameters:
       - name: role
         in: path
@@ -6298,8 +6298,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: 'ROLE LEASES (RoleLeases / plan 1286) — session-level leases in tackle schema: a bounded window + budget under
-        which a role on a channel may '
+      summary: POST /api/role-leases/issue — issue an ACTIVE role lease
   /api/role-leases/stale:
     get:
       tags:
