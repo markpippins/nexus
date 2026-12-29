@@ -225,6 +225,65 @@ _PROVIDER_CALLERS = {
     "ollama": _call_ollama,
 }
 
+# Harnesses / providers that are CLI-only or interactive-host-only and have no
+# direct HTTP inference caller in tackle.inference. Skipping them immediately
+# avoids burning 3 HTTP retries + backoff sleep (~30-60s) on rungs that can
+# never succeed through call_llm().
+_CLI_ONLY_HARNESS_IDS = frozenset({
+    "harn-agy-cli",
+    "harn-codex-cli",
+    "harn-codex",
+    "harn-freebuff",
+})
+_CLI_ONLY_PROVIDER_TYPES = frozenset({"codex"})
+_CLI_ONLY_HARNESS_NAMES = frozenset({
+    "agy cli",
+    "codex cli",
+    "codex cli (agent sessions)",
+    "freebuff (interactive host)",
+})
+_CLI_ONLY_BINARIES = frozenset({"agy", "codex"})
+
+
+def _cli_only_skip_reason(entry: Dict[str, Any]) -> Optional[str]:
+    """Return a concise skip reason if *entry* uses an unsupported CLI/hosted
+    harness or provider_type, or ``None`` if ``call_llm()`` can invoke it.
+
+    Checks ``harness_id``, ``provider_type``, ``harness_name``, and
+    ``invocation_semantics`` so both primary configs (which historically omit
+    ``harness_id`` in tackle-srv) and fallback configs are caught uniformly.
+    """
+    harness_id = (entry.get("harness_id") or "").strip().lower()
+    if harness_id in _CLI_ONLY_HARNESS_IDS:
+        return f"harness_id={harness_id}"
+
+    provider_type = (entry.get("provider_type") or "").strip().lower()
+    if provider_type in _CLI_ONLY_PROVIDER_TYPES:
+        return f"provider_type={provider_type}"
+
+    harness_name = (entry.get("harness_name") or "").strip().lower()
+    if harness_name in _CLI_ONLY_HARNESS_NAMES:
+        return f"harness_name={harness_name}"
+
+    semantics = entry.get("invocation_semantics")
+    if isinstance(semantics, str):
+        try:
+            semantics = json.loads(semantics)
+        except Exception:
+            semantics = None
+    if isinstance(semantics, dict):
+        binary = (semantics.get("binary") or "").strip().lower()
+        if binary in _CLI_ONLY_BINARIES:
+            return f"binary={binary}"
+        execution = semantics.get("execution")
+        if isinstance(execution, dict):
+            mode = (execution.get("mode") or "").strip().lower()
+            host = (execution.get("host") or "").strip().lower()
+            if mode == "hosted" or host == "freebuff":
+                return f"execution={host or mode}"
+
+    return None
+
 
 def _call_opencode_cli(
     model: str,
@@ -349,11 +408,21 @@ def call_llm(
     api_key = cfg.get("api_key", "") or ""
     endpoint_url = cfg.get("endpoint_url", "") or ""
 
-    # If the primary is an opencode harness (CLI-based), it is now INVOKED
-    # via _call_opencode_cli (see _call_provider) rather than skipped —
-    # skipping made roles with an all-opencode chain permanently unable to
-    # answer ("all models for this role are currently unavailable").
-    if provider_type == "opencode":
+    primary_skip_reason = _cli_only_skip_reason(cfg)
+    if primary_skip_reason is not None:
+        _log.info(
+            "Skipping CLI-only primary rung (%s): provider=%s model=%s harness=%s role=%s",
+            primary_skip_reason,
+            provider_type,
+            model_id,
+            cfg.get("harness_id") or cfg.get("harness_name", ""),
+            role,
+        )
+    elif provider_type == "opencode":
+        # If the primary is an opencode harness (CLI-based), it is INVOKED
+        # via _call_opencode_cli (see _call_provider) rather than skipped —
+        # skipping made roles with an all-opencode chain permanently unable to
+        # answer ("all models for this role are currently unavailable").
         _log.info(
             "Primary provider is 'opencode' (CLI harness) for role=%s — "
             "invoking CLI (%s)",
@@ -389,10 +458,25 @@ def call_llm(
     for fb in fallbacks:
         fb_type = fb.get("provider_type", "")
         fb_model = fb.get("model_identifier", "")
+        fb_harness = fb.get("harness_id") or fb.get("harness_name", "")
 
-        fb_key = fb.get("api_key", "") or api_key
-        fb_url = fb.get("endpoint_url", "") or endpoint_url
-        fb_harness = fb.get("harness_name", "")
+        fb_skip_reason = _cli_only_skip_reason(fb)
+        if fb_skip_reason is not None:
+            _log.info(
+                "Skipping CLI-only fallback rung (%s): provider=%s model=%s harness=%s role=%s",
+                fb_skip_reason,
+                fb_type,
+                fb_model,
+                fb_harness,
+                role,
+            )
+            continue
+
+        # Only inherit primary credentials/endpoint when primary was not a
+        # skipped CLI-only rung from a different provider.
+        inherit_primary = primary_skip_reason is None or fb_type == provider_type
+        fb_key = fb.get("api_key", "") or (api_key if inherit_primary else "")
+        fb_url = fb.get("endpoint_url", "") or (endpoint_url if inherit_primary else "")
 
         _log.info(
             "Trying fallback: provider=%s model=%s harness=%s role=%s",
@@ -426,6 +510,13 @@ def _call_with_retry(
     max_retries: int,
 ) -> Optional[str]:
     """Try a single model with retries for transient errors."""
+    if provider_type != "opencode" and provider_type not in _PROVIDER_CALLERS:
+        _log.warning(
+            "Skipping unsupported provider type without retries: %s (model=%s)",
+            provider_type,
+            model,
+        )
+        return None
     last_err = None
     for attempt in range(1, max_retries + 1):
         try:

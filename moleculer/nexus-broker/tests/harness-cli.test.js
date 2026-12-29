@@ -384,6 +384,49 @@ describe('harness-model bare vs opencode-prefixed & ladder resolution', () => {
     ])
   })
 
+  test('buildResolvedModelConfig & buildAttemptLadder preserve Codex-first priority order (0=codex -> 1=opencode -> 2=agy)', () => {
+    const resolved = buildResolvedModelConfig([
+      {
+        priority: 2,
+        model_identifier: 'gemini-4-carbon-medium',
+        provider_id: 'prov-google',
+        provider_config_json: JSON.stringify({ opencodeProvider: 'google' }),
+        harness_id: 'harn-agy-cli',
+        invocation_semantics: JSON.stringify({ binary: 'agy' }),
+      },
+      {
+        priority: 0,
+        model_identifier: 'gpt-5.6-luna',
+        provider_id: 'prov-codex',
+        provider_config_json: JSON.stringify({ opencodeProvider: 'codex' }),
+        harness_id: 'harn-codex-cli',
+        invocation_semantics: JSON.stringify({ binary: 'codex' }),
+      },
+      {
+        priority: 1,
+        model_identifier: 'big-pickle',
+        provider_id: 'prov-opencode',
+        provider_config_json: JSON.stringify({ opencodeProvider: 'opencode' }),
+        harness_id: 'harn-opencode',
+        invocation_semantics: JSON.stringify({ binary: 'opencode' }),
+      },
+    ])
+
+    assert.ok(resolved)
+    const ladder = buildAttemptLadder({
+      resolvedModel: resolved,
+      defaultHarnessId: 'harn-opencode',
+    })
+    assert.deepEqual(
+      ladder.map((r) => `${r.source}:${r.harness_id}:${r.model}`),
+      [
+        'primary:harn-codex-cli:gpt-5.6-luna',
+        'fallback:harn-opencode:opencode/big-pickle',
+        'fallback:harn-agy-cli:gemini-4-carbon-medium',
+      ],
+    )
+  })
+
   test('buildAttemptLadder respects harnessIdOverride for bare model resolution without clobbering fallback harnesses', () => {
     const resolved = buildResolvedModelConfig([
       {

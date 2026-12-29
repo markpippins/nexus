@@ -108,6 +108,7 @@ def get_role_config(role: str) -> Optional[Dict[str, Any]]:
         "provider_type": data.get("provider_type", ""),
         "api_key": data.get("api_key") or "",
         "endpoint_url": data.get("endpoint_url") or "",
+        "harness_id": data.get("harness_id", ""),
         "harness_name": data.get("harness_name", ""),
         "invocation_semantics": data.get("invocation_semantics", {}),
         "fallback_models": data.get("fallback_models", []),

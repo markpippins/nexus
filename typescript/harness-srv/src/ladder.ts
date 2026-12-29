@@ -16,14 +16,14 @@
  *     harn-agy-cli → harn-codex-cli → nvidia → opencode → opencode-go → openrouter → ollama → everything else
  *
  * Dedicated CLI harnesses (`harn-agy-cli`, `harn-codex-cli`) use bare model
- * ids without an opencode `<provider>/` prefix, so ranking is harness-aware:
- * configured agy/codex failover rungs always stay ahead of opencode catalog
- * rungs. Within opencode, catalog rungs are ranked against configured
- * fallbacks rather than dumped at the end, so a role whose fallbacks are all
- * OpenCode still reaches Nvidia before paying for a dead rung. The configured
- * PRIMARY is never moved: whoever configured the role chose it, and silently
- * replacing a deliberate primary with a catalog entry would make the config a
- * suggestion.
+ * ids without an opencode `<provider>/` prefix, so ranking is harness-aware.
+ * Configured `config_bundle` rungs ALWAYS preserve their explicit database
+ * `priority` order (`ORDER BY priority ASC`), never reordered by `HARNESS_RANK`
+ * or `PROVIDER_MODEL_RANK` — those ranks apply ONLY to unconfigured
+ * catalog-appended fallback rungs or exact `priority` ties among configured
+ * fallbacks. The configured PRIMARY is never moved: whoever configured the role
+ * chose it, and silently replacing or reordering deliberate config_bundle
+ * choices would turn explicit database priority into a suggestion.
  *
  * Everything here is pure (no db/redis/env reads apart from the two parsers
  * that take their raw value as an argument) so the ordering rules can be
@@ -173,14 +173,26 @@ function modelKey(model: string | null | undefined): string {
   return (model ?? "").trim().toLowerCase();
 }
 
+/** Normalize an optional numeric priority (finite numbers only). */
+function finitePriority(priority: number | null | undefined): number | null {
+  return typeof priority === "number" && Number.isFinite(priority) ? priority : null;
+}
+
 /**
  * Merge catalog rungs into a configured ladder.
  *
  * Rules:
  *  - The configured primary (index 0) stays first, always.
- *  - Every other rung — configured fallback or catalog addition — is ordered
- *    by provider rank, then by its original position (so configured order
- *    survives inside one provider, and the primary keeps its slot).
+ *  - Configured fallbacks (`configured[1..]`) stay ahead of unconfigured
+ *    catalog rungs and preserve their explicit database `priority` order
+ *    (`ORDER BY priority ASC`). When `priority` is omitted on configured rungs,
+ *    their input order is preserved verbatim. `rankLadderRung` (`HARNESS_RANK`
+ *    / `PROVIDER_MODEL_RANK`) is ONLY used to break exact `priority` ties
+ *    between configured fallbacks and to order unconfigured catalog-appended
+ *    rungs.
+ *  - Unconfigured catalog rungs are appended AFTER all configured rungs and
+ *    ordered by `rankLadderRung` (`nvidia → opencode → opencode-go →
+ *    openrouter → ollama → deepseek → unknown`), then by catalog position.
  *  - A model appears once: a catalog entry equal to a configured rung is
  *    dropped, not duplicated.
  *  - At most `maxRungs` rungs are returned, counting the primary. When the cap
@@ -194,7 +206,9 @@ function modelKey(model: string | null | undefined): string {
  * `makeRung` builds a ladder entry for a catalog model id, so this module
  * never needs to know how attempts carry their harness or provider.
  */
-export function mergeLadder<T extends { model?: string | null; harness_id?: string | null }>(
+export function mergeLadder<
+  T extends { model?: string | null; harness_id?: string | null; priority?: number | null },
+>(
   configured: readonly T[],
   catalog: readonly string[],
   makeRung: (model: string) => T,
@@ -208,7 +222,12 @@ export function mergeLadder<T extends { model?: string | null; harness_id?: stri
   const primaryKey = modelKey(primary.model);
   if (primaryKey) seen.add(primaryKey);
 
-  const candidates: Array<{ rung: T; rank: number; index: number; fromCatalog: boolean }> = [];
+  const configuredFallbacks: Array<{
+    rung: T;
+    priority: number | null;
+    rank: number;
+    index: number;
+  }> = [];
   rest.forEach((rung, index) => {
     const key = modelKey(rung.model);
     // A duplicate of the primary (or an earlier fallback) would pay twice for
@@ -217,41 +236,49 @@ export function mergeLadder<T extends { model?: string | null; harness_id?: stri
       if (seen.has(key)) return;
       seen.add(key);
     }
-    candidates.push({ rung, rank: rankLadderRung(rung), index, fromCatalog: false });
+    configuredFallbacks.push({
+      rung,
+      priority: finitePriority(rung.priority),
+      rank: rankLadderRung(rung),
+      index,
+    });
   });
 
-  let nextIndex = rest.length;
+  // Preserve explicit config_bundle priority order; use rankLadderRung ONLY to
+  // break exact priority ties. When priority is omitted on either rung, keep
+  // the caller's configured array order (which already came from ORDER BY priority ASC).
+  configuredFallbacks.sort((a, b) => {
+    if (a.priority !== null && b.priority !== null) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.rank - b.rank || a.index - b.index;
+    }
+    if (a.priority !== null) return -1;
+    if (b.priority !== null) return 1;
+    return a.index - b.index;
+  });
+
+  const catalogFallbacks: Array<{ rung: T; rank: number; index: number }> = [];
+  let catalogIndex = 0;
   for (const model of catalog) {
     const key = modelKey(model);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const catalogRung = makeRung(model);
-    candidates.push({
+    catalogFallbacks.push({
       rung: catalogRung,
       rank: rankLadderRung(catalogRung),
-      index: nextIndex++,
-      fromCatalog: true,
+      index: catalogIndex++,
     });
   }
 
-  candidates.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  catalogFallbacks.sort((a, b) => a.rank - b.rank || a.index - b.index);
 
-  const room = Math.max(0, cap - 1);
-  let selected = candidates;
-  if (candidates.length > room) {
-    // Configured rungs get the cap first; whatever is left is filled from the
-    // catalog in preference order. The union is then re-read in the sorted
-    // order, so rank still decides positions.
-    const keep = new Set(
-      [
-        ...candidates.filter((c) => !c.fromCatalog).slice(0, room),
-        ...candidates
-          .filter((c) => c.fromCatalog)
-          .slice(0, Math.max(0, room - candidates.filter((c) => !c.fromCatalog).length)),
-      ],
-    );
-    selected = candidates.filter((c) => keep.has(c));
-  }
-
-  return [primary, ...selected.map((c) => c.rung)];
+  // Configured rungs always claim capacity ahead of catalog additions, in their
+  // explicit priority order; remaining slots up to `cap` are filled from the
+  // rank-sorted catalog.
+  return [
+    primary,
+    ...configuredFallbacks.map((c) => c.rung),
+    ...catalogFallbacks.map((c) => c.rung),
+  ].slice(0, cap);
 }

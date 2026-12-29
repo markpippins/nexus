@@ -83,11 +83,17 @@ const merged = mergeLadder(configured, DEFAULT_CATALOG, (m) => rung(m), DEFAULT_
 check("configured primary stays first", merged[0].model === "opencode/big-pickle", merged[0]);
 check("the ladder is widened", merged.length > configured.length, merged.length);
 check("the cap is respected", merged.length <= DEFAULT_MAX_RUNGS, merged.length);
-check("nvidia is reachable before the openrouter fallback", merged.slice(1).some((r) => r.model.startsWith("nvidia/")));
+check("nvidia catalog rung is appended after configured fallbacks", merged.slice(1).some((r) => r.model.startsWith("nvidia/")));
+// Updated (Codex-first priority fix): configured config_bundle fallbacks MUST
+// preserve their explicit database priority order and never be overtaken by
+// unconfigured catalog rungs; catalog nvidia rungs append immediately after
+// configured fallbacks in provider preference order.
 check(
-  "a catalog rung sorts ahead of a lower-ranked configured fallback",
-  merged.findIndex((r) => r.model.startsWith("nvidia/")) < merged.findIndex((r) => r.model === "openrouter/openai/gpt-oss-120b"),
-  merged.map((r) => r.model),
+  "configured fallback stays ahead of unconfigured catalog rungs, with catalog nvidia first among catalog entries",
+  merged[1].model === "openrouter/openai/gpt-oss-120b" &&
+    merged[2].model.startsWith("nvidia/") &&
+    merged[2].source === "catalog",
+  merged.map((r) => `${r.source}:${r.model}`),
 );
 check(
   "configured fallbacks are not dropped while under the cap",
@@ -217,7 +223,11 @@ check(
   agyPrimaryMerged.filter((r) => r.source === "catalog"),
 );
 
-// Mixed ladder 2: opencode primary + agy/codex fallbacks + DEFAULT_CATALOG.
+// Mixed ladder 2: opencode primary + codex/agy fallbacks + DEFAULT_CATALOG.
+// Updated (Codex-first priority fix): previously this test asserted the buggy
+// HARNESS_RANK override that pulled harn-agy-cli ahead of harn-codex-cli even
+// when config_bundle ordered codex before agy. Configured fallbacks now keep
+// their explicit database priority order.
 const opencodePrimaryConfigured = [
   harnessRung("opencode/big-pickle", "harn-opencode", "configured"),
   harnessRung("gpt-5.6-luna", "harn-codex-cli", "configured"),
@@ -235,24 +245,24 @@ check(
   opencodePrimaryMerged[0],
 );
 check(
-  "agy fallback sorts ahead of codex fallback and all catalog rungs",
-  opencodePrimaryMerged[1].model === "gemini-4-carbon-medium" &&
-    opencodePrimaryMerged[1].harness_id === "harn-agy-cli",
+  "codex fallback keeps configured position 1 (agy does not jump ahead of codex)",
+  opencodePrimaryMerged[1].model === "gpt-5.6-luna" &&
+    opencodePrimaryMerged[1].harness_id === "harn-codex-cli",
   opencodePrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
 );
 check(
-  "codex fallback sorts right after agy and ahead of all catalog rungs",
-  opencodePrimaryMerged[2].model === "gpt-5.6-luna" &&
-    opencodePrimaryMerged[2].harness_id === "harn-codex-cli",
+  "agy fallback keeps configured position 2 ahead of all catalog rungs",
+  opencodePrimaryMerged[2].model === "gemini-4-carbon-medium" &&
+    opencodePrimaryMerged[2].harness_id === "harn-agy-cli",
   opencodePrimaryMerged.map((r) => `${r.harness_id}:${r.model}`),
 );
 check(
-  "catalog nvidia rungs start only after agy and codex fallbacks",
+  "catalog nvidia rungs start only after all configured fallbacks",
   opencodePrimaryMerged[3].model.startsWith("nvidia/") && opencodePrimaryMerged[3].source === "catalog",
   opencodePrimaryMerged.map((r) => `${r.source}:${r.model}`),
 );
 
-// Tight maxRungs cap must never drop agy or codex fallbacks in favor of catalog rungs.
+// Tight maxRungs cap must never drop configured codex or agy fallbacks in favor of catalog rungs.
 const mixedCapped = mergeLadder(
   opencodePrimaryConfigured,
   DEFAULT_CATALOG,
@@ -260,10 +270,117 @@ const mixedCapped = mergeLadder(
   3,
 );
 check(
-  "tight maxRungs=3 keeps opencode primary, agy fallback, and codex fallback",
+  "tight maxRungs=3 keeps opencode primary, codex fallback, and agy fallback in configured order",
   JSON.stringify(mixedCapped.map((r) => r.model)) ===
-    JSON.stringify(["opencode/big-pickle", "gemini-4-carbon-medium", "gpt-5.6-luna"]),
+    JSON.stringify(["opencode/big-pickle", "gpt-5.6-luna", "gemini-4-carbon-medium"]),
   mixedCapped.map((r) => r.model),
+);
+
+// ── explicit config_bundle priority preservation (Codex-first routing) ──
+const priorityRung = (
+  model: string,
+  harness_id: string,
+  priority: number | undefined,
+  source: "configured" | "catalog" = "configured",
+) => ({ model, harness_id, priority, source });
+
+// Exact regression test: priority 0 = harn-codex-cli, priority 1 = harn-opencode,
+// priority 2 = harn-agy-cli MUST execute 0 → 1 → 2 (Agy must NOT jump ahead of OpenCode!).
+const codexFirstConfigured = [
+  priorityRung("gpt-5.6-luna", "harn-codex-cli", 0),
+  priorityRung("opencode/big-pickle", "harn-opencode", 1),
+  priorityRung("gemini-4-carbon-medium", "harn-agy-cli", 2),
+];
+const codexFirstMerged = mergeLadder(
+  codexFirstConfigured,
+  DEFAULT_CATALOG,
+  (m) => priorityRung(m, CATALOG_HARNESS_ID, undefined, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check(
+  "codex-first configured ladder executes in exact 0 → 1 → 2 order (Codex → OpenCode → Agy)",
+  JSON.stringify(codexFirstMerged.slice(0, 3).map((r) => `${r.harness_id}:${r.model}`)) ===
+    JSON.stringify([
+      "harn-codex-cli:gpt-5.6-luna",
+      "harn-opencode:opencode/big-pickle",
+      "harn-agy-cli:gemini-4-carbon-medium",
+    ]),
+  codexFirstMerged.map((r) => `${r.source}:${r.harness_id}:${r.model}`),
+);
+check(
+  "catalog nvidia rungs append only after configured 0 → 1 → 2 rungs",
+  codexFirstMerged[3].source === "catalog" && codexFirstMerged[3].model.startsWith("nvidia/"),
+  codexFirstMerged.map((r) => `${r.source}:${r.model}`),
+);
+
+// Out-of-order explicit priority numbers on configured fallbacks sort strictly by priority ASC.
+const unsortedPriorityMerged = mergeLadder(
+  [
+    priorityRung("gpt-5.6-luna", "harn-codex-cli", 0),
+    priorityRung("gemini-4-neon-high", "harn-agy-cli", 5),
+    priorityRung("openrouter/openai/gpt-oss-120b", "harn-opencode", 1),
+  ],
+  DEFAULT_CATALOG,
+  (m) => priorityRung(m, CATALOG_HARNESS_ID, undefined, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check(
+  "explicit priority ASC wins over HARNESS_RANK even when fallbacks arrive out of order",
+  JSON.stringify(unsortedPriorityMerged.slice(0, 3).map((r) => `${r.priority}:${r.harness_id}:${r.model}`)) ===
+    JSON.stringify([
+      "0:harn-codex-cli:gpt-5.6-luna",
+      "1:harn-opencode:openrouter/openai/gpt-oss-120b",
+      "5:harn-agy-cli:gemini-4-neon-high",
+    ]),
+  unsortedPriorityMerged.map((r) => `${r.priority}:${r.harness_id}:${r.model}`),
+);
+
+// Exact priority ties among configured fallbacks break via rankLadderRung.
+const tiedPriorityMerged = mergeLadder(
+  [
+    priorityRung("gpt-5.6-luna", "harn-codex-cli", 0),
+    priorityRung("openrouter/openai/gpt-oss-120b", "harn-opencode", 2),
+    priorityRung("gemini-4-carbon-medium", "harn-agy-cli", 2),
+    priorityRung("nvidia/z-ai/glm-5.3-flash", "harn-opencode", 2),
+  ],
+  [],
+  (m) => priorityRung(m, CATALOG_HARNESS_ID, undefined, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check(
+  "exact priority ties break by rankLadderRung (agy → nvidia → openrouter)",
+  JSON.stringify(tiedPriorityMerged.map((r) => `${r.harness_id}:${r.model}`)) ===
+    JSON.stringify([
+      "harn-codex-cli:gpt-5.6-luna",
+      "harn-agy-cli:gemini-4-carbon-medium",
+      "harn-opencode:nvidia/z-ai/glm-5.3-flash",
+      "harn-opencode:openrouter/openai/gpt-oss-120b",
+    ]),
+  tiedPriorityMerged.map((r) => `${r.harness_id}:${r.model}`),
+);
+
+// Unconfigured catalog rungs passed in reverse provider order are still sorted by rankLadderRung.
+const reverseCatalogMerged = mergeLadder(
+  [priorityRung("gpt-5.6-luna", "harn-codex-cli", 0)],
+  [
+    "openrouter/openrouter/free",
+    "opencode-go/glm-5.3-flash",
+    "opencode/big-pickle",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+  ],
+  (m) => priorityRung(m, CATALOG_HARNESS_ID, undefined, "catalog"),
+  DEFAULT_MAX_RUNGS,
+);
+check(
+  "unconfigured catalog fallbacks still sort by provider preference rank",
+  JSON.stringify(reverseCatalogMerged.slice(1).map((r) => r.model)) ===
+    JSON.stringify([
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "opencode/big-pickle",
+      "opencode-go/glm-5.3-flash",
+      "openrouter/openrouter/free",
+    ]),
+  reverseCatalogMerged.map((r) => r.model),
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);
