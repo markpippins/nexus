@@ -8,7 +8,7 @@
 
 import { Pool } from "pg";
 import Redis from "ioredis";
-import { opencodeModelId, opencodeProviderFromConfig } from "./model";
+import { opencodeProviderFromConfig, resolveBundleModelId } from "./model";
 import { decideConfigAdmission, decideRoleGovernance, type ConfigAdmission, type RoleGovernanceAdmission } from "./admission";
 
 const pool = new Pool({
@@ -281,7 +281,8 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
     priority: f.priority,
     model_identifier: f.model_identifier,
     model_status: f.model_status === "deprecated" ? "deprecated" : "active",
-    opencode_model_id: opencodeModelId(
+    opencode_model_id: resolveBundleModelId(
+      f.harness_id,
       f.provider_id ?? "",
       f.model_identifier,
       opencodeProviderFromConfig(f.provider_config_json)
@@ -309,7 +310,8 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
     invocation_semantics: parseJson(primary.invocation_semantics),
     invocation_mode: primary.invocation_mode ?? "",
     fallback_models: fallbacks,
-    opencode_model_id: opencodeModelId(
+    opencode_model_id: resolveBundleModelId(
+      primary.harness_id,
       primary.provider_id ?? "",
       primary.model_identifier,
       opencodeProviderFromConfig(primary.provider_config_json)

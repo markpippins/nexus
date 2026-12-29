@@ -93,3 +93,40 @@ export function opencodeModelId(
   // Bare identifier + unmapped provider → pass through unchanged.
   return modelIdentifier;
 }
+
+/**
+ * Dedicated CLI harnesses whose `--model` flag takes a bare model identifier
+ * rather than opencode's `<provider>/<model>` wire format.
+ */
+export const BARE_MODEL_HARNESS_IDS: ReadonlySet<string> = new Set([
+  "harn-agy-cli",
+  "harn-codex-cli",
+]);
+
+/** Strip any leading provider prefix from a CLI model identifier. */
+export function stripCliModelPrefix(modelIdentifier: string): string {
+  const trimmed = modelIdentifier.trim();
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+}
+
+/**
+ * Resolve the wire `--model` value for a tackle.config_bundle row.
+ *
+ * Dedicated CLI harnesses (`harn-agy-cli`, `harn-codex-cli`) reject
+ * opencode-style `<provider>/<model>` prefixes (`google/gemini-4-neon-high`,
+ * `codex/gpt-5.6-luna`) and require the bare `model_identifier`. Other
+ * harnesses (primarily `harn-opencode`) use `opencodeModelId(...)`.
+ */
+export function resolveBundleModelId(
+  harnessId: string | null | undefined,
+  providerId: string,
+  modelIdentifier: string,
+  opencodeProviderOverride?: string
+): string {
+  const normalizedHarness = (harnessId ?? "").trim().toLowerCase();
+  if (BARE_MODEL_HARNESS_IDS.has(normalizedHarness)) {
+    return stripCliModelPrefix(modelIdentifier) || modelIdentifier.trim();
+  }
+  return opencodeModelId(providerId, modelIdentifier, opencodeProviderOverride);
+}

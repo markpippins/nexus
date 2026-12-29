@@ -21,7 +21,7 @@
  * Usage: npx tsx tests/codex-cli.test.ts
  */
 
-import { codexArgs, codexModelFromEnv, codexSandboxFromEnv, CODEX_DEFAULT_MODEL, CODEX_DEFAULT_SANDBOX } from "../src/codex-cli";
+import { codexArgs, codexModelFromEnv, codexSandboxFromEnv, stripCodexModelPrefix, CODEX_DEFAULT_MODEL, CODEX_DEFAULT_SANDBOX } from "../src/codex-cli";
 import {
   codexErrorMessages,
   codexFinalText,
@@ -87,6 +87,25 @@ console.log("== codexArgs ==");
   eq(codexModelFromEnv(""), CODEX_DEFAULT_MODEL, "blank CODEX_MODEL keeps Luna 5.6");
   eq(codexModelFromEnv("  gpt-5.4  "), "gpt-5.4", "CODEX_MODEL override is trimmed and honored");
   eq(CODEX_DEFAULT_MODEL, "gpt-5.6-luna", "the default is Luna 5.6");
+
+  // Provider-prefix stripping: codex exec rejects opencode-qualified model ids.
+  eq(stripCodexModelPrefix("codex/gpt-5.6-luna"), "gpt-5.6-luna", "stripCodexModelPrefix strips codex/ prefix");
+  eq(stripCodexModelPrefix("openai/gpt-5.6-luna"), "gpt-5.6-luna", "stripCodexModelPrefix strips openai/ prefix");
+  eq(stripCodexModelPrefix("codex/openai/gpt-5.6-luna"), "gpt-5.6-luna", "stripCodexModelPrefix strips nested prefixes");
+  eq(stripCodexModelPrefix("gpt-5.6-luna"), "gpt-5.6-luna", "stripCodexModelPrefix preserves bare model id");
+  eq(codexModelFromEnv("codex/gpt-5.6-luna"), "gpt-5.6-luna", "codexModelFromEnv strips codex/ prefix");
+  eq(codexModelFromEnv("openai/gpt-5.6-luna"), "gpt-5.6-luna", "codexModelFromEnv strips openai/ prefix");
+  eq(codexModelFromEnv("codex/"), CODEX_DEFAULT_MODEL, "trailing slash with empty bare id falls back to Luna 5.6");
+  eq(
+    codexArgs({ workDir: "/workspace/wd", model: "codex/gpt-5.6-luna" }).slice(5, 7),
+    ["--model", "gpt-5.6-luna"],
+    "codexArgs strips codex/ prefix before emitting --model"
+  );
+  eq(
+    codexArgs({ workDir: "/workspace/wd", model: "openai/gpt-5.6-luna" }).slice(5, 7),
+    ["--model", "gpt-5.6-luna"],
+    "codexArgs strips openai/ prefix before emitting --model"
+  );
 
   const persistent = codexArgs({ workDir: "/tmp/wd", persistSession: true });
   assert(!persistent.includes("--ephemeral"), "persistSession=true keeps the session on disk");
