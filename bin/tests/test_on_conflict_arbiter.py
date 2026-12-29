@@ -228,6 +228,15 @@ KNOWN_UNVERIFIABLE = {
      "resolution.admission_limit"),
     ("sql/V238__workrequest_admission_governor.sql",
      "resolution.work_request_dead_letter"),
+    # V246 (Plan #8261681 Slice 1) creates deploy.service_specs (PK service_name)
+    # and deploy.receipts (UNIQUE (release_id, host, service, attempt)). V246 is
+    # staged inert (not yet applied to live iridium PG or in the ci-bootstrap dump);
+    # both ON CONFLICT clauses match V246's exact PK/UNIQUE definitions. Retire
+    # these pins once V246 is applied live and ci-bootstrap is refreshed.
+    ("typescript/nebula-srv/src/fleet-release.ts", "deploy.service_specs"),
+    ("typescript/nebula-srv/src/fleet-release.ts", "deploy.receipts"),
+    ("moleculer/nebula/src/fleet-release.ts", "deploy.service_specs"),
+    ("moleculer/nebula/src/fleet-release.ts", "deploy.receipts"),
     ("bin/tests/test_v238_workrequest_admission_governor.py",
      "resolution.admission_limit"),
     # V239 (Campaign 6) adds lineage/budget tables that are live in `nexus`

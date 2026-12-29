@@ -173,3 +173,19 @@ export const nativeWorkRequestLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "WorkRequest read rate limit exceeded" },
 });
+
+/**
+ * Limiter for the Fleet Release & Reconciliation Control Plane API
+ * (/api/fleet/* — releases, service specs, receipts, release-status, drain-status).
+ *
+ * Scoped to the fleet control-plane routes, 300 req/min/IP — accommodates
+ * Throttler polling (15s interval), host reconcilers (60s timer), and CLI
+ * promotion polling while capping floods (CodeQL js/missing-rate-limiting).
+ */
+export const fleetReleaseLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "nebula-srv fleet release control-plane rate limit exceeded" },
+});

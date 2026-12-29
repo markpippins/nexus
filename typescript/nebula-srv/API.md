@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**238 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**253 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -88,6 +88,21 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/features/:id/work-requests` | GET /api/features/:id/work-requests — list work requests scoped to a feature |
 | POST | `/api/features/move` | COMPLEX OPERATIONS (transactional) POST /api/features/move — re-parent a feature to a different subsystem |
 | GET | `/api/feed` | GET /api/feed — WorkRequest reducer board at the Nebula origin |
+| GET | `/api/fleet/drain-status` | GET /api/fleet/drain-status — server-side read-only drain check (active harness jobs, attempts, leases) |
+| GET | `/api/fleet/hosts/:hostId/receipts` | GET /api/fleet/hosts/:hostId/receipts — list reconciliation receipts for a specific host |
+| GET | `/api/fleet/receipts` | GET /api/fleet/receipts — list host reconciliation receipts with filters |
+| POST | `/api/fleet/receipts` | POST /api/fleet/receipts — append idempotent single or batch host reconciliation receipt(s) |
+| GET | `/api/fleet/release-status` | GET /api/fleet/release-status — composite fleet release status (merged/approved/running/waves/halt) |
+| GET | `/api/fleet/releases` | GET /api/fleet/releases — list fleet releases |
+| POST | `/api/fleet/releases` | POST /api/fleet/releases — create (or idempotently replay) a fleet release candidate |
+| GET | `/api/fleet/releases/:id` | GET /api/fleet/releases/:id — get fleet release detail, waves, and receipts |
+| POST | `/api/fleet/releases/:id/halt` | POST /api/fleet/releases/:id/halt — trip the circuit breaker on a fleet release |
+| POST | `/api/fleet/releases/:id/promote` | POST /api/fleet/releases/:id/promote — approve a draft release after Wave-0 & active-release gates |
+| POST | `/api/fleet/releases/:id/rollback` | POST /api/fleet/releases/:id/rollback — create an inverse rollout targeting the previous verified release |
+| GET | `/api/fleet/service-specs` | GET /api/fleet/service-specs — list fleet service deployment specs |
+| GET | `/api/fleet/service-specs/:service` | GET /api/fleet/service-specs/:service — get a single service deployment spec |
+| PATCH | `/api/fleet/service-specs/:service` | PATCH /api/fleet/service-specs/:service — partially update an existing service deployment spec |
+| PUT | `/api/fleet/service-specs/:service` | PUT /api/fleet/service-specs/:service — upsert a complete service deployment spec |
 | GET | `/api/harvest-candidates` | GET /api/harvest-candidates — list candidates, filterable by harvest or hierarchy Sweep-tooling extras (to-do 7e2d116f): ?completed=true\|false, ?status=<value>, and an endpoint-local page cap of 1000 (global default stays 100) so a sweep can pull the full ~100+ candidate set in one call. `total` is  |
 | POST | `/api/harvest-candidates` | POST /api/harvest-candidates — create a standalone candidate (e.g. manually linked). When systemId is set, auto-upserts a harvest_context info tab on the target system. |
 | GET | `/api/harvest-candidates/:id` | GET /api/harvest-candidates/:id — full candidate with all fields |

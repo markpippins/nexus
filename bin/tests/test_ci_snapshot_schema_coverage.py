@@ -135,6 +135,10 @@ NON_APP_SCHEMAS = {
     "information_schema": "SQL-standard catalogue; exists in every database",
     "pg_temp": "per-session temporary namespace; exists on demand (e.g. "
                "bin/regenerate_memory_seed.py stages its comparison rows there)",
+    "deploy": "V246 staged inert (Plan #8261681): not yet applied to live "
+              "iridium PG; move into refresh.sh SCHEMAS() and regenerate "
+              "nexus-ci-bootstrap.sql once V246 is applied live (hand-editing "
+              "the snapshot advances git-derived DUMPV and skips nebula-srv 073+)",
 }
 
 # Floor for the vacuity check. The measured universe at the time of writing is

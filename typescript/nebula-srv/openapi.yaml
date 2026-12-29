@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: nebula-srv — Nebula Knowledge-Graph API
-  version: 1.0.05a652da
+  version: 1.0.127dbb05
   description: 'Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge
     graph, and cross-references.
 
@@ -31,6 +31,7 @@ tags:
 - name: external-ids
 - name: features
 - name: feed
+- name: fleet
 - name: harvest-candidates
 - name: harvests
 - name: health
@@ -2737,6 +2738,515 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
       summary: GET /api/feed — WorkRequest reducer board at the Nebula origin
+  /api/fleet/drain-status:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_drain_status
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/drain-status — server-side read-only drain check (active harness jobs, attempts, leases)
+  /api/fleet/hosts/{hostId}/receipts:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_hosts_hostId_receipts
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/hosts/:hostId/receipts — list reconciliation receipts for a specific host
+      parameters:
+      - name: hostId
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/fleet/receipts:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_receipts
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/receipts — list host reconciliation receipts with filters
+    post:
+      tags:
+      - fleet
+      operationId: post_fleet_receipts
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/fleet/receipts — append idempotent single or batch host reconciliation receipt(s)
+  /api/fleet/release-status:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_release_status
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/release-status — composite fleet release status (merged/approved/running/waves/halt)
+  /api/fleet/releases:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_releases
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/releases — list fleet releases
+    post:
+      tags:
+      - fleet
+      operationId: post_fleet_releases
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/fleet/releases — create (or idempotently replay) a fleet release candidate
+  /api/fleet/releases/{id}:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_releases_id
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/releases/:id — get fleet release detail, waves, and receipts
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/fleet/releases/{id}/halt:
+    post:
+      tags:
+      - fleet
+      operationId: post_fleet_releases_id_halt
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/fleet/releases/:id/halt — trip the circuit breaker on a fleet release
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/fleet/releases/{id}/promote:
+    post:
+      tags:
+      - fleet
+      operationId: post_fleet_releases_id_promote
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/fleet/releases/:id/promote — approve a draft release after Wave-0 & active-release gates
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/fleet/releases/{id}/rollback:
+    post:
+      tags:
+      - fleet
+      operationId: post_fleet_releases_id_rollback
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: POST /api/fleet/releases/:id/rollback — create an inverse rollout targeting the previous verified release
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/fleet/service-specs:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_service_specs
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/service-specs — list fleet service deployment specs
+  /api/fleet/service-specs/{service}:
+    get:
+      tags:
+      - fleet
+      operationId: get_fleet_service_specs_service
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: GET /api/fleet/service-specs/:service — get a single service deployment spec
+      parameters:
+      - name: service
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags:
+      - fleet
+      operationId: patch_fleet_service_specs_service
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: PATCH /api/fleet/service-specs/:service — partially update an existing service deployment spec
+      parameters:
+      - name: service
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags:
+      - fleet
+      operationId: put_fleet_service_specs_service
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonBody'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      summary: PUT /api/fleet/service-specs/:service — upsert a complete service deployment spec
+      parameters:
+      - name: service
+        in: path
+        required: true
+        schema:
+          type: string
   /api/harvest-candidates:
     get:
       tags:
