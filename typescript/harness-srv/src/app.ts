@@ -888,6 +888,7 @@ app.post("/run", async (req, res) => {
         model: string | undefined;
         model_identifier: string | undefined;
         harness_id: string;
+        priority?: number;
         source: "primary" | "fallback";
       }> = [
         {
@@ -900,13 +901,14 @@ app.post("/run", async (req, res) => {
           model: f.opencode_model_id,
           model_identifier: f.model_identifier,
           harness_id: f.harness_id,
+          priority: f.priority,
           source: "fallback" as const,
         })),
       ];
 
       // Widen beyond the role's bundles (src/ladder.ts): configured rungs keep
-      // their order inside a harness/provider, catalog rungs run on opencode
-      // and fill the gaps, and the configured primary is never moved.
+      // their explicit database priority order, and unconfigured opencode
+      // catalog rungs are appended after them in preference order.
       const attempts = mergeLadder(
         configuredAttempts,
         LADDER_CATALOG,
@@ -1549,6 +1551,7 @@ app.post("/run-direct", async (req, res) => {
       model: string;
       model_identifier: string;
       harness_id: string;
+      priority?: number;
       source: "primary" | "fallback";
     }> = [
       {
@@ -1561,12 +1564,13 @@ app.post("/run-direct", async (req, res) => {
         model: f.opencode_model_id,
         model_identifier: f.model_identifier,
         harness_id: f.harness_id,
+        priority: f.priority,
         source: "fallback" as const,
       })),
     ];
 
-    // Same widening as /run: opencode catalog rungs ranked against the
-    // configured fallbacks, configured primary untouched.
+    // Same widening as /run: configured rungs preserve their explicit database
+    // priority order, and opencode catalog rungs append after them.
     const attempts = mergeLadder(
       configuredAttempts,
       LADDER_CATALOG,

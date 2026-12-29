@@ -147,4 +147,65 @@ describe("moleculer/harness resolveRoleModel — model_status and deprecation ti
       opencode_model_id: "nvidia/z-ai/glm-5.3-flash",
     });
   });
+
+  test("preserves Codex-first priority order (0=codex -> 1=opencode -> 2=agy) without letting agy jump ahead", async () => {
+    queryMock.mockResolvedValueOnce({
+      rows: [
+        {
+          priority: 2,
+          model_identifier: "gemini-4-carbon-medium",
+          model_status: "active",
+          provider_id: "prov-google",
+          provider_name: "Google Gemini",
+          provider_type: "google",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"google"}',
+          endpoint_url: null,
+          harness_id: "harn-agy-cli",
+          harness_name: "Agy CLI",
+          invocation_semantics: '{"binary":"agy"}',
+          invocation_mode: "CLI",
+        },
+        {
+          priority: 0,
+          model_identifier: "gpt-5.6-luna",
+          model_status: "active",
+          provider_id: "prov-codex",
+          provider_name: "Codex",
+          provider_type: "codex",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"codex"}',
+          endpoint_url: null,
+          harness_id: "harn-codex-cli",
+          harness_name: "Codex CLI",
+          invocation_semantics: '{"binary":"codex"}',
+          invocation_mode: "CLI",
+        },
+        {
+          priority: 1,
+          model_identifier: "big-pickle",
+          model_status: "active",
+          provider_id: "prov-opencode",
+          provider_name: "OpenCode",
+          provider_type: "opencode",
+          api_key: null,
+          provider_config_json: '{"opencodeProvider":"opencode"}',
+          endpoint_url: null,
+          harness_id: "harn-opencode",
+          harness_name: "Opencode CLI",
+          invocation_semantics: '{"binary":"opencode"}',
+          invocation_mode: "CLI",
+        },
+      ],
+    });
+
+    const resolved = await resolveRoleModel("engineer");
+    expect(resolved).not.toBeNull();
+    expect(resolved?.harness_id).toBe("harn-codex-cli");
+    expect(resolved?.opencode_model_id).toBe("gpt-5.6-luna");
+    expect(resolved?.fallback_models.map((f) => `${f.priority}:${f.harness_id}:${f.opencode_model_id}`)).toEqual([
+      "1:harn-opencode:opencode/big-pickle",
+      "2:harn-agy-cli:gemini-4-carbon-medium",
+    ]);
+  });
 });
