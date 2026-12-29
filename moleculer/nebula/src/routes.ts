@@ -10,7 +10,8 @@ import * as bs from './block-segmentation.service';
 import * as bsRedis from './services/block-segmentation-redis.service';
 import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
-import { attestationsLimiter, nativeWorkRequestLimiter } from './limiter';
+import { attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter } from './limiter';
+import { fleetReleaseHandlers } from './fleet-release';
 import {
   camelCaseRow,
   AGENT_RECORD_LIST_COLUMNS,
@@ -9669,6 +9670,43 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       message: 'system_external_ids has been replaced by asset_relation. Use PATCH on semantics-srv (port 3160) for asset_relation updates.',
     });
   });
+
+  // ── Fleet Release & Reconciliation Control Plane (Plan #8261681, V246) ──
+  const fleet = fleetReleaseHandlers(pool);
+
+  // GET /api/fleet/releases — list fleet releases
+  router.get('/fleet/releases', fleetReleaseLimiter, fleet.listReleases);
+  // POST /api/fleet/releases — create (or idempotently replay) a fleet release candidate
+  router.post('/fleet/releases', fleetReleaseLimiter, fleet.createRelease);
+  // GET /api/fleet/releases/:id — get fleet release detail, waves, and receipts
+  router.get('/fleet/releases/:id', fleetReleaseLimiter, fleet.getRelease);
+  // POST /api/fleet/releases/:id/promote — approve a draft release after Wave-0 & active-release gates
+  router.post('/fleet/releases/:id/promote', fleetReleaseLimiter, fleet.promoteRelease);
+  // POST /api/fleet/releases/:id/halt — trip the circuit breaker on a fleet release
+  router.post('/fleet/releases/:id/halt', fleetReleaseLimiter, fleet.haltRelease);
+  // POST /api/fleet/releases/:id/rollback — create an inverse rollout targeting the previous verified release
+  router.post('/fleet/releases/:id/rollback', fleetReleaseLimiter, fleet.rollbackRelease);
+
+  // GET /api/fleet/service-specs — list fleet service deployment specs
+  router.get('/fleet/service-specs', fleetReleaseLimiter, fleet.listServiceSpecs);
+  // GET /api/fleet/service-specs/:service — get a single service deployment spec
+  router.get('/fleet/service-specs/:service', fleetReleaseLimiter, fleet.getServiceSpec);
+  // PUT /api/fleet/service-specs/:service — upsert a complete service deployment spec
+  router.put('/fleet/service-specs/:service', fleetReleaseLimiter, fleet.putServiceSpec);
+  // PATCH /api/fleet/service-specs/:service — partially update an existing service deployment spec
+  router.patch('/fleet/service-specs/:service', fleetReleaseLimiter, fleet.patchServiceSpec);
+
+  // POST /api/fleet/receipts — append idempotent single or batch host reconciliation receipt(s)
+  router.post('/fleet/receipts', fleetReleaseLimiter, fleet.createReceipt);
+  // GET /api/fleet/receipts — list host reconciliation receipts with filters
+  router.get('/fleet/receipts', fleetReleaseLimiter, fleet.listReceipts);
+  // GET /api/fleet/hosts/:hostId/receipts — list reconciliation receipts for a specific host
+  router.get('/fleet/hosts/:hostId/receipts', fleetReleaseLimiter, fleet.listHostReceipts);
+
+  // GET /api/fleet/release-status — composite fleet release status (merged/approved/running/waves/halt)
+  router.get('/fleet/release-status', fleetReleaseLimiter, fleet.getReleaseStatus);
+  // GET /api/fleet/drain-status — server-side read-only drain check (active harness jobs, attempts, leases)
+  router.get('/fleet/drain-status', fleetReleaseLimiter, fleet.getDrainStatus);
 
   return router;
 }
