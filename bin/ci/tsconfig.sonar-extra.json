@@ -23,6 +23,8 @@
     "../../typescript/harness-srv/tests/**/*.ts",
     "../../typescript/harness-srv/vitest.config.ts",
     "../../typescript/heartbeat-client/cli.ts",
+    "../../typescript/knowledge-mcp/vitest.config.ts",
+    "../../typescript/knowledge-srv/vitest.config.ts",
     "../../typescript/mcp-bridge/tests/**/*.ts",
     "../../typescript/nebula-mcp/vitest.config.ts",
     "../../typescript/nebula-srv/migrations/*.ts",

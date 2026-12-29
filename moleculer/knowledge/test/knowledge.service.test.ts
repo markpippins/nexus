@@ -21,7 +21,19 @@
  */
 import { __test } from "../services/knowledge.service";
 
-const { intParam, strParam, dbFailure, badRequest, notFound, INCUMBENT_PORT_ECHO } = __test;
+const {
+  intParam,
+  strParam,
+  dbFailure,
+  badRequest,
+  notFound,
+  INCUMBENT_PORT_ECHO,
+  validateAssertion,
+  validateKnowledgeLevel,
+  validateOptionalUuid,
+  validateOptionalTimestamp,
+  validateValidWindow,
+} = __test;
 
 describe("query ladder (incumbent intParam/strParam, routes/knowledge.ts)", () => {
   it("intParam defaults: limit 100, offset 0", () => {
@@ -154,5 +166,51 @@ describe("health contract shape (incumbent index.ts app.get('/health'))", () => 
     ) as any;
     expect(err.code).toBe(503);
     expect(err.data.envelope).toEqual({ status: "unhealthy", error: "connect ECONNREFUSED" });
+  });
+});
+
+describe("V158/V105 epistemic & provenance validation parity", () => {
+  it("validateAssertion defaults only when undefined and rejects invalid values", () => {
+    expect(validateAssertion(undefined, "asserted")).toEqual({ ok: true, value: "asserted" });
+    expect(validateAssertion(undefined)).toEqual({ ok: true, value: undefined });
+    expect(validateAssertion("inferred", "asserted")).toEqual({ ok: true, value: "inferred" });
+    expect(validateAssertion("disputed")).toEqual({ ok: true, value: "disputed" });
+    expect(validateAssertion("exploratory")).toEqual({
+      ok: false,
+      error: "Invalid assertion: must be one of asserted, inferred, disputed",
+    });
+    expect(validateAssertion(null)).toEqual({
+      ok: false,
+      error: "Invalid assertion: must be one of asserted, inferred, disputed",
+    });
+  });
+
+  it("validateKnowledgeLevel accepts null/L1-L4 and rejects L9", () => {
+    expect(validateKnowledgeLevel(undefined)).toEqual({ ok: true, value: undefined });
+    expect(validateKnowledgeLevel(null)).toEqual({ ok: true, value: null });
+    for (const lvl of ["L1", "L2", "L3", "L4"]) {
+      expect(validateKnowledgeLevel(lvl)).toEqual({ ok: true, value: lvl });
+    }
+    expect(validateKnowledgeLevel("L9")).toEqual({
+      ok: false,
+      error: "Invalid knowledge_level: must be one of L1, L2, L3, L4",
+    });
+  });
+
+  it("validateOptionalUuid and validateOptionalTimestamp + validateValidWindow", () => {
+    expect(validateOptionalUuid("11111111-2222-4333-8444-555555555555", "asset_id")).toEqual({
+      ok: true,
+      value: "11111111-2222-4333-8444-555555555555",
+    });
+    expect(validateOptionalUuid("bad-uuid", "asset_id").ok).toBe(false);
+    expect(validateOptionalTimestamp("2026-01-01T00:00:00Z", "valid_from")).toEqual({
+      ok: true,
+      value: "2026-01-01T00:00:00Z",
+    });
+    expect(validateOptionalTimestamp("not-a-date", "valid_from").ok).toBe(false);
+    expect(validateValidWindow("2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z")).toBeNull();
+    expect(validateValidWindow("2026-12-31T00:00:00Z", "2026-01-01T00:00:00Z")).toBe(
+      "valid_from must be less than or equal to valid_to"
+    );
   });
 });

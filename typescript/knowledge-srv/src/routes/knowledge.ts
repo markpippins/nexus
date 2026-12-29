@@ -3,7 +3,11 @@ import { query, queryOne } from "../db/client.js";
 
 const router = Router();
 
-// ── helpers ─────────────────────────────────────────────────────────
+// ── helpers & validation ────────────────────────────────────────────
+export const VALID_ASSERTIONS = new Set(["asserted", "inferred", "disputed"]);
+export const VALID_KNOWLEDGE_LEVELS = new Set(["L1", "L2", "L3", "L4"]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function intParam(v: any, dflt: number, min = 0, max = 500): number {
   const n = v === undefined ? dflt : parseInt(String(v), 10);
   if (Number.isNaN(n)) return dflt;
@@ -14,22 +18,88 @@ function strParam(v: any, dflt: string = ""): string {
   return typeof v === "string" ? v : dflt;
 }
 
+type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export function validateAssertion(v: unknown, requiredDefault?: string): ValidationResult<string | undefined> {
+  if (v === undefined) return { ok: true, value: requiredDefault };
+  if (typeof v !== "string" || !VALID_ASSERTIONS.has(v)) {
+    return { ok: false, error: "Invalid assertion: must be one of asserted, inferred, disputed" };
+  }
+  return { ok: true, value: v };
+}
+
+export function validateKnowledgeLevel(v: unknown): ValidationResult<string | null | undefined> {
+  if (v === undefined) return { ok: true, value: undefined };
+  if (v === null) return { ok: true, value: null };
+  if (typeof v !== "string" || !VALID_KNOWLEDGE_LEVELS.has(v)) {
+    return { ok: false, error: "Invalid knowledge_level: must be one of L1, L2, L3, L4" };
+  }
+  return { ok: true, value: v };
+}
+
+export function validateOptionalUuid(v: unknown, fieldName: string): ValidationResult<string | null | undefined> {
+  if (v === undefined) return { ok: true, value: undefined };
+  if (v === null) return { ok: true, value: null };
+  if (typeof v !== "string" || !UUID_RE.test(v)) {
+    return { ok: false, error: `Invalid ${fieldName}: must be a UUID` };
+  }
+  return { ok: true, value: v };
+}
+
+export function validateOptionalTimestamp(v: unknown, fieldName: string): ValidationResult<string | null | undefined> {
+  if (v === undefined) return { ok: true, value: undefined };
+  if (v === null) return { ok: true, value: null };
+  if (typeof v !== "string" || v.trim() === "" || Number.isNaN(Date.parse(v))) {
+    return { ok: false, error: `Invalid ${fieldName}: must be an ISO-8601 timestamp` };
+  }
+  return { ok: true, value: v };
+}
+
+export function validateValidWindow(validFrom: string | null | undefined, validTo: string | null | undefined): string | null {
+  if (validFrom && validTo && Date.parse(validFrom) > Date.parse(validTo)) {
+    return "valid_from must be less than or equal to valid_to";
+  }
+  return null;
+}
+
+function isPgInputError(err: any): boolean {
+  return err?.code === "23514" || err?.code === "22P02" || err?.code === "22007";
+}
+
 // ── graph_entities ─────────────────────────────────────────────────
 
-// GET /knowledge/entities?section=&entity_type=&status=&search=&limit=&offset=
+// GET /knowledge/entities?section=&entity_type=&status=&assertion=&knowledge_level=&search=&limit=&offset=
 router.get("/entities", async (req: Request, res: Response) => {
   try {
-    const { section, entity_type: entityType, status, search } = req.query as Record<string, string | undefined>;
+    const {
+      section,
+      entity_type: entityType,
+      status,
+      assertion,
+      knowledge_level: knowledgeLevel,
+      search,
+    } = req.query as Record<string, string | undefined>;
     const limit = intParam(req.query.limit, 100, 1, 500);
     const offset = intParam(req.query.offset, 0, 0);
+
+    if (assertion !== undefined && assertion !== "") {
+      const check = validateAssertion(assertion);
+      if (!check.ok) return res.status(400).json({ error: check.error });
+    }
+    if (knowledgeLevel !== undefined && knowledgeLevel !== "") {
+      const check = validateKnowledgeLevel(knowledgeLevel);
+      if (!check.ok) return res.status(400).json({ error: check.error });
+    }
 
     const conditions: string[] = [];
     const params: any[] = [];
     let i = 1;
-    if (section)    { conditions.push(`section = $${i++}`);       params.push(section); }
-    if (entityType) { conditions.push(`entity_type = $${i++}`);  params.push(entityType); }
-    if (status)     { conditions.push(`status = $${i++}`);        params.push(status); }
-    if (search)     { conditions.push(`(name ILIKE $${i} OR description ILIKE $${i})`); params.push(`%${search}%`); i++; }
+    if (section)        { conditions.push(`section = $${i++}`);         params.push(section); }
+    if (entityType)     { conditions.push(`entity_type = $${i++}`);     params.push(entityType); }
+    if (status)         { conditions.push(`status = $${i++}`);          params.push(status); }
+    if (assertion)      { conditions.push(`assertion = $${i++}`);       params.push(assertion); }
+    if (knowledgeLevel) { conditions.push(`knowledge_level = $${i++}`); params.push(knowledgeLevel); }
+    if (search)         { conditions.push(`(name ILIKE $${i} OR description ILIKE $${i})`); params.push(`%${search}%`); i++; }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     params.push(limit); params.push(offset);
@@ -37,6 +107,8 @@ router.get("/entities", async (req: Request, res: Response) => {
     const sql = `
       SELECT id, section, entity_id, name, entity_type, status,
              substring(description, 1, 500) AS description_abbr,
+             source_file, checksum, asset_id, authority_ref,
+             knowledge_level, assertion, valid_from, valid_to,
              created_at, updated_at
       FROM graph_entities
       ${where}
@@ -82,15 +154,49 @@ router.post("/entities", async (req: Request, res: Response) => {
     if (!section || !entity_id) {
       return res.status(400).json({ error: "section and entity_id are required" });
     }
+
+    const assertionCheck = validateAssertion(body.assertion, "asserted");
+    if (!assertionCheck.ok) return res.status(400).json({ error: assertionCheck.error });
+
+    const levelCheck = validateKnowledgeLevel(body.knowledge_level);
+    if (!levelCheck.ok) return res.status(400).json({ error: levelCheck.error });
+
+    const assetCheck = validateOptionalUuid(body.asset_id, "asset_id");
+    if (!assetCheck.ok) return res.status(400).json({ error: assetCheck.error });
+
+    const validFromCheck = validateOptionalTimestamp(body.valid_from, "valid_from");
+    if (!validFromCheck.ok) return res.status(400).json({ error: validFromCheck.error });
+
+    const validToCheck = validateOptionalTimestamp(body.valid_to, "valid_to");
+    if (!validToCheck.ok) return res.status(400).json({ error: validToCheck.error });
+
+    const windowErr = validateValidWindow(validFromCheck.value, validToCheck.value);
+    if (windowErr) return res.status(400).json({ error: windowErr });
+
+    if (body.properties === null) {
+      return res.status(400).json({ error: "Invalid properties: must be a JSON object" });
+    }
+
     const name = strParam(body.name, entity_id);
     const entity_type = body.entity_type ?? null;
     const status = body.status ?? null;
     const description = body.description ?? null;
     const properties = body.properties ?? {};
     const source_file = body.source_file ?? null;
+    const checksum = body.checksum ?? null;
+    const asset_id = assetCheck.value ?? null;
+    const authority_ref = body.authority_ref ?? null;
+    const knowledge_level = levelCheck.value ?? null;
+    const assertion = assertionCheck.value as string;
+    const valid_from = validFromCheck.value ?? null;
+    const valid_to = validToCheck.value ?? null;
+
     const row = await queryOne(
-      `INSERT INTO graph_entities (section, entity_id, name, entity_type, status, description, properties, source_file)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO graph_entities (
+         section, entity_id, name, entity_type, status, description, properties, source_file,
+         checksum, asset_id, authority_ref, knowledge_level, assertion, valid_from, valid_to
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        ON CONFLICT (section, entity_id) DO UPDATE SET
          name = EXCLUDED.name,
          entity_type = EXCLUDED.entity_type,
@@ -98,41 +204,102 @@ router.post("/entities", async (req: Request, res: Response) => {
          description = EXCLUDED.description,
          properties = EXCLUDED.properties,
          source_file = EXCLUDED.source_file,
+         checksum = EXCLUDED.checksum,
+         asset_id = EXCLUDED.asset_id,
+         authority_ref = EXCLUDED.authority_ref,
+         knowledge_level = EXCLUDED.knowledge_level,
+         assertion = EXCLUDED.assertion,
+         valid_from = EXCLUDED.valid_from,
+         valid_to = EXCLUDED.valid_to,
          updated_at = now()
-       RETURNING id, section, entity_id, name, entity_type, status, created_at, updated_at`,
-      [section, entity_id, name, entity_type, status, description, properties, source_file]
+       RETURNING id, section, entity_id, name, entity_type, status, description, properties,
+                 source_file, checksum, asset_id, authority_ref, knowledge_level,
+                 assertion, valid_from, valid_to, created_at, updated_at`,
+      [
+        section, entity_id, name, entity_type, status, description, properties, source_file,
+        checksum, asset_id, authority_ref, knowledge_level, assertion, valid_from, valid_to,
+      ]
     );
     res.status(201).json(row);
   } catch (err: any) {
+    if (isPgInputError(err)) {
+      return res.status(400).json({ error: err?.message ?? String(err) });
+    }
     res.status(500).json({ error: "Failed to create entity", message: err?.message ?? String(err) });
   }
 });
 
 // PUT /knowledge/entities/:section/:entity_id — update a graph entity
 router.put("/entities/:section/:entity_id", async (req: Request, res: Response) => {
+  // Omitted (undefined) fields preserve their existing values; explicit null clears nullable columns.
   try {
     const { section, entity_id } = req.params;
     const body = req.body ?? {};
-    const name = body.name !== undefined ? body.name : null;
-    const entity_type = body.entity_type !== undefined ? body.entity_type : null;
-    const status = body.status !== undefined ? body.status : null;
-    const description = body.description !== undefined ? body.description : null;
-    const properties = body.properties !== undefined ? body.properties : null;
+
+    const assertionCheck = validateAssertion(body.assertion);
+    if (!assertionCheck.ok) return res.status(400).json({ error: assertionCheck.error });
+
+    const levelCheck = validateKnowledgeLevel(body.knowledge_level);
+    if (!levelCheck.ok) return res.status(400).json({ error: levelCheck.error });
+
+    const assetCheck = validateOptionalUuid(body.asset_id, "asset_id");
+    if (!assetCheck.ok) return res.status(400).json({ error: assetCheck.error });
+
+    const validFromCheck = validateOptionalTimestamp(body.valid_from, "valid_from");
+    if (!validFromCheck.ok) return res.status(400).json({ error: validFromCheck.error });
+
+    const validToCheck = validateOptionalTimestamp(body.valid_to, "valid_to");
+    if (!validToCheck.ok) return res.status(400).json({ error: validToCheck.error });
+
+    const windowErr = validateValidWindow(validFromCheck.value, validToCheck.value);
+    if (windowErr) return res.status(400).json({ error: windowErr });
+
+    if (body.properties === null) {
+      return res.status(400).json({ error: "Invalid properties: must be a JSON object" });
+    }
+
+    const sets: string[] = [];
+    const params: any[] = [section, entity_id];
+    let i = 3;
+
+    const addField = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        sets.push(`${col} = $${i++}`);
+        params.push(val);
+      }
+    };
+
+    addField("name", body.name);
+    addField("entity_type", body.entity_type);
+    addField("status", body.status);
+    addField("description", body.description);
+    addField("properties", body.properties);
+    addField("source_file", body.source_file);
+    addField("checksum", body.checksum);
+    addField("asset_id", assetCheck.value);
+    addField("authority_ref", body.authority_ref);
+    addField("knowledge_level", levelCheck.value);
+    addField("assertion", assertionCheck.value);
+    addField("valid_from", validFromCheck.value);
+    addField("valid_to", validToCheck.value);
+
+    sets.push("updated_at = now()");
+
     const row = await queryOne(
       `UPDATE graph_entities SET
-         name = COALESCE($3, name),
-         entity_type = COALESCE($4, entity_type),
-         status = COALESCE($5, status),
-         description = COALESCE($6, description),
-         properties = COALESCE($7, properties),
-         updated_at = now()
+         ${sets.join(",\n         ")}
        WHERE section = $1 AND entity_id = $2
-       RETURNING id, section, entity_id, name, entity_type, status, description, properties, updated_at`,
-      [section, entity_id, name, entity_type, status, description, properties]
+       RETURNING id, section, entity_id, name, entity_type, status, description, properties,
+                 source_file, checksum, asset_id, authority_ref, knowledge_level,
+                 assertion, valid_from, valid_to, created_at, updated_at`,
+      params
     );
     if (!row) return res.status(404).json({ error: `Entity not found: ${section}/${entity_id}` });
     res.json(row);
   } catch (err: any) {
+    if (isPgInputError(err)) {
+      return res.status(400).json({ error: err?.message ?? String(err) });
+    }
     res.status(500).json({ error: "Failed to update entity", message: err?.message ?? String(err) });
   }
 });
@@ -177,7 +344,10 @@ router.get("/entities/:section/:entity_id/relations", async (req: Request, res: 
     const { section, entity_id: entityId } = req.params;
     const [outbound, inbound] = await Promise.all([
       query(
-        `SELECT e.id, e.relation_type, e.target_section, e.target_id, e.properties, tgt.name AS target_name
+        `SELECT e.id, e.relation_type, e.target_section, e.target_id, e.properties,
+                e.source_migration_id, e.resolution, e.unresolved_reason,
+                e.assertion, e.valid_from, e.valid_to, e.created_at,
+                tgt.name AS target_name
          FROM graph_edges e
          LEFT JOIN graph_entities tgt ON tgt.section = e.target_section AND tgt.entity_id = e.target_id
          WHERE e.source_section = $1 AND e.source_id = $2
@@ -185,7 +355,10 @@ router.get("/entities/:section/:entity_id/relations", async (req: Request, res: 
         [section, entityId]
       ),
       query(
-        `SELECT e.id, e.relation_type, e.source_section, e.source_id, e.properties, src.name AS source_name
+        `SELECT e.id, e.relation_type, e.source_section, e.source_id, e.properties,
+                e.source_migration_id, e.resolution, e.unresolved_reason,
+                e.assertion, e.valid_from, e.valid_to, e.created_at,
+                src.name AS source_name
          FROM graph_edges e
          LEFT JOIN graph_entities src ON src.section = e.source_section AND src.entity_id = e.source_id
          WHERE e.target_section = $1 AND e.target_id = $2
@@ -206,14 +379,25 @@ router.get("/entities/:section/:entity_id/relations", async (req: Request, res: 
 
 // ── graph_edges ────────────────────────────────────────────────────
 
-// GET /knowledge/edges?source_section=&source_id=&target_section=&target_id=&relation_type=&limit=&offset=
+// GET /knowledge/edges?source_section=&source_id=&target_section=&target_id=&relation_type=&assertion=&resolution=&limit=&offset=
 router.get("/edges", async (req: Request, res: Response) => {
   try {
-    const { source_section: sourceSection, source_id: sourceId,
-            target_section: targetSection, target_id: targetId,
-            relation_type: relationType } = req.query as Record<string, string | undefined>;
+    const {
+      source_section: sourceSection,
+      source_id: sourceId,
+      target_section: targetSection,
+      target_id: targetId,
+      relation_type: relationType,
+      assertion,
+      resolution,
+    } = req.query as Record<string, string | undefined>;
     const limit = intParam(req.query.limit, 100, 1, 500);
     const offset = intParam(req.query.offset, 0, 0);
+
+    if (assertion !== undefined && assertion !== "") {
+      const check = validateAssertion(assertion);
+      if (!check.ok) return res.status(400).json({ error: check.error });
+    }
 
     const conditions: string[] = [];
     const params: any[] = [];
@@ -223,6 +407,8 @@ router.get("/edges", async (req: Request, res: Response) => {
     if (targetSection) { conditions.push(`e.target_section = $${i++}`); params.push(targetSection); }
     if (targetId)      { conditions.push(`e.target_id = $${i++}`);      params.push(targetId); }
     if (relationType)  { conditions.push(`e.relation_type = $${i++}`);  params.push(relationType); }
+    if (assertion)     { conditions.push(`e.assertion = $${i++}`);      params.push(assertion); }
+    if (resolution)    { conditions.push(`e.resolution = $${i++}`);     params.push(resolution); }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     params.push(limit); params.push(offset);
@@ -230,6 +416,8 @@ router.get("/edges", async (req: Request, res: Response) => {
     const sql = `
       SELECT e.id, e.source_section, e.source_id, e.relation_type,
              e.target_section, e.target_id, e.properties, e.created_at,
+             e.source_migration_id, e.resolution, e.unresolved_reason,
+             e.assertion, e.valid_from, e.valid_to,
              src.name AS source_name, tgt.name AS target_name
       FROM graph_edges e
       LEFT JOIN graph_entities src ON src.section = e.source_section AND src.entity_id = e.source_id
@@ -247,8 +435,6 @@ router.get("/edges", async (req: Request, res: Response) => {
   }
 });
 
-// ── graph_cross_references ─────────────────────────────────────────
-
 // POST /knowledge/edges — create a graph edge
 router.post("/edges", async (req: Request, res: Response) => {
   try {
@@ -261,18 +447,67 @@ router.post("/edges", async (req: Request, res: Response) => {
     if (!source_section || !source_id || !relation_type || !target_id) {
       return res.status(400).json({ error: "source_section, source_id, relation_type, target_id are required" });
     }
+
+    const assertionCheck = validateAssertion(body.assertion, "asserted");
+    if (!assertionCheck.ok) return res.status(400).json({ error: assertionCheck.error });
+
+    const migrationCheck = validateOptionalUuid(body.source_migration_id, "source_migration_id");
+    if (!migrationCheck.ok) return res.status(400).json({ error: migrationCheck.error });
+
+    const validFromCheck = validateOptionalTimestamp(body.valid_from, "valid_from");
+    if (!validFromCheck.ok) return res.status(400).json({ error: validFromCheck.error });
+
+    const validToCheck = validateOptionalTimestamp(body.valid_to, "valid_to");
+    if (!validToCheck.ok) return res.status(400).json({ error: validToCheck.error });
+
+    const windowErr = validateValidWindow(validFromCheck.value, validToCheck.value);
+    if (windowErr) return res.status(400).json({ error: windowErr });
+
+    if (body.properties === null) {
+      return res.status(400).json({ error: "Invalid properties: must be a JSON object" });
+    }
+    if (body.resolution !== undefined && (typeof body.resolution !== "string" || body.resolution.trim() === "")) {
+      return res.status(400).json({ error: "Invalid resolution: must be a non-empty string" });
+    }
+
     const properties = body.properties ?? {};
     const resolution = body.resolution ?? "resolved";
+    const source_migration_id = migrationCheck.value ?? null;
+    const unresolved_reason = body.unresolved_reason ?? null;
+    const assertion = assertionCheck.value as string;
+    const valid_from = validFromCheck.value ?? null;
+    const valid_to = validToCheck.value ?? null;
+
     const row = await queryOne(
-      `INSERT INTO graph_edges (source_section, source_id, relation_type, target_section, target_id, properties, resolution)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO graph_edges (
+         source_section, source_id, relation_type, target_section, target_id,
+         properties, resolution, source_migration_id, unresolved_reason,
+         assertion, valid_from, valid_to
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (source_section, source_id, relation_type, target_section, target_id)
-       DO UPDATE SET properties = EXCLUDED.properties, resolution = EXCLUDED.resolution
-       RETURNING id, source_section, source_id, relation_type, target_section, target_id, resolution`,
-      [source_section, source_id, relation_type, target_section, target_id, properties, resolution]
+       DO UPDATE SET
+         properties = EXCLUDED.properties,
+         resolution = EXCLUDED.resolution,
+         source_migration_id = EXCLUDED.source_migration_id,
+         unresolved_reason = EXCLUDED.unresolved_reason,
+         assertion = EXCLUDED.assertion,
+         valid_from = EXCLUDED.valid_from,
+         valid_to = EXCLUDED.valid_to
+       RETURNING id, source_section, source_id, relation_type, target_section, target_id,
+                 properties, resolution, source_migration_id, unresolved_reason,
+                 assertion, valid_from, valid_to, created_at`,
+      [
+        source_section, source_id, relation_type, target_section, target_id,
+        properties, resolution, source_migration_id, unresolved_reason,
+        assertion, valid_from, valid_to,
+      ]
     );
     res.status(201).json(row);
   } catch (err: any) {
+    if (isPgInputError(err)) {
+      return res.status(400).json({ error: err?.message ?? String(err) });
+    }
     res.status(500).json({ error: "Failed to create edge", message: err?.message ?? String(err) });
   }
 });

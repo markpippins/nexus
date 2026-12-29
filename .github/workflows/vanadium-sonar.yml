@@ -612,6 +612,61 @@ jobs:
           fi
           echo "coverage/tackle-mcp.lcov: $(grep -c '^SF:' coverage/tackle-mcp.lcov) files"
 
+      - name: Generate knowledge-srv coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Hermetic V158/V105 epistemic & provenance route suite (mocked db/client;
+        # no live Postgres).
+        run: |
+          mkdir -p coverage
+          cd typescript/knowledge-srv
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/vitest run --maxWorkers=1 \
+            src/__tests__/knowledge-v158-columns.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/knowledge-srv-raw \
+            --coverage.include=src/routes/knowledge.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/knowledge-srv-raw/lcov.info ]; then
+            echo "::error::coverage/knowledge-srv-raw/lcov.info missing or empty — Sonar would record no knowledge-srv coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/knowledge-srv/src/|' \
+            coverage/knowledge-srv-raw/lcov.info > coverage/knowledge-srv.lcov
+          rm -rf coverage/knowledge-srv-raw
+          if ! grep -q '^SF:' coverage/knowledge-srv.lcov; then
+            echo "::error::coverage/knowledge-srv.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/knowledge-srv.lcov: $(grep -c '^SF:' coverage/knowledge-srv.lcov) files"
+
+      - name: Generate knowledge-mcp coverage (vitest → lcov)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # Hermetic MCP Zod schema + REST pass-through suite (mocked db/client).
+        run: |
+          mkdir -p coverage
+          cd typescript/knowledge-mcp
+          npm ci --prefer-offline --no-audit --no-fund
+          ./node_modules/.bin/vitest run --maxWorkers=1 \
+            src/__tests__/knowledge-mcp-v158.test.ts \
+            --coverage.enabled --coverage.provider=v8 \
+            --coverage.reportsDirectory=../../coverage/knowledge-mcp-raw \
+            --coverage.include=src/tools/index.ts \
+            --coverage.reporter=lcovonly
+          cd ../..
+          if [ ! -s coverage/knowledge-mcp-raw/lcov.info ]; then
+            echo "::error::coverage/knowledge-mcp-raw/lcov.info missing or empty — Sonar would record no knowledge-mcp coverage"
+            exit 1
+          fi
+          sed 's|^SF:src/|SF:typescript/knowledge-mcp/src/|' \
+            coverage/knowledge-mcp-raw/lcov.info > coverage/knowledge-mcp.lcov
+          rm -rf coverage/knowledge-mcp-raw
+          if ! grep -q '^SF:' coverage/knowledge-mcp.lcov; then
+            echo "::error::coverage/knowledge-mcp.lcov contains no SF: entries — no source path would resolve"
+            exit 1
+          fi
+          echo "coverage/knowledge-mcp.lcov: $(grep -c '^SF:' coverage/knowledge-mcp.lcov) files"
+
       - name: Test fixture cleanup, seed targeting and filesystem origin policy
         if: steps.sonar-preflight.outputs.ready == 'true'
         run: |
@@ -632,13 +687,13 @@ jobs:
         # new_coverage for that service, which is the failure this wiring
         # exists to end.
         run: |
-          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/guards/lcov.info; do
+          for part in coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/knowledge-srv.lcov coverage/knowledge-mcp.lcov coverage/guards/lcov.info; do
             if [ ! -s "$part" ]; then
               echo "::error::$part missing or empty — refusing to scan with partial TypeScript coverage"
               exit 1
             fi
           done
-          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/guards/lcov.info \
+          cat coverage/conduit.lcov coverage/harness.lcov coverage/nebula.lcov coverage/tackle-srv.lcov coverage/tackle-mcp.lcov coverage/knowledge-srv.lcov coverage/knowledge-mcp.lcov coverage/guards/lcov.info \
             > coverage/ts.lcov
           echo "coverage/ts.lcov: $(grep -c '^SF:' coverage/ts.lcov) files"
 
