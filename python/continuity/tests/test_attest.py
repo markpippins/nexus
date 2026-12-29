@@ -343,7 +343,8 @@ class RemotePgRoutingTests(unittest.TestCase):
         self.assertTrue(res["scanned"], res)
         self.assertTrue(res["can_verify"])
         self.assertEqual(res["actionable"], 1)
-        self.assertEqual(state["dsns"], [dsn, dsn, dsn])
+        expected = f"{dsn}?connect_timeout=5"
+        self.assertEqual(state["dsns"], [expected, expected, expected])
         self.assertEqual(state["closed"], 3)
 
     def test_remote_pghost_builds_dsn_via_psycopg2_without_docker(self):
@@ -374,6 +375,25 @@ class RemotePgRoutingTests(unittest.TestCase):
         self.assertEqual(parsed.hostname, "db.fleet.invalid")
         self.assertEqual(parsed.port, 5432)
         self.assertEqual(parsed.path, "/nexus")
+        self.assertEqual(parsed.query, "connect_timeout=5")
+
+    def test_with_connect_timeout_variants(self):
+        from continuity import _pg
+
+        base = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        self.assertEqual(_pg._with_connect_timeout(base, 5), f"{base}?connect_timeout=5")
+        self.assertEqual(
+            _pg._with_connect_timeout(f"{base}?sslmode=prefer", 5),
+            f"{base}?sslmode=prefer&connect_timeout=5",
+        )
+        self.assertEqual(
+            _pg._with_connect_timeout(f"{base}?connect_timeout=10", 5),
+            f"{base}?connect_timeout=10",
+        )
+        self.assertEqual(
+            _pg._with_connect_timeout("host=db.fleet.invalid dbname=nexus", 5),
+            "host=db.fleet.invalid dbname=nexus connect_timeout=5",
+        )
 
     def test_remote_pghost_without_cred_and_ipv6_brackets(self):
         from continuity import _pg

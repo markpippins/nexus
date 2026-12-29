@@ -158,11 +158,21 @@ def _format_psycopg2_rows(rows: List[Tuple[Any, ...]]) -> str:
     ).strip()
 
 
+def _with_connect_timeout(dsn: str, timeout: int) -> str:
+    """Attach libpq connect_timeout to a URI or conninfo DSN if not already set."""
+    if "connect_timeout" in dsn:
+        return dsn
+    if "://" in dsn:
+        sep = "&" if "?" in dsn else "?"
+        return f"{dsn}{sep}connect_timeout={int(timeout)}"
+    return f"{dsn} connect_timeout={int(timeout)}"
+
+
 def exec_sql_psycopg2(dsn: str, sql: str, timeout: int = 5) -> str:
     """Execute one SQL statement via psycopg2, returning ``psql -qAt``-formatted output."""
     import psycopg2  # type: ignore
 
-    conn = psycopg2.connect(dsn, connect_timeout=timeout)
+    conn = psycopg2.connect(_with_connect_timeout(dsn, timeout))
     try:
         with conn.cursor() as cur:
             cur.execute(sql)

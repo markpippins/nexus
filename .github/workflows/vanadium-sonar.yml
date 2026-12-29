@@ -802,6 +802,11 @@ jobs:
             "$SONAR_HOST_URL/api/hotspots/search?projectKey=nexus&status=TO_REVIEW&inNewCodePeriod=true&ps=100" \
             -o /tmp/hot.json || echo "hotspot API unreachable"
           python3 -c 'import json; d=json.load(open("/tmp/hot.json")); print("new-code TO_REVIEW total:", d.get("paging", {}).get("total", "unknown")); [print("  %s:%s %s — %s" % (h["component"].split(":")[-1], h.get("line"), h.get("ruleKey"), h.get("message", "")[:120])) for h in d.get("hotspots", [])]' || echo "hotspots unreadable"
+          echo "── new-code issues (vulnerabilities & bugs) ──"
+          curl -sS -u "$SONAR_TOKEN": \
+            "$SONAR_HOST_URL/api/issues/search?componentKeys=nexus&types=VULNERABILITY,BUG&inNewCodePeriod=true&statuses=OPEN,CONFIRMED,REOPENED&ps=100" \
+            -o /tmp/issues.json || echo "issues API unreachable"
+          python3 -c 'import json; d=json.load(open("/tmp/issues.json")); print("new-code issues total:", d.get("paging", {}).get("total", "unknown")); [print("  [%s/%s] %s:%s %s — %s" % (i.get("type"), i.get("severity"), i["component"].split(":")[-1], i.get("line"), i.get("rule"), i.get("message", "")[:120])) for i in d.get("issues", [])]' || echo "issues unreadable"
 
       - name: Skip notice (server unreachable)
         if: steps.sonar-preflight.outputs.ready != 'true'
