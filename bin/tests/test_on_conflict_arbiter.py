@@ -125,6 +125,15 @@ KNOWN_BROKEN = {
     # database case first ran. A pin for a file that no longer exists is a claim
     # about a defect nothing can reproduce.
     ("python/conduit/tests/test_lifecycle.py", "plans", ("id",), "update"),
+    # ---- V247 staged-inert composite PK ON CONFLICT target ----
+    # V247 (Track 2 — Multi-Planner Scoped Leases, Inbox Pointers & Blackboard)
+    # expands nebula.role_inbox_pointers PK to (role, scope). Until V247 is
+    # applied live and ci-bootstrap is refreshed, audited DBs still carry the
+    # pre-V247 PK (role); the caller gracefully falls back to the legacy arbiter
+    # on 42703/42P10 for scope='default'. Retire this pin once V247 is applied
+    # and ci-bootstrap is regenerated.
+    ("typescript/nebula-srv/src/services/block-segmentation-redis.service.ts",
+     "nebula.role_inbox_pointers", ("role", "scope"), "update"),
 }
 
 # Relations that do not exist in the `nexus` database. These are NOT broken:

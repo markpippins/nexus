@@ -10,7 +10,7 @@ import * as bs from './block-segmentation.service';
 import * as bsRedis from './services/block-segmentation-redis.service';
 import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
-import { attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter } from './limiter';
+import { attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, roleLeasesLimiter } from './limiter';
 import { fleetReleaseHandlers } from './fleet-release';
 import {
   camelCaseRow,
@@ -5480,37 +5480,41 @@ export function createRoutes(pool: Pool): Router {
   //  INBOX POINTERS — per-role watermark for unread messages
   // ════════════════════════════════════════════════════════════════
 
-  // GET /api/inbox-pointer/:role — get the inbox pointer for a role
+  // GET /api/inbox-pointer/:role — get the inbox pointer for a role (optionally scoped)
   router.get('/inbox-pointer/:role', async (req: Request, res: Response) => {
     try {
       const role = req.params.role as string;
-      const { getInboxPointer } = await import('./services/block-segmentation-redis.service');
-      const pointer = await getInboxPointer(role);
-      res.json({ role, pointer, pointerMissing: pointer === null });
+      const { getInboxPointer, normalizeInboxScope } = await import('./services/block-segmentation-redis.service');
+      const scope = normalizeInboxScope(typeof req.query.scope === 'string' ? req.query.scope : undefined);
+      const pointer = await getInboxPointer(role, scope);
+      res.json({ role, scope, pointer, pointerMissing: pointer === null });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // PUT /api/inbox-pointer/:role — set the inbox pointer for a role
+  // PUT /api/inbox-pointer/:role — set the inbox pointer for a role (optionally scoped)
   router.put('/inbox-pointer/:role', async (req: Request, res: Response) => {
     try {
       const role = req.params.role as string;
-      const { timestamp } = req.body;
+      const { timestamp, scope: bodyScope } = req.body;
       if (!timestamp) return res.status(400).json({ error: 'timestamp is required' });
-      const { setInboxPointer } = await import('./services/block-segmentation-redis.service');
-      await setInboxPointer(role, timestamp);
-      res.json({ ok: true, role, pointer: timestamp });
+      const { setInboxPointer, normalizeInboxScope } = await import('./services/block-segmentation-redis.service');
+      const rawScope = typeof bodyScope === 'string' ? bodyScope : (typeof req.query.scope === 'string' ? req.query.scope : undefined);
+      const scope = normalizeInboxScope(rawScope);
+      await setInboxPointer(role, timestamp, scope);
+      res.json({ ok: true, role, scope, pointer: timestamp });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // GET /api/inbox-pointers — list all inbox pointers (debugging)
-  router.get('/inbox-pointers', async (_req: Request, res: Response) => {
+  // GET /api/inbox-pointers — list all inbox pointers (debugging; optional ?scope= filter)
+  router.get('/inbox-pointers', async (req: Request, res: Response) => {
     try {
       const { getAllInboxPointers } = await import('./services/block-segmentation-redis.service');
-      const pointers = await getAllInboxPointers();
+      const scopeFilter = typeof req.query.scope === 'string' && req.query.scope.trim() ? req.query.scope.trim() : undefined;
+      const pointers = await getAllInboxPointers(scopeFilter);
       res.json({ pointers });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -7287,12 +7291,33 @@ export function createRoutes(pool: Pool): Router {
   //  consume work. Mirrors execution.leases (per-request) at role scope.
   // ─────────────────────────────────────────────────────────────────────
 
+  const DEFAULT_LEASE_SCOPE = 'default';
+  const normalizeLeaseScope = (raw: unknown): string => {
+    if (typeof raw !== 'string') return DEFAULT_LEASE_SCOPE;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : DEFAULT_LEASE_SCOPE;
+  };
+  const isMissingLeaseScopeCol = (err: any): boolean => {
+    const msg = String(err?.message ?? err);
+    return err?.code === '42703' || /column "(?:scope|holder_session_id)" does not exist/i.test(msg);
+  };
+
   // POST /api/role-leases/issue — issue an ACTIVE role lease
-  router.post('/role-leases/issue', async (req: Request, res: Response) => {
+  router.post('/role-leases/issue', roleLeasesLimiter, async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const { role, channel, model, ttlSeconds, budgetUnits, windowEnd } = req.body;
+      const {
+        role,
+        channel,
+        model,
+        ttlSeconds,
+        budgetUnits,
+        windowEnd,
+        scope,
+        holder_session_id,
+        holderSessionId,
+      } = req.body;
 
       if (!role) {
         await client.query('ROLLBACK');
@@ -7300,16 +7325,50 @@ export function createRoutes(pool: Pool): Router {
         return;
       }
 
-      // D-2026-08-16-007 (R2): one ACTIVE lease per (role, channel).
-      // Different channels do not conflict.
+      // D-2026-08-16-007 (R2) + V247: one ACTIVE lease per (role, channel, scope).
+      // Different channels or scopes do not conflict.
       const leaseChannel = channel || 'interactive';
-      const { rows: existing } = await client.query(
-        "SELECT id FROM tackle.role_leases WHERE role = $1 AND channel = $2 AND status = 'ACTIVE'",
-        [role, leaseChannel]
-      );
+      const leaseScope = normalizeLeaseScope(scope);
+      const rawSession = typeof holder_session_id === 'string' && holder_session_id.trim()
+        ? holder_session_id.trim()
+        : (typeof holderSessionId === 'string' && holderSessionId.trim() ? holderSessionId.trim() : null);
+
+      let hasScopeColumns = true;
+      let existing: Array<{ id: string }> = [];
+      await client.query('SAVEPOINT sp_v247_lease_issue');
+      try {
+        const resExisting = await client.query(
+          "SELECT id FROM tackle.role_leases WHERE role = $1 AND channel = $2 AND scope = $3 AND status = 'ACTIVE'",
+          [role, leaseChannel, leaseScope]
+        );
+        existing = resExisting.rows;
+        await client.query('RELEASE SAVEPOINT sp_v247_lease_issue');
+      } catch (scopeErr: any) {
+        if (!isMissingLeaseScopeCol(scopeErr)) throw scopeErr;
+        await client.query('ROLLBACK TO SAVEPOINT sp_v247_lease_issue');
+        await client.query('RELEASE SAVEPOINT sp_v247_lease_issue');
+        if (leaseScope !== DEFAULT_LEASE_SCOPE) {
+          await client.query('ROLLBACK');
+          res.status(409).json({
+            error: 'Scoped role leases require migration V247 (scope column not yet applied)',
+            scope: leaseScope,
+          });
+          return;
+        }
+        hasScopeColumns = false;
+        const resExisting = await client.query(
+          "SELECT id FROM tackle.role_leases WHERE role = $1 AND channel = $2 AND status = 'ACTIVE'",
+          [role, leaseChannel]
+        );
+        existing = resExisting.rows;
+      }
+
       if (existing.length > 0) {
         await client.query('ROLLBACK');
-        res.status(409).json({ error: 'Active role lease already exists for this channel', existingLeaseId: existing[0].id });
+        const msg = leaseScope === DEFAULT_LEASE_SCOPE
+          ? 'Active role lease already exists for this channel'
+          : 'Active role lease already exists for this channel and scope';
+        res.status(409).json({ error: msg, existingLeaseId: existing[0].id, scope: leaseScope });
         return;
       }
 
@@ -7324,16 +7383,25 @@ export function createRoutes(pool: Pool): Router {
         return;
       }
 
-      const { rows: [lease] } = await client.query(
-        `INSERT INTO tackle.role_leases
-           (role, channel, model, window_end, budget_units, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $4) RETURNING *`,
-        [role, leaseChannel, model || null, windowEndTs, budgetUnits ?? null]
-      );
+      const { rows: [lease] } = hasScopeColumns
+        ? await client.query(
+            `INSERT INTO tackle.role_leases
+               (role, channel, scope, holder_session_id, model, window_end, budget_units, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $6) RETURNING *`,
+            [role, leaseChannel, leaseScope, rawSession, model || null, windowEndTs, budgetUnits ?? null]
+          )
+        : await client.query(
+            `INSERT INTO tackle.role_leases
+               (role, channel, model, window_end, budget_units, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $4) RETURNING *`,
+            [role, leaseChannel, model || null, windowEndTs, budgetUnits ?? null]
+          );
       await client.query('COMMIT');
       await emitRoleLifecycleEvent(pool, 'role.granted', 'nebula-srv.role-leases', 'role_lease', String(lease.id), {
         role,
         channel: leaseChannel,
+        scope: lease.scope || leaseScope,
+        holderSessionId: lease.holder_session_id ?? rawSession,
         model: lease.model || null,
         windowEnd: lease.window_end,
       });
@@ -7444,21 +7512,41 @@ export function createRoutes(pool: Pool): Router {
     }
   });
 
-  // GET /api/role-leases — list role leases (filters: role, status)
-  router.get('/role-leases', async (req: Request, res: Response) => {
+  // GET /api/role-leases — list role leases (filters: role, status, channel, scope)
+  router.get('/role-leases', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
-      const { role, status, channel, limit } = req.query as Record<string, string | undefined>;
-      const conds: string[] = [];
-      const vals: any[] = [];
-      if (role) { vals.push(role); conds.push(`role = $${vals.length}`); }
-      if (status) { vals.push(status); conds.push(`status = $${vals.length}`); }
-      if (channel) { vals.push(channel); conds.push(`channel = $${vals.length}`); }
-      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-      const { rows } = await pool.query(
-        `SELECT * FROM tackle.role_leases ${where} ORDER BY created_at DESC LIMIT $${vals.length + 1}`,
-        [...vals, Number(limit) || 50]
-      );
-      res.json({ items: rows });
+      const { role, status, channel, scope, limit } = req.query as Record<string, string | undefined>;
+      const scopeParam = scope && scope.trim() ? scope.trim() : null;
+      const lim = Number(limit) || 50;
+      try {
+        const { rows } = await pool.query(
+          `SELECT * FROM tackle.role_leases
+           WHERE ($1::text IS NULL OR role = $1)
+             AND ($2::text IS NULL OR status = $2)
+             AND ($3::text IS NULL OR channel = $3)
+             AND ($4::text IS NULL OR scope = $4)
+           ORDER BY created_at DESC
+           LIMIT $5`,
+          [role || null, status || null, channel || null, scopeParam, lim]
+        );
+        res.json({ items: rows });
+      } catch (scopeErr: any) {
+        if (!isMissingLeaseScopeCol(scopeErr)) throw scopeErr;
+        if (scopeParam && scopeParam !== DEFAULT_LEASE_SCOPE) {
+          res.json({ items: [] });
+          return;
+        }
+        const { rows } = await pool.query(
+          `SELECT * FROM tackle.role_leases
+           WHERE ($1::text IS NULL OR role = $1)
+             AND ($2::text IS NULL OR status = $2)
+             AND ($3::text IS NULL OR channel = $3)
+           ORDER BY created_at DESC
+           LIMIT $4`,
+          [role || null, status || null, channel || null, lim]
+        );
+        res.json({ items: rows });
+      }
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -7567,21 +7655,41 @@ export function createRoutes(pool: Pool): Router {
     }
   });
 
-  // GET /api/role-leases/:role/status — derived lease state for (role, channel)
-  // (D-2026-08-16-008 R1). NEVER_LEASED / ACTIVE / REVOKED / EXPIRED.
-  router.get('/role-leases/:role/status', async (req: Request, res: Response) => {
+  // GET /api/role-leases/:role/status — derived lease state for (role, channel, scope)
+  // (D-2026-08-16-008 R1 + V247). NEVER_LEASED / ACTIVE / REVOKED / EXPIRED.
+  router.get('/role-leases/:role/status', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
       const { role } = req.params;
-      const { channel } = req.query as Record<string, string | undefined>;
-      const keyCond = channel ? 'role = $1 AND channel = $2' : 'role = $1';
-      const keyVals = channel ? [role, channel] : [role];
-      const { rows } = await pool.query(
-        `SELECT id, status, released_at, release_reason, window_end, expires_at, channel, model
-         FROM tackle.role_leases
-         WHERE ${keyCond}
-         ORDER BY created_at DESC LIMIT 1`,
-        keyVals
-      );
+      const { channel, scope } = req.query as Record<string, string | undefined>;
+      const scopeParam = scope && scope.trim() ? scope.trim() : null;
+      let rows: any[];
+      try {
+        const result = await pool.query(
+          `SELECT id, status, released_at, release_reason, window_end, expires_at, channel, model, scope
+           FROM tackle.role_leases
+           WHERE role = $1
+             AND ($2::text IS NULL OR channel = $2)
+             AND ($3::text IS NULL OR scope = $3)
+           ORDER BY created_at DESC LIMIT 1`,
+          [role, channel || null, scopeParam]
+        );
+        rows = result.rows;
+      } catch (scopeErr: any) {
+        if (!isMissingLeaseScopeCol(scopeErr)) throw scopeErr;
+        if (scopeParam && scopeParam !== DEFAULT_LEASE_SCOPE) {
+          res.json({ state: 'NEVER_LEASED', lastLease: null });
+          return;
+        }
+        const result = await pool.query(
+          `SELECT id, status, released_at, release_reason, window_end, expires_at, channel, model
+           FROM tackle.role_leases
+           WHERE role = $1
+             AND ($2::text IS NULL OR channel = $2)
+           ORDER BY created_at DESC LIMIT 1`,
+          [role, channel || null]
+        );
+        rows = result.rows;
+      }
       if (rows.length === 0) {
         res.json({ state: 'NEVER_LEASED', lastLease: null });
         return;
@@ -7602,6 +7710,7 @@ export function createRoutes(pool: Pool): Router {
           status: last.status,
           released_at: last.released_at,
           release_reason: last.release_reason,
+          scope: last.scope ?? DEFAULT_LEASE_SCOPE,
         },
       });
     } catch (err: any) {
@@ -7615,25 +7724,43 @@ export function createRoutes(pool: Pool): Router {
   // Freebuff all hit this one endpoint for lease consumption. When the
   // budget is exhausted, the endpoint auto-revokes the lease and emits
   // a type:lease-exhausted agent record so the operator is notified.
-  router.post('/role-leases/consume', async (req: Request, res: Response) => {
+  router.post('/role-leases/consume', roleLeasesLimiter, async (req: Request, res: Response) => {
     try {
-      const { role, channel } = req.body;
+      const { role, channel, scope } = req.body;
       if (!role) return res.status(400).json({ error: 'role is required' });
-      // D-2026-08-16-007 (R3): scope consumption to (role, channel) when the
-      // caller names a channel. When omitted, fall back to matching any ACTIVE
-      // lease for the role (backward-compatible with the {role}-only callers —
-      // execution_worker, harness-srv, and the wr-conf-002 conformance suite).
-      const where = channel
-        ? `WHERE role = $1 AND channel = $2 AND status = 'ACTIVE'`
-        : `WHERE role = $1 AND status = 'ACTIVE'`;
-      const params = channel ? [role, channel] : [role];
-      const { rows } = await pool.query(
-        `UPDATE tackle.role_leases
-         SET consumed_units = consumed_units + 1, updated_at = NOW()
-         ${where}
-         RETURNING id, consumed_units, budget_units, window_end, channel, model`,
-        params
-      );
+      const scopeParam = typeof scope === 'string' && scope.trim() ? scope.trim() : null;
+      // D-2026-08-16-007 (R3) + V247: scope consumption to (role, channel, scope)
+      // when provided. When omitted, fall back to matching any ACTIVE lease for
+      // the role (backward-compatible with {role}-only callers).
+      let rows: any[];
+      try {
+        const result = await pool.query(
+          `UPDATE tackle.role_leases
+           SET consumed_units = consumed_units + 1, updated_at = NOW()
+           WHERE role = $1
+             AND ($2::text IS NULL OR channel = $2)
+             AND ($3::text IS NULL OR scope = $3)
+             AND status = 'ACTIVE'
+           RETURNING id, consumed_units, budget_units, window_end, channel, model, scope`,
+          [role, channel || null, scopeParam]
+        );
+        rows = result.rows;
+      } catch (scopeErr: any) {
+        if (!isMissingLeaseScopeCol(scopeErr)) throw scopeErr;
+        if (scopeParam && scopeParam !== DEFAULT_LEASE_SCOPE) {
+          return res.status(404).json({ error: `No ACTIVE lease for role '${role}' in scope '${scopeParam}'` });
+        }
+        const result = await pool.query(
+          `UPDATE tackle.role_leases
+           SET consumed_units = consumed_units + 1, updated_at = NOW()
+           WHERE role = $1
+             AND ($2::text IS NULL OR channel = $2)
+             AND status = 'ACTIVE'
+           RETURNING id, consumed_units, budget_units, window_end, channel, model`,
+          [role, channel || null]
+        );
+        rows = result.rows;
+      }
       if (rows.length === 0) {
         return res.status(404).json({ error: `No ACTIVE lease for role '${role}'` });
       }

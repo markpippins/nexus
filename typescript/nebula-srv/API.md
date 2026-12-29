@@ -125,9 +125,9 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/health` | Mount /api/health too — the Nebula UI proxy forwards /api/health here |
 | GET | `/api/implementation-plans/statuses` | GET /api/implementation-plans/statuses — distinct status values for filter tabs |
 | POST | `/api/import` | IMPORT / SEED POST /api/import — bulk import from localStorage migration |
-| GET | `/api/inbox-pointer/:role` | INBOX POINTERS — per-role watermark for unread messages GET /api/inbox-pointer/:role — get the inbox pointer for a role |
-| PUT | `/api/inbox-pointer/:role` | PUT /api/inbox-pointer/:role — set the inbox pointer for a role |
-| GET | `/api/inbox-pointers` | GET /api/inbox-pointers — list all inbox pointers (debugging) |
+| GET | `/api/inbox-pointer/:role` | INBOX POINTERS — per-role watermark for unread messages GET /api/inbox-pointer/:role — get the inbox pointer for a role (optionally scoped) |
+| PUT | `/api/inbox-pointer/:role` | PUT /api/inbox-pointer/:role — set the inbox pointer for a role (optionally scoped) |
+| GET | `/api/inbox-pointers` | GET /api/inbox-pointers — list all inbox pointers (debugging; optional ?scope= filter) |
 | GET | `/api/inventory` | GET /api/inventory — rollup counts for the full hierarchy tree Returns per-node counts (systems/subsystems/features) for tree badges plus global totals. Single query, no per-node N+1. |
 | GET | `/api/knowledge/cross-references` | GET /api/knowledge/cross-references — list cross-references for graph overlay with pagination. Also includes harvest_candidate spawn-requirement cross-references from nebula.cross_references. |
 | GET | `/api/knowledge/edges` | GET /api/knowledge/edges — list graph edges with optional filters and pagination |
@@ -185,12 +185,12 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | PATCH | `/api/requirements/batch` | PATCH /api/requirements/batch — batch status update (BEFORE /:id!) |
 | GET | `/api/resolution/work-requests` | GET /api/resolution/work-requests — native requests newest first |
 | GET | `/api/resolution/work-requests/:id` | GET /api/resolution/work-requests/:id — current links and claim outcomes |
-| GET | `/api/role-leases` | GET /api/role-leases — list role leases (filters: role, status) |
+| GET | `/api/role-leases` | GET /api/role-leases — list role leases (filters: role, status, channel, scope) |
 | POST | `/api/role-leases/:id/renew` | POST /api/role-leases/:id/renew — renew an ACTIVE lease (window + budget) |
 | POST | `/api/role-leases/:id/revoke` | POST /api/role-leases/:id/revoke — release an ACTIVE role lease |
-| GET | `/api/role-leases/:role/status` | GET /api/role-leases/:role/status — derived lease state for (role, channel) (D-2026-08-16-008 R1). NEVER_LEASED / ACTIVE / REVOKED / EXPIRED. |
+| GET | `/api/role-leases/:role/status` | GET /api/role-leases/:role/status — derived lease state for (role, channel, scope) (D-2026-08-16-008 R1 + V247). NEVER_LEASED / ACTIVE / REVOKED / EXPIRED. |
 | POST | `/api/role-leases/consume` | POST /api/role-leases/consume — increment consumed_units (all channels) Unified accounting: execution_worker, harness-srv, and interactive Freebuff all hit this one endpoint for lease consumption. When the budget is exhausted, the endpoint auto-revokes the lease and emits a type:lease-exhausted agen |
-| POST | `/api/role-leases/issue` | ROLE LEASES (RoleLeases / plan 1286) — session-level leases in tackle schema: a bounded window + budget under which a role on a channel may consume work. Mirrors execution.leases (per-request) at role scope. POST /api/role-leases/issue — issue an ACTIVE role lease |
+| POST | `/api/role-leases/issue` | POST /api/role-leases/issue — issue an ACTIVE role lease |
 | GET | `/api/role-leases/stale` | GET /api/role-leases/stale — ACTIVE leases past window/budget (for sweep) |
 | POST | `/api/role-leases/sweep` | POST /api/role-leases/sweep — transition stale ACTIVE leases → EXPIRED (D-2026-08-16-007 R5). Idempotent; non-destructive (never RELEASED — that stays the explicit-revoke/auto-exhaust path). Each swept lease emits a type:drift-finding record so the operator sees it. Wired at nebula-srv startup + on  |
 | GET | `/api/roles` | ROLES GET /api/roles — list all roles (governance roles with capabilities) |
