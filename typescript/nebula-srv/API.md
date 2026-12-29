@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**253 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**254 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -257,6 +257,7 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/work-requests` | GET /api/work-requests — legacy Nebula projection |
 | GET | `/api/work-requests/:id` | GET /api/work-requests/:id — single work request |
 | POST | `/api/work-requests/:id/outcome` | POST /api/work-requests/:id/outcome — record the typed outcome for a claimed WorkRequest. The SQL authority checks claim/job/role binding and atomically settles a completed request with its linked follow-up. |
+| POST | `/api/work-requests/dispense` | POST /api/work-requests/dispense — pull-side stateless worker dispense ("Pez Dispenser"): claims the next eligible WorkRequest for a role, optionally checking/consuming a tackle.role_leases unit, and returns claim metadata + R8.0 worktree recommendation + outcome endpoint. |
 | POST | `/api/work-requests/follow-ups` | POST /api/work-requests/follow-ups — create exactly one linked follow-up from a settled outcome. The unique partial edge index enforces one per outcome; a duplicate is a 409 followup_exists. |
 | GET | `/api/workspaces` | WORKSPACES GET /api/workspaces — list all workspace paths with pagination |
 | POST | `/api/workspaces` | POST /api/workspaces |

@@ -50,3 +50,15 @@ export const roleLeasesLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "nebula-srv role leases rate limit exceeded" },
 });
+
+/**
+ * Limiter for the pull-side WorkRequest dispense endpoint
+ * (POST /api/work-requests/dispense — "Pez Dispenser" stateless worker pool).
+ */
+export const workRequestDispenseLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "nebula-srv work-request dispense rate limit exceeded" },
+});

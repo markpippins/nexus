@@ -2145,6 +2145,37 @@ export function registerTools(server: McpServer) {
   );
 
   // ════════════════════════════════════════════════════════════════
+  //  WORK REQUEST DISPENSER (Pull-Side Stateless Worker Pool)
+  // ════════════════════════════════════════════════════════════════
+
+  server.tool(
+    "work_request_dispense",
+    "Pop the next eligible WorkRequest for a role from the canonical queue (Pez Dispenser pull API). " +
+    "Returns { dispensed: false, reason: 'queue_empty' } when no eligible work is queued, or " +
+    "{ dispensed: true, claim, workRequest, recommendedWorktree, recommendedBranch, outcomeEndpoint } " +
+    "when a claim is acquired. Set consumeRoleLease=true to fail closed against tackle.role_leases.",
+    {
+      role: z.string().min(1).describe("Target role name eligible for the WorkRequest (e.g. 'engineer', 'reviewer', 'tester')"),
+      leaseSeconds: z.number().int().positive().max(86400).optional().describe("Claim lease TTL in seconds (default: 900)"),
+      holderSessionId: z.string().min(1).optional().describe("Optional caller session identifier to bind to the claim for outcome reporting"),
+      campaign: z.string().min(1).optional().describe("Optional campaign name filter (matches work_request.context.campaign)"),
+      consumeRoleLease: z.boolean().optional().describe("When true, fail closed unless an active tackle.role_leases row has remaining budget and consume 1 unit on dispense"),
+      scope: z.string().min(1).optional().describe("Optional dispense scope label (default: 'default')"),
+    },
+    async (args) => {
+      const result = await NebulaClient.dispenseWorkRequest({
+        role: args.role,
+        leaseSeconds: args.leaseSeconds,
+        holderSessionId: args.holderSessionId,
+        campaign: args.campaign,
+        consumeRoleLease: args.consumeRoleLease,
+        scope: args.scope,
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  // ════════════════════════════════════════════════════════════════
   //  HEALTH
   // ════════════════════════════════════════════════════════════════
 

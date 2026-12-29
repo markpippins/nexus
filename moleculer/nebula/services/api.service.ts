@@ -306,6 +306,7 @@ export default class ApiService extends Service {
               "GET /api/resolution/work-requests": "nebula.dispatch",
               "GET /api/resolution/work-requests/:id": "nebula.dispatch",
               "GET /api/work-requests": "nebula.dispatch",
+              "POST /api/work-requests/dispense": "nebula.dispatch",
               "POST /api/work-requests/follow-ups": "nebula.dispatch",
               "GET /api/work-requests/:id": "nebula.dispatch",
               "POST /api/work-requests/:id/outcome": "nebula.dispatch",
