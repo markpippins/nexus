@@ -530,6 +530,7 @@ jobs:
             src/requirement-delete.test.ts \
             src/metadata-namespace.test.ts \
             src/limiter-modules.test.ts \
+            src/__tests__/fleet-release.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
@@ -538,6 +539,7 @@ jobs:
             --coverage.include=src/requirement-delete.ts \
             --coverage.include=src/metadata-namespace.ts \
             --coverage.include=src/limiter.ts \
+            --coverage.include=src/fleet-release.ts \
             --coverage.reporter=lcovonly
           cd ../..
           if [ ! -s coverage/nebula-raw/lcov.info ]; then
