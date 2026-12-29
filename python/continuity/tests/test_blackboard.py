@@ -335,5 +335,71 @@ class RoleCanonicalizationTest(unittest.TestCase):
         self.assertEqual(r["digest"]["role"], "dba")
 
 
+class EnvRoutingTest(unittest.TestCase):
+    """Remote PostgreSQL & Redis env routing (fleet.env / libpq / REDIS_*)."""
+
+    _ENV_KEYS = (
+        "NEXUS_BLACKBOARD_DSN", "NEXUS_DB_DSN", "NEXUS_PG_DSN",
+        "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD",
+        "NEXUS_REDIS_HOST", "NEXUS_REDIS_PORT", "NEXUS_REDIS_URL",
+        "REDIS_HOST", "REDIS_PORT", "REDIS_URL",
+    )
+
+    def _env(self, overrides):
+        env = {k: v for k, v in os.environ.items() if k not in self._ENV_KEYS}
+        env.update(overrides)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_resolve_pg_dsn_precedence(self):
+        with self._env({}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://pguser:pgpass@localhost:5432/nexus")
+        with self._env({"PGHOST": "192.168.1.207", "PGPORT": "5433", "PGDATABASE": "nx",
+                        "PGUSER": "u", "PGPASSWORD": "pw"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://u:pw@192.168.1.207:5433/nx")
+        with self._env({"PGHOST": "192.168.1.207",
+                        "NEXUS_DB_DSN": "postgresql://a:b@iridium:5432/nexus"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://a:b@iridium:5432/nexus")
+        with self._env({"NEXUS_DB_DSN": "postgresql://a:b@iridium:5432/nexus",
+                        "NEXUS_BLACKBOARD_DSN": "postgresql://bb:pw@iridium:5432/nexus"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://bb:pw@iridium:5432/nexus")
+
+    def test_resolve_redis_endpoint_and_cache_defaults(self):
+        with self._env({"REDIS_HOST": "192.168.1.207", "REDIS_PORT": "6380"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("192.168.1.207", 6380))
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium:6381/0", "REDIS_HOST": "other"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("iridium", 6381))
+        with self._env({"NEXUS_REDIS_HOST": "10.0.0.5", "NEXUS_REDIS_URL": "redis://iridium:6381/0"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("10.0.0.5", 6379))
+        # Explicit constructor args always win over env.
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium:6381/0"}):
+            c = bb.RedisCache(host="127.0.0.1", port=6399)
+            self.assertEqual((c.host, c.port), ("127.0.0.1", 6399))
+
+    def test_render_and_advance_resolve_dsn_from_env_when_omitted(self):
+        seen = []
+        conn = mock.MagicMock()
+        cu = conn.cursor.return_value.__enter__.return_value
+        cu.fetchone.return_value = (False,)
+        cu.rowcount = 1
+
+        def factory(dsn):
+            seen.append(dsn)
+            return conn
+
+        with self._env({"NEXUS_DB_DSN": "postgresql://pguser:pgpass@192.168.1.207:5432/nexus"}):
+            r1 = bb.render_role_digest("architect", None, cache=None, conn_factory=factory)
+            r2 = bb.advance_role_checkpoints("architect", None, model="m", conn_factory=factory)
+
+        self.assertEqual(r1["status"], "inert-skip")
+        self.assertEqual(r2["status"], "ok")
+        self.assertEqual(seen, [
+            "postgresql://pguser:pgpass@192.168.1.207:5432/nexus",
+            "postgresql://pguser:pgpass@192.168.1.207:5432/nexus",
+        ])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

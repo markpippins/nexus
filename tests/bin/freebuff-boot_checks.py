@@ -149,6 +149,14 @@ class MockRest(BaseHTTPRequestHandler):
                                                        "status": "active"}, "message": "Clocked in"})
             else:
                 self._send({"status": "error"}, code=500)
+        elif path == "/api/health":
+            # Mirrors real assembly-srv (GET /api/health -> 200); preflight
+            # now requires 2xx rather than treating 404 as ok.
+            self._send({"status": "healthy"})
+        elif path == "/healthz":
+            # Mirrors real timeclock (GET /healthz -> 200); preflight now
+            # requires 2xx rather than treating 404 as ok.
+            self._send({"status": "alive", "service": "timeclock"})
         elif "/forums/" in path and path.endswith("/threads"):
             # Real shim calls are {ASSEMBLY_API}/forums/<slug>/threads...
             slug = path.rstrip("/").split("/")[-2]
@@ -311,12 +319,15 @@ def test_update_pointer_preserves_milliseconds():
 
 
 def test_degraded_mode_reported_and_exit_zero():
-    # Point nebula-mcp at the REST server (no MCP there) to simulate downtime.
+    # Point nebula-mcp at the REST server (no MCP there -> HTTP 404) to simulate
+    # misconfiguration/downtime: preflight must flag it DEGRADED (not ok!).
     mcp, rest = start_servers({"active_leases": []})
     try:
         r = run_shim(mcp.server_port, rest.server_port, ["--role", "tester"],
                      extra_env={"NEBULA_MCP_BASE": f"http://127.0.0.1:{rest.server_port}"})
         assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+        assert "[DEGRADED] preflight nebula-mcp:" in r.stdout, r.stdout
+        assert "not an MCP endpoint" in r.stdout, r.stdout
         assert "DEGRADED" in r.stdout and "nebula-mcp" in r.stdout
         assert "FAILED" not in r.stdout
     finally:

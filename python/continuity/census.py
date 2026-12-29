@@ -38,13 +38,15 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from typing import Any, Callable, Dict, List, Optional
 
+from continuity._pg import (
+    DEFAULT_PSQL,
+    default_exec_fn as _pg_default_exec_fn,
+    psql_args as _pg_psql_args,
+)
+
 CONNECTIONS_TABLE = "nebula.agent_connections"
-DEFAULT_PSQL = ["docker", "exec", "-i", "pgvector_db", "psql",
-                "-U", "pguser", "-d", "nexus", "-X", "-qAt", "-v",
-                "ON_ERROR_STOP=1"]
 
 # Servers probed for tool registries (name -> base URL env override key).
 MCP_SERVERS = (
@@ -197,8 +199,7 @@ def collect_census(role: str, model: str, channel: str,
 # ── recording (inert until V169 applies) ────────────────────────────────────
 
 def _psql_args() -> list:
-    return [a for a in os.environ.get(
-        "CONTINUITY_PSQL_ARGS", "").split("\x1f") if a] or list(DEFAULT_PSQL)
+    return _pg_psql_args(default_psql=DEFAULT_PSQL)
 
 
 def table_exists(exec_fn: Callable[[str], str]) -> bool:
@@ -209,16 +210,11 @@ def table_exists(exec_fn: Callable[[str], str]) -> bool:
 def record_connection(census: Dict[str, Any], exec_fn=None) -> Dict[str, Any]:
     """Record the census as an agent_connections row. Never raises.
 
-    ``exec_fn(sql) -> str`` injectable for tests; defaults to the house
-    docker-psql path. Inert (explicit reason) while V169 is unapplied.
+    ``exec_fn(sql) -> str`` injectable for tests; defaults to CONTINUITY_PSQL_ARGS
+    > remote NEXUS_DB_DSN/PGHOST > local docker-psql. Inert while V169 is unapplied.
     """
     if exec_fn is None:
-        def exec_fn(sql: str) -> str:  # noqa: F811 — default over the house path
-            r = subprocess.run(_psql_args(), input=sql, capture_output=True,
-                               text=True, timeout=30)
-            if r.returncode != 0:
-                raise RuntimeError((r.stderr or "psql error").strip()[:300])
-            return r.stdout.strip()
+        exec_fn = _pg_default_exec_fn(default_psql=DEFAULT_PSQL)
 
     role = (census.get("role") or "").strip()
     if not role:

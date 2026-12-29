@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import socket
 
+from continuity._pg import resolve_pg_dsn, resolve_redis_endpoint
+
 VIEW = "nebula.v_coordination_blackboard"
 TODO_BUCKETS = ("action-needed", "awaiting-pickup", "stale",
                 "in-flight", "done", "unrouted")
@@ -90,10 +92,18 @@ def _redis_cmd(sock, *parts: bytes) -> bytes | None:
 
 class RedisCache:
     """Minimal GET/SET-EX read-through cache. `available` flips False on any
-    environmental failure so callers degrade instead of retrying."""
+    environmental failure so callers degrade instead of retrying.
 
-    def __init__(self, host="localhost", port=6379, timeout=1.5):
-        self.host, self.port, self.timeout = host, port, timeout
+    When `host` or `port` is omitted (None), resolves from the environment
+    (NEXUS_REDIS_HOST / NEXUS_REDIS_URL / REDIS_HOST / REDIS_URL /
+    NEXUS_REDIS_PORT / REDIS_PORT), falling back to localhost:6379.
+    """
+
+    def __init__(self, host: str | None = None, port: int | None = None, timeout: float = 1.5):
+        env_host, env_port = resolve_redis_endpoint()
+        self.host = host if host is not None else env_host
+        self.port = int(port) if port is not None else env_port
+        self.timeout = timeout
         self.available = True
 
     def _conn(self):
@@ -181,7 +191,7 @@ def advance_checkpoints(conn, role: str, model: str | None = None,
     return n
 
 
-def advance_role_checkpoints(role: str, dsn: str, model: str | None = None,
+def advance_role_checkpoints(role: str, dsn: str | None = None, model: str | None = None,
                              conn_factory=None,
                              kinds: tuple[str, ...] = ("inbox", "todo")) -> dict:
     """Standalone end-of-turn advance (session-protocol v2, R17.1).
@@ -191,8 +201,10 @@ def advance_role_checkpoints(role: str, dsn: str, model: str | None = None,
     and never raises on environmental conditions. conn_factory is
     injectable for hermetic tests (defaults to real psycopg2, 5s timeout);
     psycopg2 absent without an injected factory degrades honestly rather
-    than crashing (CI-hermeticity pitfall #15).
+    than crashing (CI-hermeticity pitfall #15). When `dsn` is omitted or
+    empty, resolves from NEXUS_BLACKBOARD_DSN / NEXUS_DB_DSN / PGHOST.
     """
+    resolved_dsn = (dsn or "").strip() or resolve_pg_dsn()
     try:
         import psycopg2  # noqa: F401 — needed by the default factory only
     except ImportError:
@@ -202,7 +214,7 @@ def advance_role_checkpoints(role: str, dsn: str, model: str | None = None,
         def conn_factory(dsn_, _psycopg2=psycopg2):
             return _psycopg2.connect(dsn_, connect_timeout=5)
     try:
-        conn = conn_factory(dsn)
+        conn = conn_factory(resolved_dsn)
         try:
             n = advance_checkpoints(conn, role, model, kinds=kinds)
         finally:
@@ -275,7 +287,7 @@ def format_digest(d: dict) -> str:
 
 # ── entry point ──────────────────────────────────────────────────────────────
 
-def render_role_digest(role: str, dsn: str, cache: RedisCache | None = None,
+def render_role_digest(role: str, dsn: str | None = None, cache: RedisCache | None = None,
                        cache_ttl: int = DEFAULT_TTL, advance: bool = False,
                        model: str | None = None,
                        conn_factory=None) -> dict:
@@ -285,7 +297,10 @@ def render_role_digest(role: str, dsn: str, cache: RedisCache | None = None,
       {status: ok|inert-skip|degraded, digest?, format?, reason?, cache: hit|miss|off}
     Never raises on environmental conditions. conn_factory is injectable for
     hermetic tests (defaults to a real psycopg2 connect with 5s timeout).
+    When `dsn` is omitted or empty, resolves from NEXUS_BLACKBOARD_DSN /
+    NEXUS_DB_DSN / PGHOST.
     """
+    resolved_dsn = (dsn or "").strip() or resolve_pg_dsn()
     try:
         import psycopg2  # noqa: F401 — needed by the default factory only
     except ImportError:
@@ -299,7 +314,7 @@ def render_role_digest(role: str, dsn: str, cache: RedisCache | None = None,
 
     role = canonical_role(role)
     try:
-        conn = conn_factory(dsn)
+        conn = conn_factory(resolved_dsn)
     except Exception as e:  # noqa: BLE001
         return {"status": "degraded",
                 "reason": f"pg connect failed: {e.__class__.__name__}",
