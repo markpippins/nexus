@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: knowledge-srv — Knowledge Graph REST API
-  version: 1.0.f46de7d7
+  version: 1.0.dbfcaef9
   description: 'Knowledge graph surface: entities by section, relation edges, cross-references, migrations, and summary.
 
 
@@ -203,7 +203,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: graph_edges GET /knowledge/edges?source_section=&source_id=&target_section=&target_id=&relation_type=&limit=&offset=
+      summary: graph_edges GET /knowledge/edges?source_section=&source_id=&target_section=&target_id=&relation_type=&assertion=&resolution=&limit=&offset=
     post:
       tags:
       - knowledge
@@ -233,7 +233,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: graph_cross_references POST /knowledge/edges — create a graph edge
+      summary: POST /knowledge/edges — create a graph edge
   /knowledge/edges/{id}:
     delete:
       tags:
@@ -332,7 +332,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      summary: graph_entities GET /knowledge/entities?section=&entity_type=&status=&search=&limit=&offset=
+      summary: graph_entities GET /knowledge/entities?section=&entity_type=&status=&assertion=&knowledge_level=&search=&limit=&offset=
     post:
       tags:
       - knowledge

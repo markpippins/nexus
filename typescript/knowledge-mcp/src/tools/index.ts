@@ -22,11 +22,13 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "knowledge_list_entities",
-    "List knowledge graph entities with optional filters by section, entity_type, or status.",
+    "List knowledge graph entities with optional filters by section, entity_type, status, assertion, knowledge_level, or search.",
     {
-      section: z.string().optional().describe("Filter by section (e.g. 'types', 'actors', 'decisions', 'rules')"),
+      section: z.string().optional().describe("Filter by section (e.g. 'types', 'actors', 'decisions', 'rules', 'brainfood')"),
       entity_type: z.string().optional().describe("Filter by entity type"),
       status: z.string().optional().describe("Filter by status"),
+      assertion: z.enum(["asserted", "inferred", "disputed"]).optional().describe("Filter by epistemic assertion status"),
+      knowledge_level: z.enum(["L1", "L2", "L3", "L4"]).optional().describe("Filter by knowledge stratification level (L1-L4)"),
       search: z.string().optional().describe("Full-text search across name and description"),
       limit: z.number().min(1).max(500).optional().default(100).describe("Max results (1-500)"),
       offset: z.number().min(0).optional().default(0).describe("Pagination offset"),
@@ -58,13 +60,15 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "knowledge_list_edges",
-    "List knowledge graph edges with optional filters by source, target, or relation type.",
+    "List knowledge graph edges with optional filters by source, target, relation type, assertion, or resolution.",
     {
       source_section: z.string().optional().describe("Filter by source section"),
       source_id: z.string().optional().describe("Filter by source entity ID"),
       target_section: z.string().optional().describe("Filter by target section"),
       target_id: z.string().optional().describe("Filter by target entity ID"),
       relation_type: z.string().optional().describe("Filter by relation type (e.g. 'produces', 'consumes', 'governed_by', 'references', 'depends_on')"),
+      assertion: z.enum(["asserted", "inferred", "disputed"]).optional().describe("Filter by epistemic assertion status"),
+      resolution: z.string().optional().describe("Filter by edge resolution status ('resolved' | 'unresolved')"),
       limit: z.number().min(1).max(500).optional().default(100).describe("Max results (1-500)"),
       offset: z.number().min(0).optional().default(0).describe("Pagination offset"),
     },
@@ -139,16 +143,23 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "knowledge_upsert_entity",
-    "Create or update a knowledge graph entity (upsert on (section, entity_id)).",
+    "Create or update a knowledge graph entity (upsert on (section, entity_id)), including V158/V105 epistemic & provenance columns.",
     {
-      section: z.string().describe("Section (e.g. 'concepts', 'entities', 'facts', 'state_machines')"),
+      section: z.string().describe("Section (e.g. 'concepts', 'entities', 'facts', 'state_machines', 'brainfood')"),
       entity_id: z.string().describe("Entity ID within the section"),
       name: z.string().optional().describe("Entity name (defaults to entity_id)"),
-      entity_type: z.string().optional().describe("Entity type"),
-      status: z.string().optional().describe("Status"),
-      description: z.string().optional().describe("Description text"),
+      entity_type: z.string().nullable().optional().describe("Entity type"),
+      status: z.string().nullable().optional().describe("Status"),
+      description: z.string().nullable().optional().describe("Description text"),
       properties: z.record(z.string(), z.any()).optional().describe("Arbitrary JSON payload"),
-      source_file: z.string().optional().describe("Optional source file provenance"),
+      source_file: z.string().nullable().optional().describe("Optional source file provenance"),
+      checksum: z.string().nullable().optional().describe("Optional content checksum"),
+      asset_id: z.string().uuid().nullable().optional().describe("Optional canonical asset UUID"),
+      authority_ref: z.string().nullable().optional().describe("Authority system reference (e.g. 'semantics.canonical_asset', 'resolution.*')"),
+      knowledge_level: z.enum(["L1", "L2", "L3", "L4"]).nullable().optional().describe("Knowledge stratification level (L1-L4)"),
+      assertion: z.enum(["asserted", "inferred", "disputed"]).optional().describe("Epistemic assertion status (defaults to 'asserted' when omitted)"),
+      valid_from: z.string().nullable().optional().describe("Bitemporal valid-time lower bound (ISO-8601 timestamp)"),
+      valid_to: z.string().nullable().optional().describe("Bitemporal valid-time upper bound (ISO-8601 timestamp; must be >= valid_from)"),
     },
     async (args) => {
       const data = await callKnowledgeJson(`/knowledge/entities`, {
@@ -161,15 +172,23 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "knowledge_update_entity",
-    "Update selected fields of an existing knowledge graph entity (COALESCE semantics: null fields left unchanged).",
+    "Update selected fields of an existing knowledge graph entity (omitted fields preserved; explicit null clears nullable columns).",
     {
       section: z.string().describe("Section"),
       entity_id: z.string().describe("Entity ID"),
-      name: z.string().optional(),
-      entity_type: z.string().optional(),
-      status: z.string().optional(),
-      description: z.string().optional(),
+      name: z.string().nullable().optional(),
+      entity_type: z.string().nullable().optional(),
+      status: z.string().nullable().optional(),
+      description: z.string().nullable().optional(),
       properties: z.record(z.string(), z.any()).optional(),
+      source_file: z.string().nullable().optional().describe("Source file provenance (pass null to clear)"),
+      checksum: z.string().nullable().optional().describe("Content checksum (pass null to clear)"),
+      asset_id: z.string().uuid().nullable().optional().describe("Canonical asset UUID (pass null to clear)"),
+      authority_ref: z.string().nullable().optional().describe("Authority system reference (pass null to clear)"),
+      knowledge_level: z.enum(["L1", "L2", "L3", "L4"]).nullable().optional().describe("Knowledge stratification level L1-L4 (pass null to clear)"),
+      assertion: z.enum(["asserted", "inferred", "disputed"]).optional().describe("Epistemic assertion status (cannot be null)"),
+      valid_from: z.string().nullable().optional().describe("Bitemporal valid-time lower bound ISO-8601 timestamp (pass null to clear)"),
+      valid_to: z.string().nullable().optional().describe("Bitemporal valid-time upper bound ISO-8601 timestamp (pass null to clear)"),
     },
     async (args) => {
       const { section, entity_id, ...fields } = args;
@@ -212,14 +231,20 @@ export function registerTools(server: McpServer) {
 
   server.tool(
     "knowledge_upsert_edge",
-    "Create a graph edge (upsert on the 5-tuple endpoint key).",
+    "Create a graph edge (upsert on the 5-tuple endpoint key), including resolution and V158/V105 epistemic & provenance columns.",
     {
       source_section: z.string().describe("Source section"),
       source_id: z.string().describe("Source entity ID"),
       relation_type: z.string().describe("Relation type (e.g. 'implements', 'depends_on', 'derived_from')"),
-      target_section: z.string().optional().nullable().describe("Target section"),
+      target_section: z.string().optional().nullable().describe("Target section (null for unresolved external references)"),
       target_id: z.string().describe("Target entity ID"),
-      properties: z.record(z.string(), z.any()).optional(),
+      properties: z.record(z.string(), z.any()).optional().describe("Arbitrary JSON payload"),
+      resolution: z.enum(["resolved", "unresolved"]).optional().describe("Edge resolution status (defaults to 'resolved')"),
+      source_migration_id: z.string().uuid().nullable().optional().describe("Optional source migration UUID"),
+      unresolved_reason: z.string().nullable().optional().describe("Reason when resolution is 'unresolved' (e.g. 'target_not_found', 'external_ref:assembly_transcript')"),
+      assertion: z.enum(["asserted", "inferred", "disputed"]).optional().describe("Epistemic assertion status (defaults to 'asserted' when omitted)"),
+      valid_from: z.string().nullable().optional().describe("Bitemporal valid-time lower bound (ISO-8601 timestamp)"),
+      valid_to: z.string().nullable().optional().describe("Bitemporal valid-time upper bound (ISO-8601 timestamp; must be >= valid_from)"),
     },
     async (args) => {
       const data = await callKnowledgeJson(`/knowledge/edges`, {
