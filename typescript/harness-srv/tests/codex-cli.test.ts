@@ -97,12 +97,12 @@ console.log("== codexArgs ==");
   eq(codexModelFromEnv("openai/gpt-5.6-luna"), "gpt-5.6-luna", "codexModelFromEnv strips openai/ prefix");
   eq(codexModelFromEnv("codex/"), CODEX_DEFAULT_MODEL, "trailing slash with empty bare id falls back to Luna 5.6");
   eq(
-    codexArgs({ workDir: "/tmp/wd", model: "codex/gpt-5.6-luna" }).slice(5, 7),
+    codexArgs({ workDir: "/workspace/wd", model: "codex/gpt-5.6-luna" }).slice(5, 7),
     ["--model", "gpt-5.6-luna"],
     "codexArgs strips codex/ prefix before emitting --model"
   );
   eq(
-    codexArgs({ workDir: "/tmp/wd", model: "openai/gpt-5.6-luna" }).slice(5, 7),
+    codexArgs({ workDir: "/workspace/wd", model: "openai/gpt-5.6-luna" }).slice(5, 7),
     ["--model", "gpt-5.6-luna"],
     "codexArgs strips openai/ prefix before emitting --model"
   );

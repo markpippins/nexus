@@ -208,11 +208,11 @@ describe('codex-cli argv & defaults', () => {
     assert.equal(codexModelFromEnv('codex/gpt-5.6-luna'), 'gpt-5.6-luna')
     assert.equal(codexModelFromEnv('openai/gpt-5.6-luna'), 'gpt-5.6-luna')
     assert.equal(codexModelFromEnv('codex/'), CODEX_DEFAULT_MODEL)
-    assert.deepEqual(codexArgs({ workDir: '/tmp/wd', model: 'codex/gpt-5.6-luna' }).slice(5, 7), [
+    assert.deepEqual(codexArgs({ workDir: '/workspace/wd', model: 'codex/gpt-5.6-luna' }).slice(5, 7), [
       '--model',
       'gpt-5.6-luna',
     ])
-    assert.deepEqual(codexArgs({ workDir: '/tmp/wd', model: 'openai/gpt-5.6-luna' }).slice(5, 7), [
+    assert.deepEqual(codexArgs({ workDir: '/workspace/wd', model: 'openai/gpt-5.6-luna' }).slice(5, 7), [
       '--model',
       'gpt-5.6-luna',
     ])

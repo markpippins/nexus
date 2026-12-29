@@ -42,11 +42,11 @@ describe("moleculer/harness CLI model prefix stripping", () => {
     expect(codexModelFromEnv("codex/gpt-5.6-luna")).toBe("gpt-5.6-luna");
     expect(codexModelFromEnv("openai/gpt-5.6-luna")).toBe("gpt-5.6-luna");
     expect(codexModelFromEnv("codex/")).toBe(CODEX_DEFAULT_MODEL);
-    expect(codexArgs({ workDir: "/tmp/wd", model: "codex/gpt-5.6-luna" }).slice(5, 7)).toEqual([
+    expect(codexArgs({ workDir: "/workspace/wd", model: "codex/gpt-5.6-luna" }).slice(5, 7)).toEqual([
       "--model",
       "gpt-5.6-luna",
     ]);
-    expect(codexArgs({ workDir: "/tmp/wd", model: "openai/gpt-5.6-luna" }).slice(5, 7)).toEqual([
+    expect(codexArgs({ workDir: "/workspace/wd", model: "openai/gpt-5.6-luna" }).slice(5, 7)).toEqual([
       "--model",
       "gpt-5.6-luna",
     ]);
