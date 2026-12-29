@@ -147,5 +147,25 @@ class TestV0DigestCompat(unittest.TestCase):
         self.assertNotIn("INSERT INTO", "".join(e.calls))
 
 
+class TestRemotePgRouting(unittest.TestCase):
+    def test_persist_uses_psql_on_remote_dsn_without_docker(self):
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CONTINUITY_PSQL_ARGS", "NEXUS_DB_DSN", "NEXUS_PG_DSN", "PGHOST")}
+        env["NEXUS_DB_DSN"] = dsn
+        fake_proc = mock.MagicMock(returncode=0, stdout="", stderr="")
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.dict(sys.modules, {"psycopg2": None}), \
+             mock.patch("continuity._pg.shutil.which", return_value="/usr/bin/psql"), \
+             mock.patch("continuity._pg.subprocess.run", return_value=fake_proc) as run_mock:
+            r = persist.persist_digest(_digest(), exec_fn=None)
+        self.assertFalse(r["persisted"])
+        self.assertIn("inert gate", r["reason"])
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd[:2], ["/usr/bin/psql", dsn])
+        self.assertNotIn("docker", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

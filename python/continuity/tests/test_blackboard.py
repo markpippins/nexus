@@ -21,6 +21,7 @@ import os
 import sys
 import unittest
 from unittest import mock
+from urllib.parse import urlparse
 
 _SELF = os.path.dirname(os.path.abspath(__file__))
 _PY = os.path.abspath(os.path.join(_SELF, "..", ".."))
@@ -333,6 +334,85 @@ class RoleCanonicalizationTest(unittest.TestCase):
         self.assertIn(bb.CACHE_PREFIX + "dba", setex_keys)
         self.assertNotIn(bb.CACHE_PREFIX + "DBA", setex_keys)
         self.assertEqual(r["digest"]["role"], "dba")
+
+
+class EnvRoutingTest(unittest.TestCase):
+    """Remote PostgreSQL & Redis env routing (fleet.env / libpq / REDIS_*)."""
+
+    _ENV_KEYS = (
+        "NEXUS_BLACKBOARD_DSN", "NEXUS_DB_DSN", "NEXUS_PG_DSN",
+        "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD",
+        "NEXUS_REDIS_HOST", "NEXUS_REDIS_PORT", "NEXUS_REDIS_URL",
+        "REDIS_HOST", "REDIS_PORT", "REDIS_URL",
+    )
+
+    def _env(self, overrides):
+        env = {k: v for k, v in os.environ.items() if k not in self._ENV_KEYS}
+        env.update(overrides)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_resolve_pg_dsn_precedence(self):
+        db_dsn = "postgresql://iridium.invalid:5432/nexus"
+        bb_dsn = "postgresql://bb.iridium.invalid:5432/nexus"
+        with self._env({}):
+            p = urlparse(bb.resolve_pg_dsn())
+            self.assertEqual(
+                (p.scheme, p.username, p.hostname, p.port, p.path),
+                ("postgresql", "pguser", "localhost", 5432, "/nexus"),
+            )
+        with self._env({"PGHOST": "db.fleet.invalid", "PGPORT": "5433", "PGDATABASE": "nx",
+                        "PGUSER": "u"}):
+            p = urlparse(bb.resolve_pg_dsn())
+            self.assertEqual(
+                (p.scheme, p.username, p.hostname, p.port, p.path),
+                ("postgresql", "u", "db.fleet.invalid", 5433, "/nx"),
+            )
+        with self._env({"PGHOST": "db.fleet.invalid", "NEXUS_DB_DSN": db_dsn}):
+            self.assertEqual(bb.resolve_pg_dsn(), db_dsn)
+        with self._env({"NEXUS_DB_DSN": db_dsn, "NEXUS_BLACKBOARD_DSN": bb_dsn}):
+            self.assertEqual(bb.resolve_pg_dsn(), bb_dsn)
+
+    def test_resolve_redis_endpoint_and_cache_defaults(self):
+        with self._env({"REDIS_HOST": "redis.fleet.invalid", "REDIS_PORT": "6380"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("redis.fleet.invalid", 6380))
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0", "REDIS_HOST": "other"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("iridium.invalid", 6381))
+        with self._env({"REDIS_URL": "redis://fallback.invalid:6382/1"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("fallback.invalid", 6382))
+        with self._env({"REDIS_PORT": "bad-port"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("localhost", 6379))
+        with self._env({"NEXUS_REDIS_HOST": "cache.fleet.invalid",
+                        "NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("cache.fleet.invalid", 6379))
+        # Explicit constructor args always win over env.
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0"}):
+            c = bb.RedisCache(host="127.0.0.1", port=6399)
+            self.assertEqual((c.host, c.port), ("127.0.0.1", 6399))
+
+    def test_render_and_advance_resolve_dsn_from_env_when_omitted(self):
+        seen = []
+        conn = mock.MagicMock()
+        cu = conn.cursor.return_value.__enter__.return_value
+        cu.fetchone.return_value = (False,)
+        cu.rowcount = 1
+
+        def factory(dsn):
+            seen.append(dsn)
+            return conn
+
+        remote_dsn = "postgresql://db.fleet.invalid:5432/nexus"
+        with self._env({"NEXUS_DB_DSN": remote_dsn}):
+            r1 = bb.render_role_digest("architect", None, cache=None, conn_factory=factory)
+            r2 = bb.advance_role_checkpoints("architect", None, model="m", conn_factory=factory)
+
+        self.assertEqual(r1["status"], "inert-skip")
+        self.assertEqual(r2["status"], "ok")
+        self.assertEqual(seen, [remote_dsn, remote_dsn])
 
 
 if __name__ == "__main__":

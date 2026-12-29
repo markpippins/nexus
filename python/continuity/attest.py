@@ -24,34 +24,29 @@ hermetic tests (pitfall #15: inject the dependency boundary).
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from typing import Any, Callable, Dict, List, Optional
 
+from continuity._pg import (
+    DEFAULT_PSQL,
+    default_exec_fn as _pg_default_exec_fn,
+    psql_args as _pg_psql_args,
+)
+
 ATTEST_TABLE = "nebula.attestations"
-DEFAULT_PSQL = ["docker", "exec", "-i", "pgvector_db", "psql",
-                "-U", "pguser", "-d", "nexus", "-X", "-qAt", "-v", "ON_ERROR_STOP=1"]
 
 
 def default_exec_fn() -> Callable[[str], str]:
-    """House docker-psql path (persist.py convention), overridable for tests.
+    """SQL executor: CONTINUITY_PSQL_ARGS > remote NEXUS_DB_DSN/PGHOST > docker-psql.
 
-    Runs one SQL statement via psql, returns stripped stdout; a non-zero
-    exit (e.g. a trigger refusal) raises RuntimeError with the stderr.
+    Runs one SQL statement, returns stripped stdout; a non-zero exit or DB
+    error (e.g. a trigger refusal) raises RuntimeError with the error message.
     """
-    def exec_fn(sql: str) -> str:  # noqa: F811 — same shape as persist.py
-        r = subprocess.run(_psql_args(), input=sql, capture_output=True,
-                           text=True, timeout=30)
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr or "psql error").strip()[:300])
-        return r.stdout.strip()
-    return exec_fn
+    return _pg_default_exec_fn(default_psql=DEFAULT_PSQL)
 
 
 def _psql_args() -> List[str]:
-    """House docker-psql path (persist.py convention), overridable for tests."""
-    return [a for a in os.environ.get(
-        "CONTINUITY_PSQL_ARGS", "").split("\x1f") if a] or list(DEFAULT_PSQL)
+    """Resolve psql argv (CONTINUITY_PSQL_ARGS > direct psql on remote DSN > docker-psql)."""
+    return _pg_psql_args(default_psql=DEFAULT_PSQL)
 
 
 def table_exists(exec_fn) -> bool:

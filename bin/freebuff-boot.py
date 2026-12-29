@@ -57,6 +57,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote as _url_quote, urlparse as _urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "python", "nebula-mcp-client"))
@@ -205,16 +206,164 @@ def http_json(url: str, method: str = "GET", body: dict | None = None, timeout: 
 
 
 def probe(url: str, timeout: float = 3.0) -> tuple[bool, str]:
-    """Cheap liveness probe. ANY HTTP response counts as up (even 4xx/5xx —
-    the question is 'is something listening', R15)."""
+    """REST liveness/health probe. Only 2xx counts as ok; 4xx/5xx report as
+    degraded so wrong paths or unhealthy services never masquerade as ok."""
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return True, f"HTTP {r.status}"
+            if 200 <= r.status < 300:
+                return True, f"HTTP {r.status}"
+            return False, f"HTTP {r.status} (unexpected status)"
     except urllib.error.HTTPError as e:
-        return True, f"HTTP {e.code} (listening)"
+        return False, f"HTTP {e.code} (listening, degraded)"
     except Exception as e:
         return False, type(e).__name__
+
+
+def _parse_mcp_jsonrpc(raw: str) -> dict | None:
+    """Extract a JSON-RPC object from a plain JSON or SSE-framed MCP response."""
+    lines = raw.splitlines()
+    if raw.lstrip().startswith("event:") or any(line.startswith("data:") for line in lines):
+        data = None
+        for line in lines:
+            if not line.startswith("data:"):
+                continue
+            chunk = line[5:].strip()
+            if not chunk or chunk == "[DONE]":
+                continue
+            try:
+                parsed = json.loads(chunk)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+        return data
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def probe_mcp(base: str, timeout: float = 3.0) -> tuple[bool, str]:
+    """Streamable-HTTP MCP usability probe via JSON-RPC `initialize`.
+
+    Returns (True, "MCP ok ...") ONLY on HTTP 2xx with a valid JSON-RPC 2.0
+    MCP response (plain JSON or SSE-framed). Returns (False, ...) on 404/405/
+    5xx, non-MCP HTTP endpoints (e.g. REST gateways), JSON-RPC errors, or
+    transport failures. Cleans up ephemeral sessionful sessions best-effort.
+    """
+    url = base.rstrip("/")
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "freebuff-boot-preflight", "version": "1.0"},
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+        method="POST",
+    )
+    sid: str | None = None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status = r.status
+            sid = r.headers.get("mcp-session-id")
+            raw = r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code} (listening, not an MCP endpoint)"
+    except Exception as e:
+        return False, type(e).__name__
+    finally:
+        if sid:
+            try:
+                del_req = urllib.request.Request(
+                    url,
+                    headers={"mcp-session-id": sid},
+                    method="DELETE",
+                )
+                with urllib.request.urlopen(del_req, timeout=min(timeout, 1.0)):
+                    pass
+            except Exception:
+                pass
+
+    if not (200 <= status < 300):
+        return False, f"HTTP {status} (listening, not an MCP endpoint)"
+    doc = _parse_mcp_jsonrpc(raw)
+    if not doc or doc.get("jsonrpc") != "2.0":
+        return False, f"HTTP {status} (listening, not an MCP endpoint)"
+    if "error" in doc:
+        err = doc["error"]
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        return False, f"MCP error: {str(msg)[:100]}"
+    result = doc.get("result")
+    if not isinstance(result, dict):
+        return False, f"HTTP {status} (listening, not an MCP endpoint)"
+    server_info = result.get("serverInfo")
+    server_name = server_info.get("name") if isinstance(server_info, dict) else None
+    suffix = f", {server_name}" if server_name else ""
+    return True, f"MCP ok (HTTP {status}{suffix})"
+
+
+def _resolve_blackboard_dsn() -> str:
+    """Resolve PG DSN for blackboard: NEXUS_BLACKBOARD_DSN > NEXUS_DB_DSN > NEXUS_PG_DSN > PGHOST* > localhost."""
+    for key in ("NEXUS_BLACKBOARD_DSN", "NEXUS_DB_DSN", "NEXUS_PG_DSN"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val
+    host = (os.environ.get("PGHOST") or "").strip()
+    if host:
+        port = (os.environ.get("PGPORT") or "5432").strip() or "5432"
+        db = (os.environ.get("PGDATABASE") or "nexus").strip() or "nexus"
+        user = (os.environ.get("PGUSER") or "pguser").strip() or "pguser"
+        password = os.environ.get("PGPASSWORD")
+        if password is None:
+            password = "pgpass"
+        host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        u = _url_quote(user, safe="")
+        d = _url_quote(db, safe="")
+        if password == "":
+            return f"postgresql://{u}@{host_part}:{port}/{d}"
+        p = _url_quote(password, safe="")
+        return f"postgresql://{u}:{p}@{host_part}:{port}/{d}"
+    return "postgresql://pguser:pgpass@localhost:5432/nexus"
+
+
+def _resolve_redis_endpoint() -> tuple[str, int]:
+    """Resolve Redis (host, port): NEXUS_REDIS_HOST > NEXUS_REDIS_URL > REDIS_HOST > REDIS_URL > localhost."""
+    def _port(raw: str | None, default: int = 6379) -> int:
+        try:
+            v = int((raw or "").strip())
+            return v if v > 0 else default
+        except (TypeError, ValueError):
+            return default
+
+    fallback_port = _port(os.environ.get("NEXUS_REDIS_PORT") or os.environ.get("REDIS_PORT"), 6379)
+    nexus_host = (os.environ.get("NEXUS_REDIS_HOST") or "").strip()
+    if nexus_host:
+        return nexus_host, fallback_port
+    for url_key in ("NEXUS_REDIS_URL",):
+        raw_url = (os.environ.get(url_key) or "").strip()
+        if raw_url:
+            parsed = _urlparse(raw_url if "://" in raw_url else f"redis://{raw_url}")
+            return parsed.hostname or "localhost", parsed.port or fallback_port
+    redis_host = (os.environ.get("REDIS_HOST") or "").strip()
+    if redis_host:
+        return redis_host, fallback_port
+    redis_url = (os.environ.get("REDIS_URL") or "").strip()
+    if redis_url:
+        parsed = _urlparse(redis_url if "://" in redis_url else f"redis://{redis_url}")
+        return parsed.hostname or "localhost", parsed.port or fallback_port
+    return "localhost", fallback_port
 
 
 # ── boot steps ────────────────────────────────────────────────────────────
@@ -264,18 +413,18 @@ class Boot:
 
     # 1 ─ pre-flight -------------------------------------------------------
     def preflight(self) -> dict:
-        targets = {
-            "nebula-mcp": NEBULA_MCP,
-            "assembly-srv": ASSEMBLY_API,
-            "timeclock": TIMECLOCK,
-            "tackle-mcp": TACKLE_MCP,
-        }
+        checks = (
+            ("nebula-mcp", NEBULA_MCP, probe_mcp),
+            ("assembly-srv", f"{ASSEMBLY_API.rstrip('/')}/health", probe),
+            ("timeclock", f"{TIMECLOCK.rstrip('/')}/healthz", probe),
+            ("tackle-mcp", TACKLE_MCP, probe_mcp),
+        )
         state = {}
         print("== pre-flight ==")
-        for name, base in targets.items():
-            ok, detail = probe(base)
+        for name, target, fn in checks:
+            ok, detail = fn(target)
             state[name] = ok
-            self.record(f"preflight {name}", "ok" if ok else "degraded", f"{base} → {detail}")
+            self.record(f"preflight {name}", "ok" if ok else "degraded", f"{target} → {detail}")
         return state
 
     # 1b ─ local tooling ---------------------------------------------------
@@ -619,9 +768,7 @@ class Boot:
                         f"blackboard module not importable ({e.__class__.__name__})")
             return
         try:
-            dsn = os.environ.get(
-                "NEXUS_BLACKBOARD_DSN",
-                "postgresql://pguser:pgpass@localhost:5432/nexus")
+            dsn = _resolve_blackboard_dsn()
             r = advance_role_checkpoints(self.role, dsn, model=self.model)
             if r["status"] == "ok":
                 self.record("blackboard-advance", "ok",
@@ -958,12 +1105,9 @@ class Boot:
                         f"blackboard module not importable ({e.__class__.__name__})")
             return
         try:
-            dsn = os.environ.get(
-                "NEXUS_BLACKBOARD_DSN",
-                "postgresql://pguser:pgpass@localhost:5432/nexus")
-            cache = RedisCache(
-                host=os.environ.get("NEXUS_REDIS_HOST", "localhost"),
-                port=int(os.environ.get("NEXUS_REDIS_PORT", "6379")))
+            dsn = _resolve_blackboard_dsn()
+            redis_host, redis_port = _resolve_redis_endpoint()
+            cache = RedisCache(host=redis_host, port=redis_port)
             r = render_role_digest(self.role, dsn, cache=cache,
                                    advance=self.blackboard_advance,
                                    model=self.model)

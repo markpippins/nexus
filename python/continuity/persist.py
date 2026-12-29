@@ -49,20 +49,20 @@ Result shape::
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from typing import Any, Dict, Optional
 
+from continuity._pg import (
+    DEFAULT_PSQL,
+    default_exec_fn as _pg_default_exec_fn,
+    psql_args as _pg_psql_args,
+)
+
 SNAPSHOT_TABLE = "nebula.session_context_snapshots"
-DEFAULT_PSQL = ["docker", "exec", "-i", "pgvector_db", "psql",
-                "-U", "pguser", "-d", "nexus", "-X", "-qAt", "-v", "ON_ERROR_STOP=1"]
 
 
 def _psql_args() -> list:
-    """House docker-psql path (chat_store / lease_check convention),
-    overridable for tests and non-docker deployments."""
-    return [a for a in os.environ.get(
-        "CONTINUITY_PSQL_ARGS", "").split("\x1f") if a] or list(DEFAULT_PSQL)
+    """Resolve psql argv (CONTINUITY_PSQL_ARGS > direct psql on remote DSN > docker-psql)."""
+    return _pg_psql_args(default_psql=DEFAULT_PSQL)
 
 
 def table_exists(exec_fn) -> bool:
@@ -130,12 +130,7 @@ def persist_digest(
     via psql, returns stdout). Defaults to the house docker-psql path.
     """
     if exec_fn is None:
-        def exec_fn(sql: str) -> str:  # noqa: F811 — default over the house path
-            r = subprocess.run(_psql_args(), input=sql, capture_output=True,
-                               text=True, timeout=30)
-            if r.returncode != 0:
-                raise RuntimeError((r.stderr or "psql error").strip()[:300])
-            return r.stdout.strip()
+        exec_fn = _pg_default_exec_fn(default_psql=DEFAULT_PSQL)
 
     role = (digest.get("role") or "").strip()
     if not role:
