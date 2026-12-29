@@ -689,4 +689,18 @@ export const NebulaClient = {
     dependencies?: string[];
     promptRef?: string;
   }) => httpRequest("POST", "/api/plans", body),
+
+  // ════════════════════════════════════════════════════════════════
+  //  WORK REQUEST DISPENSER (Pull-Side Stateless Worker Pool)
+  // ════════════════════════════════════════════════════════════════
+
+  /** POST /api/work-requests/dispense — pull-side next-WorkRequest dispense */
+  dispenseWorkRequest: (body: {
+    role: string;
+    leaseSeconds?: number;
+    holderSessionId?: string;
+    campaign?: string;
+    consumeRoleLease?: boolean;
+    scope?: string;
+  }) => httpRequest("POST", "/api/work-requests/dispense", body),
 };

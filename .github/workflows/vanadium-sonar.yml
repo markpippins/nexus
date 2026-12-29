@@ -255,6 +255,7 @@ jobs:
             python/tackle/tests/test_scheduler_probe.py \
             python/tackle/tests/test_intent_requirement_promote.py \
             python/tackle/tests/test_workrequest_lane.py \
+            python/tackle/tests/test_workrequest_lane_pool.py \
             python/tackle/tests/test_execution_read_payload_parity.py \
             python/tackle/tests/test_planner_build_plan.py \
             python/tackle/tests/test_planner_mcp_server.py \
@@ -553,6 +554,7 @@ jobs:
             src/__tests__/fleet-release.test.ts \
             src/__tests__/inbox-pointer-durability.test.ts \
             src/__tests__/scoped-role-leases.test.ts \
+            src/__tests__/workrequest-dispense.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
@@ -563,6 +565,7 @@ jobs:
             --coverage.include=src/metadata-namespace.ts \
             --coverage.include=src/limiter.ts \
             --coverage.include=src/fleet-release.ts \
+            --coverage.include=src/workrequest-dispense.ts \
             --coverage.reporter=lcovonly
           cd ../..
           if [ ! -s coverage/nebula-raw/lcov.info ]; then

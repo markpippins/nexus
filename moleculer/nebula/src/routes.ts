@@ -10,7 +10,7 @@ import * as bs from './block-segmentation.service';
 import * as bsRedis from './services/block-segmentation-redis.service';
 import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
-import { attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, roleLeasesLimiter } from './limiter';
+import { attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, roleLeasesLimiter, workRequestDispenseLimiter } from './limiter';
 import { fleetReleaseHandlers } from './fleet-release';
 import {
   camelCaseRow,
@@ -28,6 +28,7 @@ import {
   createWorkRequestFollowup,
   recordWorkRequestOutcome,
 } from './workrequest-lane';
+import { dispenseWorkRequest } from './workrequest-dispense';
 
 export {
   camelCaseRow,
@@ -3962,6 +3963,23 @@ export function createRoutes(pool: Pool): Router {
       summary: body.summary,
       evidence: body.evidence,
       suggestedRole: body.suggested_role,
+    });
+    res.status(result.status).json(result.body);
+  });
+
+  // POST /api/work-requests/dispense — pull-side stateless worker dispense
+  // ("Pez Dispenser"): claims the next eligible WorkRequest for a role,
+  // optionally checking/consuming a tackle.role_leases unit, and returns
+  // claim metadata + R8.0 worktree recommendation + outcome endpoint.
+  router.post('/work-requests/dispense', workRequestDispenseLimiter, async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const result = await dispenseWorkRequest(pool, {
+      role: body.role,
+      leaseSeconds: body.leaseSeconds ?? body.lease_seconds,
+      holderSessionId: body.holderSessionId ?? body.holder_session_id,
+      campaign: body.campaign,
+      consumeRoleLease: body.consumeRoleLease ?? body.consume_role_lease,
+      scope: body.scope,
     });
     res.status(result.status).json(result.body);
   });

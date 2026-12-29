@@ -28,7 +28,10 @@ import argparse
 import json
 import logging
 import os
+from pathlib import Path
+import re
 import shlex
+import subprocess
 from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
@@ -42,6 +45,11 @@ DEFAULT_TIMEOUT_MS = 600_000
 DEFAULT_LEASE_SECONDS = 900
 DEFAULT_HARNESS_URL = os.environ.get("HARNESS_SRV_URL", "http://localhost:3420")
 DEFAULT_OUTCOME_TYPES = ("completed", "blocked", "failed")
+DEFAULT_MAX_CLAIMS_PER_ROLE_PER_TICK = 4
+DEFAULT_MAX_CLAIMS_PER_TICK = 6
+DEFAULT_BASE_REF = "origin/main"
+WORKTREE_ISOLATED_ROLES = frozenset({"engineer", "builder", "devops", "architect", "tester"})
+_SLUG_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 LOAD_LANES_SQL = """
     SELECT id, role, enabled, project_dir, timeout_ms, lease_seconds
@@ -110,6 +118,55 @@ RESOLVE_TASK_SQL = """
       FROM tackle.tasks t
       JOIN tackle.prompts p ON p.id = t.prompt_id
      WHERE t.task_slug = %s
+"""
+
+ADMISSION_LIMITS_SQL = """
+    SELECT dimension, dimension_key, max_active, reserved, enabled
+      FROM resolution.admission_limit
+     WHERE enabled = true
+       AND (
+             (dimension = 'global' AND dimension_key = '*')
+          OR (dimension = 'role' AND dimension_key IN (%s, '*'))
+       )
+"""
+
+ADMISSION_ACTIVE_COUNTS_SQL = """
+    SELECT count(*)::int AS global_active,
+           count(*) FILTER (WHERE role = %s)::int AS role_active
+      FROM resolution.work_request_admission_active()
+"""
+
+CHECK_ROLE_LEASE_SQL = """
+    SELECT id, role, channel, model, budget_units, consumed_units, window_end, expires_at
+      FROM tackle.role_leases
+     WHERE role = %s
+       AND status = 'ACTIVE'
+       AND COALESCE(expires_at, window_end) > NOW()
+     ORDER BY (budget_units IS NULL OR consumed_units < budget_units) DESC,
+              COALESCE(expires_at, window_end) DESC
+     LIMIT 1
+"""
+
+CONSUME_ROLE_LEASE_SQL = """
+    UPDATE tackle.role_leases
+       SET consumed_units = consumed_units + 1,
+           updated_at = NOW()
+     WHERE id = %s::uuid
+       AND status = 'ACTIVE'
+       AND COALESCE(expires_at, window_end) > NOW()
+       AND (budget_units IS NULL OR consumed_units < budget_units)
+    RETURNING id, role, channel, model, consumed_units, budget_units, window_end
+"""
+
+EXHAUST_ROLE_LEASE_SQL = """
+    UPDATE tackle.role_leases
+       SET status = 'RELEASED',
+           released_at = NOW(),
+           release_reason = 'exhausted',
+           updated_at = NOW()
+     WHERE id = %s::uuid
+       AND status = 'ACTIVE'
+    RETURNING id
 """
 
 
@@ -529,6 +586,299 @@ def recover_claims(conn, now: datetime | None = None) -> list[dict[str, Any]]:
     return recovered
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw.strip())
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
+# ── Per-claim R8.0 git worktree isolation ──────────────────────────────────
+
+def claim_worktree_slug(claim_id: str) -> str:
+    """Derive a safe 12-char worktree/branch suffix from a claim id."""
+    cleaned = _SLUG_UNSAFE_RE.sub("-", str(claim_id or "")[:12]).strip("-")
+    return cleaned or "claim"
+
+
+def worktree_root_for(
+    repo_dir: str | os.PathLike[str],
+    worktree_root: str | os.PathLike[str] | None = None,
+) -> Path:
+    """Return the canonical sibling worktree root (R8.0: NEVER inside repo_dir)."""
+    repo_path = Path(repo_dir).resolve()
+    root = (
+        Path(worktree_root).resolve()
+        if worktree_root is not None
+        else (repo_path.parent / f"{repo_path.name}-worktrees").resolve()
+    )
+    if root == repo_path or repo_path in root.parents:
+        raise ValueError(
+            f"R8.0 violation: worktree root {root} must be a sibling of {repo_path}, never inside it"
+        )
+    return root
+
+
+def _git(repo_or_wt: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo_or_wt), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def is_git_repo(path: str | os.PathLike[str]) -> bool:
+    target = Path(path)
+    if not target.exists():
+        return False
+    res = _git(target, "rev-parse", "--is-inside-work-tree")
+    return res.returncode == 0 and res.stdout.strip().lower() == "true"
+
+
+def _resolve_base_ref(repo_path: Path, base_ref: str) -> str:
+    for candidate in (base_ref, "main", "HEAD"):
+        if not candidate:
+            continue
+        check = _git(repo_path, "rev-parse", "--verify", "--quiet", candidate)
+        if check.returncode == 0:
+            return candidate
+    return "HEAD"
+
+
+def allocate_claim_worktree(
+    repo_dir: str | os.PathLike[str],
+    claim_id: str,
+    base_ref: str = DEFAULT_BASE_REF,
+    *,
+    worktree_root: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Allocate a per-claim sibling git worktree compliant with AGENTS.md R8.0.
+
+    Creates `<sibling_worktrees_root>/wr-<claim_id[:12]>` on branch
+    `wr/<claim_id[:12]>` (e.g. `/home/codex/dev/nexus-worktrees/wr-<slug>` for
+    `/home/codex/dev/nexus`). Never places worktrees inside `repo_dir`.
+    Safely falls back to `repo_dir` when `repo_dir` is not a git repository.
+    """
+    repo_path = Path(repo_dir).resolve()
+    if not is_git_repo(repo_path):
+        return {
+            "isolated": False,
+            "work_dir": str(repo_dir),
+            "branch": None,
+            "base_ref": None,
+            "reason": "not_a_git_repo",
+        }
+
+    slug = claim_worktree_slug(claim_id)
+    root = worktree_root_for(repo_path, worktree_root=worktree_root)
+    wt_path = (root / f"wr-{slug}").resolve()
+    if wt_path == repo_path or repo_path in wt_path.parents:
+        raise ValueError(f"R8.0 violation: worktree path {wt_path} cannot reside inside {repo_path}")
+
+    branch = f"wr/{slug}"
+    effective_base = _resolve_base_ref(repo_path, base_ref)
+
+    if wt_path.exists() and is_git_repo(wt_path):
+        return {
+            "isolated": True,
+            "work_dir": str(wt_path),
+            "branch": branch,
+            "base_ref": effective_base,
+            "repo_dir": str(repo_path),
+            "reused": True,
+        }
+
+    root.mkdir(parents=True, exist_ok=True)
+    branch_exists = _git(repo_path, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+    if branch_exists:
+        res = _git(repo_path, "worktree", "add", str(wt_path), branch)
+    else:
+        res = _git(repo_path, "worktree", "add", "-b", branch, str(wt_path), effective_base)
+
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"git worktree add failed for {wt_path} (branch {branch}): {(res.stderr or res.stdout).strip()}"
+        )
+
+    return {
+        "isolated": True,
+        "work_dir": str(wt_path),
+        "branch": branch,
+        "base_ref": effective_base,
+        "repo_dir": str(repo_path),
+        "reused": False,
+    }
+
+
+def cleanup_claim_worktree(
+    repo_dir: str | os.PathLike[str],
+    worktree_path: str | os.PathLike[str],
+    *,
+    branch: str | None = None,
+    base_ref: str = DEFAULT_BASE_REF,
+) -> dict[str, Any]:
+    """Remove a claim worktree on clean no-diff settlement; preserve commits or dirty edits.
+
+    - Dirty working tree (modified or untracked files): preserved.
+    - Branch has commits ahead of `base_ref`: preserved for PR handoff.
+    - Clean working tree with 0 commits ahead: worktree removed and empty `wr/*` branch deleted.
+    """
+    repo_path = Path(repo_dir).resolve()
+    wt_path = Path(worktree_path).resolve()
+    if wt_path == repo_path or not wt_path.exists():
+        return {"removed": False, "preserved": False, "reason": "missing", "branch": branch}
+    if not is_git_repo(repo_path) or not is_git_repo(wt_path):
+        return {"removed": False, "preserved": False, "reason": "not_a_git_repo", "branch": branch}
+
+    head_branch_res = _git(wt_path, "rev-parse", "--abbrev-ref", "HEAD")
+    current_branch = branch or (head_branch_res.stdout.strip() if head_branch_res.returncode == 0 else None)
+
+    status_res = _git(wt_path, "status", "--porcelain")
+    if status_res.returncode != 0 or status_res.stdout.strip():
+        return {
+            "removed": False,
+            "preserved": True,
+            "reason": "dirty_worktree",
+            "branch": current_branch,
+        }
+
+    effective_base = _resolve_base_ref(repo_path, base_ref)
+    ahead_res = _git(wt_path, "rev-list", "--count", f"{effective_base}..HEAD")
+    commits_ahead = 0
+    if ahead_res.returncode == 0:
+        try:
+            commits_ahead = int(ahead_res.stdout.strip() or "0")
+        except ValueError:
+            commits_ahead = 1
+    if commits_ahead > 0:
+        return {
+            "removed": False,
+            "preserved": True,
+            "reason": "has_commits",
+            "commits_ahead": commits_ahead,
+            "branch": current_branch,
+        }
+
+    rm_res = _git(repo_path, "worktree", "remove", str(wt_path))
+    if rm_res.returncode != 0:
+        return {
+            "removed": False,
+            "preserved": True,
+            "reason": "remove_failed",
+            "error": (rm_res.stderr or rm_res.stdout).strip(),
+            "branch": current_branch,
+        }
+
+    if current_branch and current_branch.startswith("wr/"):
+        _git(repo_path, "branch", "-d", current_branch)
+
+    return {
+        "removed": True,
+        "preserved": False,
+        "reason": "clean_no_diff",
+        "branch": current_branch,
+    }
+
+
+# ── Admission headroom & role-lease budget helpers ─────────────────────────
+
+def query_admission_headroom(conn, role: str) -> tuple[int | None, int | None]:
+    """Read remaining (global_remaining, role_remaining) capacity from V238 tables.
+
+    Returns `(None, None)` when the connection has no `admission_limit` rows
+    (for example hermetic test stubs), allowing callers to fall back to static
+    per-tick caps.
+    """
+    try:
+        limit_rows = _query_dicts(conn, ADMISSION_LIMITS_SQL, (role,))
+    except Exception:  # noqa: BLE001 — fallback cleanly on pre-V238 schemas
+        return None, None
+    if not limit_rows:
+        return None, None
+
+    global_cap: int | None = None
+    role_specific_cap: int | None = None
+    role_wildcard_cap: int | None = None
+    for row in limit_rows:
+        dim = str(row.get("dimension") or "")
+        key = str(row.get("dimension_key") or "")
+        cap = max(0, int(row.get("max_active") or 0) - int(row.get("reserved") or 0))
+        if dim == "global" and key == "*":
+            global_cap = cap
+        elif dim == "role" and key == role:
+            role_specific_cap = cap
+        elif dim == "role" and key == "*":
+            role_wildcard_cap = cap
+
+    role_cap = role_specific_cap if role_specific_cap is not None else role_wildcard_cap
+
+    try:
+        active_rows = _query_dicts(conn, ADMISSION_ACTIVE_COUNTS_SQL, (role,))
+    except Exception:  # noqa: BLE001
+        return None, None
+
+    active_row = active_rows[0] if active_rows else {}
+    global_active = int(active_row.get("global_active") or 0)
+    role_active = int(active_row.get("role_active") or 0)
+
+    global_remaining = max(0, global_cap - global_active) if global_cap is not None else None
+    role_remaining = max(0, role_cap - role_active) if role_cap is not None else None
+    return global_remaining, role_remaining
+
+
+def check_role_lease_available(conn, role: str) -> tuple[bool, str | None, dict[str, Any] | None]:
+    """Fail-closed check for an active, unexpired `tackle.role_leases` row with budget."""
+    rows = _query_dicts(conn, CHECK_ROLE_LEASE_SQL, (role,))
+    if not rows:
+        return False, "LEASE_REQUIRED", None
+    lease = dict(rows[0])
+    budget = lease.get("budget_units")
+    consumed = int(lease.get("consumed_units") or 0)
+    if budget is not None and consumed >= int(budget):
+        return False, "BUDGET_EXHAUSTED", lease
+    return True, None, lease
+
+
+def consume_role_lease(
+    conn,
+    role: str,
+    *,
+    lease_id: str | None = None,
+) -> tuple[bool, str | None, dict[str, Any] | None]:
+    """Consume 1 unit from an active `tackle.role_leases` row (fail-closed)."""
+    target_id = lease_id
+    if not target_id:
+        ok, reason, lease = check_role_lease_available(conn, role)
+        if not ok or lease is None:
+            return False, reason, lease
+        target_id = str(lease["id"])
+
+    rows = _query_dicts(conn, CONSUME_ROLE_LEASE_SQL, (str(target_id),))
+    if not rows:
+        return False, "BUDGET_EXHAUSTED", None
+    updated = dict(rows[0])
+    budget = updated.get("budget_units")
+    consumed = int(updated.get("consumed_units") or 0)
+    if budget is not None and consumed >= int(budget):
+        try:
+            _query_dicts(conn, EXHAUST_ROLE_LEASE_SQL, (str(updated["id"]),))
+        except Exception:  # noqa: BLE001 — best effort exhaustion transition
+            pass
+    return True, None, updated
+
+
 def claim_next(conn, role: str, lease_seconds: int) -> dict[str, Any] | None:
     rows = _query_dicts(conn, CLAIM_NEXT_SQL, (role, int(lease_seconds)))
     if not rows:
@@ -539,6 +889,33 @@ def claim_next(conn, role: str, lease_seconds: int) -> dict[str, Any] | None:
     return row
 
 
+def _should_isolate_worktree(lane: dict[str, Any], isolate_worktree: bool | None) -> bool:
+    if isolate_worktree is not None:
+        return bool(isolate_worktree)
+    if "isolate_worktree" in lane and lane["isolate_worktree"] is not None:
+        return bool(lane["isolate_worktree"])
+    return _env_flag("WORKREQUEST_LANE_ISOLATE_WORKTREE", default=False)
+
+
+def _cleanup_allocated_worktree(
+    cleaner: Callable[..., dict[str, Any]],
+    base_project_dir: str,
+    alloc: dict[str, Any] | None,
+    base_ref: str,
+) -> None:
+    if not alloc or not alloc.get("isolated"):
+        return
+    try:
+        cleaner(
+            base_project_dir,
+            alloc["work_dir"],
+            branch=alloc.get("branch"),
+            base_ref=base_ref,
+        )
+    except Exception as exc:  # noqa: BLE001 — cleanup must not mask dispatch status
+        _log.warning("worktree cleanup failed for %s: %s", alloc.get("work_dir"), exc)
+
+
 def dispatch_claim(
     conn,
     lane: dict[str, Any],
@@ -546,6 +923,11 @@ def dispatch_claim(
     *,
     http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
     harness_url: str | None = None,
+    isolate_worktree: bool | None = None,
+    worktree_allocator: Callable[..., dict[str, Any]] = allocate_claim_worktree,
+    worktree_cleaner: Callable[..., dict[str, Any]] = cleanup_claim_worktree,
+    worktree_root: str | os.PathLike[str] | None = None,
+    base_ref: str = DEFAULT_BASE_REF,
 ) -> dict[str, Any]:
     role = str(lane["role"])
     claim_id = str(claim["claim_id"])
@@ -560,10 +942,31 @@ def dispatch_claim(
                 "claim_id": claim_id,
                 "error": f"task {slug!r} unresolved for role {role}: {reason}",
             }
+
+    base_project_dir = str(lane.get("project_dir") or DEFAULT_PROJECT_DIR)
+    effective_work_dir = base_project_dir
+    alloc: dict[str, Any] | None = None
+    if _should_isolate_worktree(lane, isolate_worktree) and role in WORKTREE_ISOLATED_ROLES:
+        try:
+            if worktree_root is not None:
+                alloc = worktree_allocator(
+                    base_project_dir, claim_id, base_ref, worktree_root=worktree_root
+                )
+            else:
+                alloc = worktree_allocator(base_project_dir, claim_id, base_ref)
+            effective_work_dir = str(alloc.get("work_dir") or base_project_dir)
+        except Exception as exc:  # noqa: BLE001 — fail closed and release claim on worktree failure
+            release_claim(conn, claim_id, "launch_failed")
+            return {
+                "status": "error",
+                "claim_id": claim_id,
+                "error": f"worktree allocation failed: {exc}",
+            }
+
     payload = {
         "role": role,
         "prompt": build_prompt(role, claim, task=task),
-        "work_dir": lane.get("project_dir") or DEFAULT_PROJECT_DIR,
+        "work_dir": effective_work_dir,
         "timeout_ms": int(lane.get("timeout_ms") or DEFAULT_TIMEOUT_MS),
         "channel": "workrequest",
         "async": True,
@@ -574,12 +977,17 @@ def dispatch_claim(
         status, body = http_post(url, payload)
     except Exception as exc:  # noqa: BLE001 — a failed launch must release the claim
         release_claim(conn, claim_id, "launch_failed")
+        _cleanup_allocated_worktree(worktree_cleaner, base_project_dir, alloc, base_ref)
         return {"status": "error", "claim_id": claim_id, "error": str(exc)}
 
     # Shared admission governor denied capacity: this is a queue outcome, not
     # a failed launch. Release without consuming an attempt or dead-lettering.
-    if status == 429 or (isinstance(body, dict) and body.get("error") == "capacity_denied"):
+    if status == 429 or (
+        isinstance(body, dict)
+        and body.get("error") in ("capacity_denied", "at_capacity", "deferred")
+    ):
         release_claim(conn, claim_id, "capacity_denied")
+        _cleanup_allocated_worktree(worktree_cleaner, base_project_dir, alloc, base_ref)
         return {
             "status": "queued",
             "reason": "capacity_denied",
@@ -592,6 +1000,7 @@ def dispatch_claim(
     if status not in (200, 202) or not isinstance(body, dict) or not body.get("job_id"):
         detail = body.get("error") if isinstance(body, dict) else str(body)
         release_claim(conn, claim_id, "launch_failed")
+        _cleanup_allocated_worktree(worktree_cleaner, base_project_dir, alloc, base_ref)
         return {
             "status": "error",
             "claim_id": claim_id,
@@ -599,12 +1008,16 @@ def dispatch_claim(
             "error": str(detail or f"harness-srv returned HTTP {status}"),
         }
 
-    return {
+    dispatched_result: dict[str, Any] = {
         "status": "dispatched",
         "claim_id": claim_id,
         "request_id": str(claim.get("request_id") or ""),
         "job_id": str(body["job_id"]),
     }
+    if alloc and alloc.get("isolated"):
+        dispatched_result["work_dir"] = effective_work_dir
+        dispatched_result["branch"] = alloc.get("branch")
+    return dispatched_result
 
 
 def acquire_tick_lock(conn) -> bool:
@@ -637,8 +1050,15 @@ def tick(
     http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
     now: datetime | None = None,
     harness_url: str | None = None,
+    max_claims_per_tick: int | None = None,
+    max_claims_per_role: int | None = None,
+    isolate_worktree: bool | None = None,
+    worktree_allocator: Callable[..., dict[str, Any]] = allocate_claim_worktree,
+    worktree_cleaner: Callable[..., dict[str, Any]] = cleanup_claim_worktree,
+    worktree_root: str | os.PathLike[str] | None = None,
+    consume_role_lease_budget: bool | None = None,
 ) -> dict[str, Any]:
-    """One scheduled lane tick: recover stale claims, claim, and dispatch.
+    """One scheduled lane tick: recover stale claims, drain capacity, and dispatch.
 
     Takes a PostgreSQL advisory lock so the two 1-minute timers (lane and
     agent-scheduler) cannot run overlapping claim ticks. A second concurrent
@@ -659,11 +1079,143 @@ def tick(
         _log.info("WorkRequest lane tick skipped: another tick holds the lock")
         return summary
     try:
-        _tick_locked(conn, summary, lanes=lanes, http_post=http_post,
-                     now=now, harness_url=harness_url)
+        _tick_locked(
+            conn,
+            summary,
+            lanes=lanes,
+            http_post=http_post,
+            now=now,
+            harness_url=harness_url,
+            max_claims_per_tick=max_claims_per_tick,
+            max_claims_per_role=max_claims_per_role,
+            isolate_worktree=isolate_worktree,
+            worktree_allocator=worktree_allocator,
+            worktree_cleaner=worktree_cleaner,
+            worktree_root=worktree_root,
+            consume_role_lease_budget=consume_role_lease_budget,
+        )
     finally:
         release_tick_lock(conn)
     return summary
+
+
+def _drain_lane(
+    conn,
+    summary: dict[str, Any],
+    lane: dict[str, Any],
+    *,
+    role: str,
+    role_cap: int,
+    global_remaining: int,
+    seen_claim_ids: set[str],
+    http_post: Callable[[str, dict], tuple[int, Any]],
+    harness_url: str | None,
+    isolate_worktree: bool | None,
+    worktree_allocator: Callable[..., dict[str, Any]],
+    worktree_cleaner: Callable[..., dict[str, Any]],
+    worktree_root: str | os.PathLike[str] | None,
+    enforce_role_lease: bool,
+) -> tuple[int, bool]:
+    """Drain up to `min(role_cap, global_remaining)` claims for one lane.
+
+    Returns `(dispatched_count, global_capacity_exhausted)`.
+    """
+    lease_seconds = int(lane.get("lease_seconds") or DEFAULT_LEASE_SECONDS)
+    role_dispatched = 0
+    limit = min(role_cap, global_remaining)
+
+    while role_dispatched < limit:
+        lease_row: dict[str, Any] | None = None
+        if enforce_role_lease:
+            lease_ok, lease_reason, lease_row = check_role_lease_available(conn, role)
+            if not lease_ok:
+                summary["queued"] += 1
+                summary["items"].append({
+                    "action": "queued",
+                    "role": role,
+                    "reason": lease_reason or "LEASE_REQUIRED",
+                })
+                _log.info("WorkRequest lane role=%s halted: %s", role, lease_reason)
+                return role_dispatched, False
+
+        try:
+            claim = claim_next(conn, role, lease_seconds)
+        except Exception as exc:  # noqa: BLE001 — one lane error must not kill the tick
+            summary["errors"] += 1
+            summary["items"].append({"action": "error", "role": role, "error": str(exc)})
+            _log.warning("claim_next failed for lane role=%s: %s", role, exc)
+            return role_dispatched, False
+
+        if not claim:
+            return role_dispatched, False
+
+        claim_id = str(claim.get("claim_id") or "")
+        if claim_id and claim_id in seen_claim_ids:
+            return role_dispatched, False
+        if claim_id:
+            seen_claim_ids.add(claim_id)
+
+        if enforce_role_lease:
+            consumed_ok, consume_reason, _ = consume_role_lease(
+                conn,
+                role,
+                lease_id=str(lease_row["id"]) if lease_row and lease_row.get("id") else None,
+            )
+            if not consumed_ok:
+                release_claim(conn, claim_id, "capacity_denied")
+                summary["queued"] += 1
+                summary["items"].append({
+                    "action": "queued",
+                    "role": role,
+                    "claim_id": claim_id,
+                    "reason": consume_reason or "BUDGET_EXHAUSTED",
+                })
+                return role_dispatched, False
+
+        summary["claimed"] += 1
+        _log.info(
+            "claimed WorkRequest %s for role=%s (claim=%s)",
+            claim.get("request_id"), role, claim_id,
+        )
+        result = dispatch_claim(
+            conn,
+            lane,
+            claim,
+            http_post=http_post,
+            harness_url=harness_url,
+            isolate_worktree=isolate_worktree,
+            worktree_allocator=worktree_allocator,
+            worktree_cleaner=worktree_cleaner,
+            worktree_root=worktree_root,
+        )
+        if result.get("status") == "dispatched":
+            summary["dispatched"] += 1
+            summary["items"].append({"action": "dispatched", "role": role, **result})
+            _log.info(
+                "dispatched WorkRequest %s to harness job %s (claim=%s)",
+                claim.get("request_id"), result.get("job_id"), claim_id,
+            )
+            role_dispatched += 1
+        elif result.get("status") == "queued":
+            summary["queued"] += 1
+            summary["items"].append({"action": "queued", "role": role, **result})
+            _log.info(
+                "WorkRequest %s queued for role=%s: %s (claim=%s)",
+                claim.get("request_id"), role, result.get("reason"), claim_id,
+            )
+            detail = result.get("detail")
+            global_denied = isinstance(detail, dict) and detail.get("dimension") == "global"
+            return role_dispatched, global_denied
+        else:
+            summary["errors"] += 1
+            summary["items"].append({"action": "error", "role": role, **result})
+            _log.warning(
+                "WorkRequest %s dispatch failed for role=%s: %s",
+                claim.get("request_id"), role, result.get("error"),
+            )
+            return role_dispatched, False
+
+    return role_dispatched, False
 
 
 def _tick_locked(
@@ -674,14 +1226,42 @@ def _tick_locked(
     http_post: Callable[[str, dict], tuple[int, Any]] = post_harness_run,
     now: datetime | None = None,
     harness_url: str | None = None,
+    max_claims_per_tick: int | None = None,
+    max_claims_per_role: int | None = None,
+    isolate_worktree: bool | None = None,
+    worktree_allocator: Callable[..., dict[str, Any]] = allocate_claim_worktree,
+    worktree_cleaner: Callable[..., dict[str, Any]] = cleanup_claim_worktree,
+    worktree_root: str | os.PathLike[str] | None = None,
+    consume_role_lease_budget: bool | None = None,
 ) -> None:
     recovered = recover_claims(conn, now=now)
     summary["recovered"] = len(recovered)
     if recovered:
         summary["items"].extend({"action": "recovered", **r} for r in recovered)
 
+    global_cap = (
+        int(max_claims_per_tick)
+        if max_claims_per_tick is not None
+        else _env_positive_int("WORKREQUEST_LANE_MAX_CLAIMS_PER_TICK", DEFAULT_MAX_CLAIMS_PER_TICK)
+    )
+    per_role_cap = (
+        int(max_claims_per_role)
+        if max_claims_per_role is not None
+        else _env_positive_int("WORKREQUEST_LANE_MAX_CLAIMS_PER_ROLE", DEFAULT_MAX_CLAIMS_PER_ROLE_PER_TICK)
+    )
+    enforce_role_lease = (
+        bool(consume_role_lease_budget)
+        if consume_role_lease_budget is not None
+        else _env_flag("WORKREQUEST_LANE_CONSUME_ROLE_LEASE", default=False)
+    )
+
     lane_rows = load_enabled_lanes(conn) if lanes is None else lanes
+    global_dispatched = 0
+    seen_claim_ids: set[str] = set()
+
     for lane in lane_rows or []:
+        if global_dispatched >= global_cap:
+            break
         if not lane.get("enabled", True):
             continue
         role = str(lane.get("role") or "").strip()
@@ -689,46 +1269,51 @@ def _tick_locked(
             summary["errors"] += 1
             summary["items"].append({"action": "error", "error": "lane has empty role"})
             continue
-        lease_seconds = int(lane.get("lease_seconds") or DEFAULT_LEASE_SECONDS)
-        try:
-            claim = claim_next(conn, role, lease_seconds)
-        except Exception as exc:  # noqa: BLE001 — one lane error must not kill the tick
-            summary["errors"] += 1
-            summary["items"].append({"action": "error", "role": role, "error": str(exc)})
-            _log.warning("claim_next failed for lane role=%s: %s", role, exc)
-            continue
-        if not claim:
-            continue
-        summary["claimed"] += 1
-        _log.info(
-            "claimed WorkRequest %s for role=%s (claim=%s)",
-            claim.get("request_id"), role, claim.get("claim_id"),
-        )
-        result = dispatch_claim(
-            conn, lane, claim, http_post=http_post, harness_url=harness_url
-        )
-        if result.get("status") == "dispatched":
-            summary["dispatched"] += 1
-            summary["items"].append({"action": "dispatched", "role": role, **result})
-            _log.info(
-                "dispatched WorkRequest %s to harness job %s (claim=%s)",
-                claim.get("request_id"), result.get("job_id"), claim.get("claim_id"),
-            )
-        elif result.get("status") == "queued":
-            summary["queued"] += 1
-            summary["items"].append({"action": "queued", "role": role, **result})
-            _log.info(
-                "WorkRequest %s queued for role=%s: %s (claim=%s)",
-                claim.get("request_id"), role, result.get("reason"), claim.get("claim_id"),
-            )
-        else:
-            summary["errors"] += 1
-            summary["items"].append({"action": "error", "role": role, **result})
-            _log.warning(
-                "WorkRequest %s dispatch failed for role=%s: %s",
-                claim.get("request_id"), role, result.get("error"),
-            )
 
+        global_headroom, role_headroom = query_admission_headroom(conn, role)
+        if global_headroom == 0:
+            summary["queued"] += 1
+            summary["items"].append({
+                "action": "queued",
+                "role": role,
+                "reason": "at_capacity",
+                "detail": {"dimension": "global", "remaining": 0},
+            })
+            break
+        if role_headroom == 0:
+            summary["queued"] += 1
+            summary["items"].append({
+                "action": "queued",
+                "role": role,
+                "reason": "at_capacity",
+                "detail": {"dimension": "role", "remaining": 0},
+            })
+            continue
+
+        effective_role_cap = min(per_role_cap, role_headroom) if role_headroom is not None else per_role_cap
+        remaining_global = global_cap - global_dispatched
+        if global_headroom is not None:
+            remaining_global = min(remaining_global, global_headroom)
+
+        dispatched_here, global_denied = _drain_lane(
+            conn,
+            summary,
+            lane,
+            role=role,
+            role_cap=effective_role_cap,
+            global_remaining=remaining_global,
+            seen_claim_ids=seen_claim_ids,
+            http_post=http_post,
+            harness_url=harness_url,
+            isolate_worktree=isolate_worktree,
+            worktree_allocator=worktree_allocator,
+            worktree_cleaner=worktree_cleaner,
+            worktree_root=worktree_root,
+            enforce_role_lease=enforce_role_lease,
+        )
+        global_dispatched += dispatched_here
+        if global_denied:
+            break
 
 
 def _setup_logging() -> None:
@@ -752,7 +1337,10 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging()
     conn = connect()
     try:
-        summary = tick(conn)
+        summary = tick(
+            conn,
+            isolate_worktree=_env_flag("WORKREQUEST_LANE_ISOLATE_WORKTREE", default=True),
+        )
     finally:
         conn.close()
     _log.info(
