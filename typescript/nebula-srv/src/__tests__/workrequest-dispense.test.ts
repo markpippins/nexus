@@ -346,6 +346,7 @@ describe('POST /api/work-requests/dispense', () => {
 
   it('sanitizes claim prefixes into safe sibling worktree paths', () => {
     expect(claimIdPrefixOf(CLAIM_ID)).toBe('abcdef12-345');
+    expect(claimIdPrefixOf('--abc--')).toBe('abc');
     expect(claimIdPrefixOf('///')).toBe('claim');
     expect(recommendedWorktreeFor(CLAIM_ID)).toBe(
       '/home/codex/dev/nexus-worktrees/wr-abcdef12-345'

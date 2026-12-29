@@ -175,11 +175,14 @@ interface ParsedInput {
 }
 
 export function claimIdPrefixOf(claimId: string): string {
-  const cleaned = String(claimId)
+  const mapped = String(claimId)
     .slice(0, 12)
-    .replace(/[^a-zA-Z0-9_-]/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return cleaned || "claim";
+    .replace(/[^a-zA-Z0-9_-]/g, "-");
+  let start = 0;
+  let end = mapped.length;
+  while (start < end && mapped[start] === "-") start += 1;
+  while (end > start && mapped[end - 1] === "-") end -= 1;
+  return mapped.slice(start, end) || "claim";
 }
 
 export function recommendedWorktreeFor(claimId: string): string {
