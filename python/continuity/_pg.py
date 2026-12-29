@@ -11,9 +11,14 @@ import os
 import shutil
 import subprocess
 from typing import Any, Callable, List, Mapping, Optional, Tuple
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunsplit
 
-DEFAULT_PG_DSN = "postgresql://pguser@localhost:5432/nexus"
+
+def _format_pg_uri(authority: str, db: str) -> str:
+    return urlunsplit(("postgresql", authority, f"/{db}", "", ""))
+
+
+DEFAULT_PG_DSN = _format_pg_uri("pguser@localhost:5432", "nexus")
 DEFAULT_PSQL = [
     "docker", "exec", "-i", "pgvector_db", "psql",
     "-U", "pguser", "-d", "nexus", "-X", "-qAt", "-v", "ON_ERROR_STOP=1",
@@ -34,10 +39,8 @@ def build_pg_dsn_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[s
     host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
     u = quote(user, safe="")
     d = quote(db, safe="")
-    if not cred:
-        return f"postgresql://{u}@{host_part}:{port}/{d}"
-    p = quote(cred, safe="")
-    return f"postgresql://{u}:{p}@{host_part}:{port}/{d}"
+    authority = f"{u}:{quote(cred, safe='')}@{host_part}:{port}" if cred else f"{u}@{host_part}:{port}"
+    return _format_pg_uri(authority, d)
 
 
 def resolve_remote_pg_dsn(env: Optional[Mapping[str, str]] = None) -> Optional[str]:

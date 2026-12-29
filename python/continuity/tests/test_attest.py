@@ -333,7 +333,7 @@ class RemotePgRoutingTests(unittest.TestCase):
                 ("11111111-1111-1111-1111-111111111111", "work-1", "dba", "[]", "2026-12-28 10:00"),
             ]),
         ])
-        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
         with self._clean_env({"NEXUS_DB_DSN": dsn}), \
              mock.patch.dict(sys.modules, {"psycopg2": fake_pg}), \
              mock.patch("continuity._pg.subprocess.run") as run_mock:
@@ -380,7 +380,7 @@ class RemotePgRoutingTests(unittest.TestCase):
     def test_with_connect_timeout_variants(self):
         from continuity import _pg
 
-        base = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        base = "postgresql://db.fleet.invalid:5432/nexus"
         self.assertEqual(_pg._with_connect_timeout(base, 5), f"{base}?connect_timeout=5")
         self.assertEqual(
             _pg._with_connect_timeout(f"{base}?sslmode=prefer", 5),
@@ -399,15 +399,18 @@ class RemotePgRoutingTests(unittest.TestCase):
         from continuity import _pg
 
         with self._clean_env({"PGHOST": "db.fleet.invalid", "PGUSER": "nexus_u"}):
+            p = urlparse(_pg.build_pg_dsn_from_env())
             self.assertEqual(
-                _pg.build_pg_dsn_from_env(),
-                "postgresql://nexus_u@db.fleet.invalid:5432/nexus",
+                (p.scheme, p.username, p.hostname, p.port, p.path),
+                ("postgresql", "nexus_u", "db.fleet.invalid", 5432, "/nexus"),
             )
         with self._clean_env({"PGHOST": "2001:db8::1"}):
+            p6 = urlparse(_pg.build_pg_dsn_from_env())
             self.assertEqual(
-                _pg.build_pg_dsn_from_env(),
-                "postgresql://pguser@[2001:db8::1]:5432/nexus",
+                (p6.scheme, p6.username, p6.hostname, p6.port, p6.path),
+                ("postgresql", "pguser", "2001:db8::1", 5432, "/nexus"),
             )
+            self.assertIn("[2001:db8::1]", p6.netloc)
         with self._clean_env({}):
             self.assertIsNone(_pg.build_pg_dsn_from_env())
 
@@ -418,7 +421,7 @@ class RemotePgRoutingTests(unittest.TestCase):
             (None, []),  # INSERT without RETURNING
             ([("flag",)], [(False,)]),  # bool False -> 'f'
         ])
-        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
         with mock.patch.dict(sys.modules, {"psycopg2": fake_pg}):
             self.assertEqual(_pg.exec_sql_psycopg2(dsn, "INSERT INTO x VALUES (1);"), "")
             self.assertEqual(_pg.exec_sql_psycopg2(dsn, "SELECT false;"), "f")
@@ -467,7 +470,7 @@ class RemotePgRoutingTests(unittest.TestCase):
     def test_psql_args_variants_and_prefer_blackboard_false(self):
         from continuity import _pg
 
-        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
         with self._clean_env({"NEXUS_PG_DSN": dsn}), \
              mock.patch("continuity._pg.shutil.which", return_value="/usr/bin/psql"):
             self.assertEqual(att._psql_args()[:2], ["/usr/bin/psql", dsn])
@@ -476,13 +479,13 @@ class RemotePgRoutingTests(unittest.TestCase):
         with self._clean_env({}):
             self.assertEqual(att._psql_args(), att.DEFAULT_PSQL)
         with self._clean_env({
-            "NEXUS_BLACKBOARD_DSN": "postgresql://bb@db.fleet.invalid:5432/nexus",
+            "NEXUS_BLACKBOARD_DSN": "postgresql://bb.fleet.invalid:5432/nexus",
             "NEXUS_DB_DSN": dsn,
         }):
             self.assertEqual(_pg.resolve_pg_dsn(prefer_blackboard=False), dsn)
 
     def test_remote_dsn_falls_back_to_psql_when_psycopg2_missing(self):
-        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
         fake_proc = mock.MagicMock(returncode=0, stdout="", stderr="")
         with self._clean_env({"NEXUS_DB_DSN": dsn}), \
              mock.patch.dict(sys.modules, {"psycopg2": None}), \
@@ -498,7 +501,7 @@ class RemotePgRoutingTests(unittest.TestCase):
         self.assertNotIn("docker", cmd)
 
     def test_remote_dsn_without_psycopg2_or_psql_degrades_without_docker(self):
-        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        dsn = "postgresql://db.fleet.invalid:5432/nexus"
         with self._clean_env({"NEXUS_DB_DSN": dsn}), \
              mock.patch.dict(sys.modules, {"psycopg2": None}), \
              mock.patch("continuity._pg.shutil.which", return_value=None), \
@@ -513,7 +516,7 @@ class RemotePgRoutingTests(unittest.TestCase):
         fake_proc = mock.MagicMock(returncode=0, stdout="", stderr="")
         with self._clean_env({
             "CONTINUITY_PSQL_ARGS": "/custom/psql\x1f-d\x1ftestdb",
-            "NEXUS_DB_DSN": "postgresql://pguser@db.fleet.invalid:5432/nexus",
+            "NEXUS_DB_DSN": "postgresql://db.fleet.invalid:5432/nexus",
         }), \
              mock.patch("continuity._pg.subprocess.run", return_value=fake_proc) as run_mock:
             att.scan(None, "tester")

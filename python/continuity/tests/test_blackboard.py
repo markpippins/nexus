@@ -21,6 +21,7 @@ import os
 import sys
 import unittest
 from unittest import mock
+from urllib.parse import urlparse
 
 _SELF = os.path.dirname(os.path.abspath(__file__))
 _PY = os.path.abspath(os.path.join(_SELF, "..", ".."))
@@ -351,17 +352,25 @@ class EnvRoutingTest(unittest.TestCase):
         return mock.patch.dict(os.environ, env, clear=True)
 
     def test_resolve_pg_dsn_precedence(self):
+        db_dsn = "postgresql://iridium.invalid:5432/nexus"
+        bb_dsn = "postgresql://bb.iridium.invalid:5432/nexus"
         with self._env({}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://pguser@localhost:5432/nexus")
+            p = urlparse(bb.resolve_pg_dsn())
+            self.assertEqual(
+                (p.scheme, p.username, p.hostname, p.port, p.path),
+                ("postgresql", "pguser", "localhost", 5432, "/nexus"),
+            )
         with self._env({"PGHOST": "db.fleet.invalid", "PGPORT": "5433", "PGDATABASE": "nx",
                         "PGUSER": "u"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://u@db.fleet.invalid:5433/nx")
-        with self._env({"PGHOST": "db.fleet.invalid",
-                        "NEXUS_DB_DSN": "postgresql://a@iridium.invalid:5432/nexus"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://a@iridium.invalid:5432/nexus")
-        with self._env({"NEXUS_DB_DSN": "postgresql://a@iridium.invalid:5432/nexus",
-                        "NEXUS_BLACKBOARD_DSN": "postgresql://bb@iridium.invalid:5432/nexus"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://bb@iridium.invalid:5432/nexus")
+            p = urlparse(bb.resolve_pg_dsn())
+            self.assertEqual(
+                (p.scheme, p.username, p.hostname, p.port, p.path),
+                ("postgresql", "u", "db.fleet.invalid", 5433, "/nx"),
+            )
+        with self._env({"PGHOST": "db.fleet.invalid", "NEXUS_DB_DSN": db_dsn}):
+            self.assertEqual(bb.resolve_pg_dsn(), db_dsn)
+        with self._env({"NEXUS_DB_DSN": db_dsn, "NEXUS_BLACKBOARD_DSN": bb_dsn}):
+            self.assertEqual(bb.resolve_pg_dsn(), bb_dsn)
 
     def test_resolve_redis_endpoint_and_cache_defaults(self):
         with self._env({"REDIS_HOST": "redis.fleet.invalid", "REDIS_PORT": "6380"}):
@@ -396,7 +405,7 @@ class EnvRoutingTest(unittest.TestCase):
             seen.append(dsn)
             return conn
 
-        remote_dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        remote_dsn = "postgresql://db.fleet.invalid:5432/nexus"
         with self._env({"NEXUS_DB_DSN": remote_dsn}):
             r1 = bb.render_role_digest("architect", None, cache=None, conn_factory=factory)
             r2 = bb.advance_role_checkpoints("architect", None, model="m", conn_factory=factory)
