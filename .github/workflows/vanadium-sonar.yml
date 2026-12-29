@@ -361,6 +361,23 @@ jobs:
             exit 1
           fi
 
+      - name: Generate continuity coverage (pytest-cov → Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/continuity is product code in sonar.sources (_pg, attest,
+        # blackboard, census, digest, persist); its hermetic suite opens no DB
+        # or network sockets, so feeding it to Sonar keeps new_coverage honest.
+        run: |
+          mkdir -p coverage
+          PYTHONPATH=python python3 -m pytest \
+            python/continuity/tests \
+            --cov=python/continuity \
+            --cov-report=xml:coverage/python-continuity.xml \
+            --cov-report=term-missing -q
+          if [ ! -s coverage/python-continuity.xml ]; then
+            echo "::error::coverage/python-continuity.xml missing or empty — Sonar would record no continuity coverage"
+            exit 1
+          fi
+
       - name: Generate SOLScript coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # The Shrapnel concept bridge (plan 0015) is in sonar.python.coverage

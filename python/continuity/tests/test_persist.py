@@ -149,7 +149,7 @@ class TestV0DigestCompat(unittest.TestCase):
 
 class TestRemotePgRouting(unittest.TestCase):
     def test_persist_uses_psql_on_remote_dsn_without_docker(self):
-        dsn = "postgresql://pguser:pgpass@192.168.1.207:5432/nexus"
+        dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
         env = {k: v for k, v in os.environ.items()
                if k not in ("CONTINUITY_PSQL_ARGS", "NEXUS_DB_DSN", "NEXUS_PG_DSN", "PGHOST")}
         env["NEXUS_DB_DSN"] = dsn

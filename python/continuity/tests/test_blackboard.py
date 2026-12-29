@@ -352,29 +352,36 @@ class EnvRoutingTest(unittest.TestCase):
 
     def test_resolve_pg_dsn_precedence(self):
         with self._env({}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://pguser:pgpass@localhost:5432/nexus")
-        with self._env({"PGHOST": "192.168.1.207", "PGPORT": "5433", "PGDATABASE": "nx",
-                        "PGUSER": "u", "PGPASSWORD": "pw"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://u:pw@192.168.1.207:5433/nx")
-        with self._env({"PGHOST": "192.168.1.207",
-                        "NEXUS_DB_DSN": "postgresql://a:b@iridium:5432/nexus"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://a:b@iridium:5432/nexus")
-        with self._env({"NEXUS_DB_DSN": "postgresql://a:b@iridium:5432/nexus",
-                        "NEXUS_BLACKBOARD_DSN": "postgresql://bb:pw@iridium:5432/nexus"}):
-            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://bb:pw@iridium:5432/nexus")
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://pguser@localhost:5432/nexus")
+        with self._env({"PGHOST": "db.fleet.invalid", "PGPORT": "5433", "PGDATABASE": "nx",
+                        "PGUSER": "u"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://u@db.fleet.invalid:5433/nx")
+        with self._env({"PGHOST": "db.fleet.invalid",
+                        "NEXUS_DB_DSN": "postgresql://a@iridium.invalid:5432/nexus"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://a@iridium.invalid:5432/nexus")
+        with self._env({"NEXUS_DB_DSN": "postgresql://a@iridium.invalid:5432/nexus",
+                        "NEXUS_BLACKBOARD_DSN": "postgresql://bb@iridium.invalid:5432/nexus"}):
+            self.assertEqual(bb.resolve_pg_dsn(), "postgresql://bb@iridium.invalid:5432/nexus")
 
     def test_resolve_redis_endpoint_and_cache_defaults(self):
-        with self._env({"REDIS_HOST": "192.168.1.207", "REDIS_PORT": "6380"}):
+        with self._env({"REDIS_HOST": "redis.fleet.invalid", "REDIS_PORT": "6380"}):
             c = bb.RedisCache()
-            self.assertEqual((c.host, c.port), ("192.168.1.207", 6380))
-        with self._env({"NEXUS_REDIS_URL": "redis://iridium:6381/0", "REDIS_HOST": "other"}):
+            self.assertEqual((c.host, c.port), ("redis.fleet.invalid", 6380))
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0", "REDIS_HOST": "other"}):
             c = bb.RedisCache()
-            self.assertEqual((c.host, c.port), ("iridium", 6381))
-        with self._env({"NEXUS_REDIS_HOST": "10.0.0.5", "NEXUS_REDIS_URL": "redis://iridium:6381/0"}):
+            self.assertEqual((c.host, c.port), ("iridium.invalid", 6381))
+        with self._env({"REDIS_URL": "redis://fallback.invalid:6382/1"}):
             c = bb.RedisCache()
-            self.assertEqual((c.host, c.port), ("10.0.0.5", 6379))
+            self.assertEqual((c.host, c.port), ("fallback.invalid", 6382))
+        with self._env({"REDIS_PORT": "bad-port"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("localhost", 6379))
+        with self._env({"NEXUS_REDIS_HOST": "cache.fleet.invalid",
+                        "NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0"}):
+            c = bb.RedisCache()
+            self.assertEqual((c.host, c.port), ("cache.fleet.invalid", 6379))
         # Explicit constructor args always win over env.
-        with self._env({"NEXUS_REDIS_URL": "redis://iridium:6381/0"}):
+        with self._env({"NEXUS_REDIS_URL": "redis://iridium.invalid:6381/0"}):
             c = bb.RedisCache(host="127.0.0.1", port=6399)
             self.assertEqual((c.host, c.port), ("127.0.0.1", 6399))
 
@@ -389,16 +396,14 @@ class EnvRoutingTest(unittest.TestCase):
             seen.append(dsn)
             return conn
 
-        with self._env({"NEXUS_DB_DSN": "postgresql://pguser:pgpass@192.168.1.207:5432/nexus"}):
+        remote_dsn = "postgresql://pguser@db.fleet.invalid:5432/nexus"
+        with self._env({"NEXUS_DB_DSN": remote_dsn}):
             r1 = bb.render_role_digest("architect", None, cache=None, conn_factory=factory)
             r2 = bb.advance_role_checkpoints("architect", None, model="m", conn_factory=factory)
 
         self.assertEqual(r1["status"], "inert-skip")
         self.assertEqual(r2["status"], "ok")
-        self.assertEqual(seen, [
-            "postgresql://pguser:pgpass@192.168.1.207:5432/nexus",
-            "postgresql://pguser:pgpass@192.168.1.207:5432/nexus",
-        ])
+        self.assertEqual(seen, [remote_dsn, remote_dsn])
 
 
 if __name__ == "__main__":

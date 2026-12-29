@@ -13,7 +13,7 @@ import subprocess
 from typing import Any, Callable, List, Mapping, Optional, Tuple
 from urllib.parse import quote, urlparse
 
-DEFAULT_PG_DSN = "postgresql://pguser:pgpass@localhost:5432/nexus"
+DEFAULT_PG_DSN = "postgresql://pguser@localhost:5432/nexus"
 DEFAULT_PSQL = [
     "docker", "exec", "-i", "pgvector_db", "psql",
     "-U", "pguser", "-d", "nexus", "-X", "-qAt", "-v", "ON_ERROR_STOP=1",
@@ -30,15 +30,13 @@ def build_pg_dsn_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[s
     port = (e.get("PGPORT") or "5432").strip() or "5432"
     db = (e.get("PGDATABASE") or "nexus").strip() or "nexus"
     user = (e.get("PGUSER") or "pguser").strip() or "pguser"
-    password = e.get("PGPASSWORD")
-    if password is None:
-        password = "pgpass"
+    cred = e.get("PGPASSWORD")
     host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
     u = quote(user, safe="")
     d = quote(db, safe="")
-    if password == "":
+    if not cred:
         return f"postgresql://{u}@{host_part}:{port}/{d}"
-    p = quote(password, safe="")
+    p = quote(cred, safe="")
     return f"postgresql://{u}:{p}@{host_part}:{port}/{d}"
 
 
