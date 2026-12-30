@@ -14,6 +14,7 @@ from typing import Optional
 from tackle.inference import call_llm
 
 from . import db
+from .grounding import source_text_sha256, verify_quote_in_source
 
 _log = logging.getLogger("epistemologist.extractor")
 
@@ -136,7 +137,8 @@ def _extract_from_text(
                    observation_id, e, response[:500])
         return {"concepts": 0, "relationships": 0, "evidence": 0, "error": f"JSON parse error: {e}"}
 
-    return _persist_extraction(extracted, observation_id, concepts, rel_types, evidence_type_id)
+    return _persist_extraction(extracted, observation_id, concepts, rel_types, evidence_type_id,
+                               source_text=text)
 
 
 def _persist_extraction(
@@ -145,6 +147,7 @@ def _persist_extraction(
     seeded_concepts: list[dict],
     rel_types: list[dict],
     evidence_type_id: Optional[str],
+    source_text: str | None = None,
 ) -> dict:
     """Write extracted concepts, relationships, and evidence to the DB."""
     stats = {"concepts": 0, "relationships": 0, "evidence": 0, "propositions": 0}
@@ -178,6 +181,15 @@ def _persist_extraction(
         rel_type_name = (r.get("type") or "").strip().lower()
         confidence = r.get("confidence")
         evidence_excerpt = r.get("evidence_excerpt", "")
+
+        if not evidence_excerpt or not str(evidence_excerpt).strip():
+            _log.warning("Skipping relationship without evidence excerpt for %s -> %s", from_name, to_name)
+            continue
+        if source_text is not None:
+            verification = verify_quote_in_source(evidence_excerpt, source_text)
+            if not verification["grounded"]:
+                _log.warning("Skipping ungrounded relationship evidence for %s -> %s", from_name, to_name)
+                continue
 
         # Map to concept UUIDs
         from_id = concept_map.get(from_name)
@@ -221,21 +233,18 @@ def _persist_extraction(
         stats["relationships"] += 1
 
         # ── Attach evidence to the relationship ───────────────────
-        # Every extracted edge gets an evidence_item so the T24 proposition
-        # has something to link to. When the extractor did not supply an
-        # excerpt, the assertion itself is recorded as the evidence text.
+        # Every persisted extracted edge has a verified or explicitly supplied
+        # source excerpt; relationship text is never fabricated as evidence.
         ev = None
         if evidence_type_id:
-            ev_excerpt = evidence_excerpt or (
-                f"{from_name} --[{rel_type_name}]--> {to_name} "
-                f"(confidence={confidence})"
-            )
+            ev_excerpt = evidence_excerpt
             ev = db.create_evidence_item(
                 evidence_type_id=evidence_type_id,
                 excerpt=ev_excerpt[:2000],
                 note=f"Evidence for concept_relationship: {from_name} --[{rel_type_name}]--> {to_name}",
                 origin="epistemologist",
                 source_observation_id=observation_id,
+                source_hash=source_text_sha256(source_text) if source_text is not None else None,
             )
             if ev.get("id"):
                 db.link_evidence_to_statement(
@@ -304,7 +313,9 @@ def _persist_extraction(
     for e in extracted.get("evidence_items", []):
         excerpt = (e.get("excerpt") or "")[:2000]
         note = e.get("note", "")
-        if not excerpt:
+        if not excerpt or (source_text is not None and not verify_quote_in_source(excerpt, source_text)["grounded"]):
+            if source_text is not None:
+                _log.warning("Skipping ungrounded standalone evidence for observation %s", observation_id)
             continue
         if evidence_type_id:
             ev = db.create_evidence_item(
@@ -313,6 +324,7 @@ def _persist_extraction(
                 note=note or "Extracted evidence from audit data",
                 origin="epistemologist",
                 source_observation_id=observation_id,
+                source_hash=source_text_sha256(source_text) if source_text is not None else None,
             )
             stats["evidence"] += 1
 
@@ -325,6 +337,7 @@ def process_observations(
     limit: int = 50,
     role: str = "epistemologist",
     dry_run: bool = False,
+    asset_kinds: tuple[str, ...] | None = None,
 ) -> dict:
     """
     Main extraction loop: fetch unprocessed source_observations and
@@ -332,7 +345,7 @@ def process_observations(
 
     Returns aggregate stats.
     """
-    observations = db.fetch_source_observations(limit=limit)
+    observations = db.fetch_source_observations(limit=limit, asset_kinds=asset_kinds)
     _log.info("Found %d unprocessed source_observations", len(observations))
 
     total = {"observations": len(observations), "concepts": 0,

@@ -68,7 +68,7 @@
   "field_contract": {
     "slice_id": "stable id: 'brainfood:' + sha256(slice_version + ':' + fingerprint)",
     "slice_version": "monotonic integer per logical slice family",
-    "valid_from": "ISO-8601 valid-time start (the world-time the slice describes)",
+    "valid_from": "earliest verified source timestamp, or null when no verified source timestamp exists; never fabricated",
     "valid_until": "ISO-8601 valid-time end or null for open",
     "recorded_at": "ISO-8601 record-time (when this artifact was assembled)",
     "source_refs": "array of {authority, namespace, record_id, content_hash?} — identity only, no copied source content",
@@ -81,7 +81,7 @@
   },
   "invariants": [
     "A slice never stores source content, only identities and hashes (mirrors resolution.keychain_event_outbox.read_set).",
-    "valid_from/recorded_at are both mandatory: a slice without both is `rejected`.",
+    "recorded_at is mandatory; valid_from is the earliest verified source timestamp or null when none exists (never fabricated).",
     "A slice's status is explicit at rest; absence of a status is a defect, not an implied `recorded`.",
     "Reassembling the same sources with the same vocabulary_version yields the same fingerprint (deterministic).",
     "A slice may cite an authority id; it may not claim authority."
@@ -90,7 +90,7 @@
     "slice_id": "brainfood:0000000000000000000000000000000000000000000000000000000000000000",
     "slice_version": 1,
     "status": "draft",
-    "valid_from": "2026-11-10T00:00:00Z",
+    "valid_from": null,
     "valid_until": null,
     "recorded_at": "2026-11-10T00:00:00Z",
     "source_refs": [
