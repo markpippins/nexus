@@ -1,8 +1,12 @@
 /**
- * memory.ts — Redis reader for the Role Memory Procedure Registry.
+ * memory.ts — Redis-first reader with PG read-through for the Role Memory
+ * Procedure Registry.
  *
  * Reads from the same Redis cache that role-memory-srv (port 3500) keeps warm.
- * No writes to Redis — purely read-only MCP tool support.
+ * On cache miss (e.g. after D-009 R4 role-lease revocation/sweep deletes
+ * `mem:idx:{role}` or after a cold Redis restart), falls back to PostgreSQL
+ * (`tackle.memory` + active `tackle.role_memory`) and best-effort re-warms
+ * Redis so subsequent reads hit cache without permanently returning empty.
  *
  * Redis key scheme (shared with role-memory-srv):
  *   mem:proc:{slug}  → ProcedureCard JSON
@@ -12,6 +16,7 @@
 
 import Redis from "ioredis";
 import { Pool } from "pg";
+import { getDb } from "./db";
 
 // ── Redis key helpers (must match role-memory-srv/src/redis.ts) ────
 
@@ -77,30 +82,156 @@ export async function closeRedis(): Promise<void> {
   }
 }
 
+// ── PG read-through helpers ────────────────────────────────────────
+
+function getOptionalDb(poolOverride?: Pool | null): Pool | null {
+  if (poolOverride !== undefined) return poolOverride;
+  try {
+    return getDb();
+  } catch {
+    return null;
+  }
+}
+
+async function readProceduresForRoleFromPg(
+  db: Pool,
+  role: string
+): Promise<ProcedureIndexEntry[]> {
+  const result = await db.query(
+    `SELECT DISTINCT ON (m.slug) m.slug, m.summary, m.tags
+     FROM tackle.role_memory rm
+     JOIN tackle.memory m ON m.id = rm.memory_id
+     WHERE rm.role = $1
+       AND rm.expiration_dt IS NULL
+     ORDER BY m.slug, rm.as_of_dt DESC`,
+    [role]
+  );
+  return result.rows.map((row: any) => ({
+    slug: String(row.slug),
+    summary: String(row.summary),
+    tags: Array.isArray(row.tags) ? row.tags : [],
+  }));
+}
+
+async function readProcedureBySlugFromPg(
+  db: Pool,
+  slug: string
+): Promise<ProcedureCard | null> {
+  const result = await db.query(
+    `SELECT m.slug, m.title, m.summary, m.body_md, m.tags, m.triggers, m.mcp_tools, m.updated_at,
+            COALESCE(
+              array_agg(DISTINCT rm.role ORDER BY rm.role) FILTER (WHERE rm.role IS NOT NULL),
+              '{}'::text[]
+            ) AS roles
+     FROM tackle.memory m
+     LEFT JOIN tackle.role_memory rm
+       ON rm.memory_id = m.id AND rm.expiration_dt IS NULL
+     WHERE m.slug = $1
+     GROUP BY m.id, m.slug, m.title, m.summary, m.body_md, m.tags, m.triggers, m.mcp_tools, m.updated_at
+     LIMIT 1`,
+    [slug]
+  );
+  if (result.rows.length === 0) return null;
+  const row = result.rows[0];
+  return {
+    slug: String(row.slug),
+    title: String(row.title),
+    summary: String(row.summary),
+    body_md: String(row.body_md),
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    triggers: Array.isArray(row.triggers) ? row.triggers : [],
+    mcp_tools: Array.isArray(row.mcp_tools) ? row.mcp_tools : [],
+    roles: Array.isArray(row.roles) ? row.roles : [],
+    updated_at:
+      typeof row.updated_at === "string"
+        ? row.updated_at
+        : new Date(row.updated_at).toISOString(),
+  };
+}
+
+async function bestEffortCacheWrite(
+  r: Redis,
+  key: string,
+  payload: string
+): Promise<void> {
+  try {
+    await r.set(key, payload);
+  } catch (err: any) {
+    console.warn(
+      "[memory-mcp] redis re-warm failed for %s: %s",
+      key,
+      err?.message || String(err)
+    );
+  }
+}
+
 // ── Reader functions ───────────────────────────────────────────────
 
 /**
  * Return the procedure index for a given role (list of summaries).
+ * Reads Redis first; on cache miss (e.g. after D-009 R4 invalidation or cold
+ * restart), falls back to PG and best-effort re-warms Redis.
  */
 export async function getProceduresForRole(
-  role: string
+  role: string,
+  poolOverride?: Pool | null
 ): Promise<ProcedureIndexEntry[]> {
   const r = getRedis();
-  const data = await r.get(IDX_KEY(role));
-  if (!data) return [];
-  return JSON.parse(data) as ProcedureIndexEntry[];
+  let data: string | null = null;
+  try {
+    data = await r.get(IDX_KEY(role));
+  } catch (err: any) {
+    console.warn(
+      "[memory-mcp] redis get failed for %s, falling back to PG: %s",
+      IDX_KEY(role),
+      err?.message || String(err)
+    );
+  }
+  if (data) {
+    return JSON.parse(data) as ProcedureIndexEntry[];
+  }
+
+  const db = getOptionalDb(poolOverride);
+  if (!db) return [];
+
+  const entries = await readProceduresForRoleFromPg(db, role);
+  if (entries.length > 0) {
+    await bestEffortCacheWrite(r, IDX_KEY(role), JSON.stringify(entries));
+  }
+  return entries;
 }
 
 /**
  * Return the full procedure card for a given slug.
+ * Reads Redis first; on cache miss, falls back to PG and best-effort re-warms Redis.
  */
 export async function getProcedureBySlug(
-  slug: string
+  slug: string,
+  poolOverride?: Pool | null
 ): Promise<ProcedureCard | null> {
   const r = getRedis();
-  const data = await r.get(PROC_KEY(slug));
-  if (!data) return null;
-  return JSON.parse(data) as ProcedureCard;
+  let data: string | null = null;
+  try {
+    data = await r.get(PROC_KEY(slug));
+  } catch (err: any) {
+    console.warn(
+      "[memory-mcp] redis get failed for %s, falling back to PG: %s",
+      PROC_KEY(slug),
+      err?.message || String(err)
+    );
+  }
+  if (data) {
+    return JSON.parse(data) as ProcedureCard;
+  }
+
+  const db = getOptionalDb(poolOverride);
+  if (!db) return null;
+
+  const card = await readProcedureBySlugFromPg(db, slug);
+  if (card) {
+    await bestEffortCacheWrite(r, PROC_KEY(slug), JSON.stringify(card));
+  }
+  return card;
 }
 
 /**

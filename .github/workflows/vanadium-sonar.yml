@@ -639,10 +639,12 @@ jobs:
           ./node_modules/.bin/vitest run --maxWorkers=1 \
             src/__tests__/ai-config-validation.test.ts \
             src/__tests__/model-deprecation.test.ts \
+            src/__tests__/memory.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/tackle-srv-raw \
             --coverage.include=src/ai-config-validation.ts \
             --coverage.include=src/db.ts \
+            --coverage.include=src/memory.ts \
             --coverage.include=src/routes/ai-config.ts \
             --coverage.reporter=lcovonly
           cd ../..

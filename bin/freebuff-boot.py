@@ -988,10 +988,14 @@ class Boot:
             slugs = [p.get("slug") for p in (data.get("procedures") or [])][:5]
             detail = f"{count} card(s) for role {self.role!r}"
             if count == 0:
-                detail += " (note: registry is case-sensitive — try the role's canonical case)"
+                detail += (
+                    " (empty procedure registry — check role case or trigger "
+                    "POST /memory/refresh on tackle-srv)"
+                )
+                self.record("procedures", "degraded", detail)
             else:
                 detail += ": " + ", ".join(filter(None, slugs))
-            self.record("procedures", "ok", detail)
+                self.record("procedures", "ok", detail)
         except Exception as e:
             self.record("procedures", "degraded",
                         f"tackle-mcp unavailable — procedure cards NOT visible this session "
