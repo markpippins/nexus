@@ -12,10 +12,10 @@
   "fleet": [
     {
       "hostname": "barium",
-      "description": "pi4 — standby lab node (pi4) — CI/backup/PG replication target; calendar emitter",
-      "status": "OFFLINE",
-      "ip_address": "192.168.1.212",
-      "environment": "Development",
+      "description": "wired eth0, dedicated PG 17 streaming standby + nightly backup target (R9, since 2026-12-23)",
+      "status": "ACTIVE",
+      "ip_address": "192.168.1.213",
+      "environment": "Production",
       "services": [
         "calendar-emitter"
       ],
@@ -24,20 +24,27 @@
     },
     {
       "hostname": "cesium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
-      "ip_address": "192.168.1.253",
-      "environment": "Development",
-      "services": [],
+      "description": "TypeScript services + Operator UIs tier",
+      "status": "ACTIVE",
+      "ip_address": "192.168.1.252",
+      "environment": "Production",
+      "services": [
+        "nebula-srv",
+        "assembly-srv",
+        "tackle-srv",
+        "conduit-srv",
+        "throttler-ui",
+        "nexus-console"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
     {
       "hostname": "deuterium",
-      "description": "pi4 — moleculer canary twins (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis containers; DB on iridium:5432",
+      "description": "Moleculer twin services tier (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis; DB on iridium:5432",
       "status": "ACTIVE",
-      "ip_address": "192.168.1.121",
-      "environment": "Development",
+      "ip_address": "192.168.1.120",
+      "environment": "Production",
       "services": [
         "moleculer-twin",
         "moleculer-mesh",
@@ -59,10 +66,10 @@
     },
     {
       "hostname": "iridium",
-      "description": "pi4 — PostgreSQL nexus DB (:5432), legacy TS/Express UI tier docker compose (9 servers: wind, tackle, kernel, peb, cascade, harness, execution, prompt-sync, role-memory), plus dev services (portainer, omni-tools, super-productivity, Ollama, code-server, Cockpit, VNC/RDP)",
+      "description": "Primary PG 17.12 host (:5432) + control plane",
       "status": "ACTIVE",
-      "ip_address": "192.168.1.208",
-      "environment": "Development",
+      "ip_address": "192.168.1.207",
+      "environment": "Production",
       "services": [
         "cockpit",
         "code-server",
@@ -80,10 +87,10 @@
     },
     {
       "hostname": "lithium",
-      "description": "pi4 — python services: peb-kernel :8098, substance :3115, tts-daemon :8600, wrp-bridge-daemon, cascade admission subscriber + write-queue reconciler; local NATS/Redis; DB on iridium:5432",
+      "description": "Timeclock, wrp-bridge, GitHub Actions Sonar runner, python services; DB on iridium:5432",
       "status": "ACTIVE",
-      "ip_address": "192.168.1.153",
-      "environment": "Development",
+      "ip_address": "192.168.1.91",
+      "environment": "Production",
       "services": [
         "peb-kernel",
         "substance",
@@ -109,11 +116,13 @@
     },
     {
       "hostname": "radium",
-      "description": "pi4 — powered down (fleet consolidation in progress)",
-      "status": "OFFLINE",
+      "description": "Ollama inference host (:11434)",
+      "status": "ACTIVE",
       "ip_address": "192.168.1.82",
-      "environment": "Development",
-      "services": [],
+      "environment": "Production",
+      "services": [
+        "ollama"
+      ],
       "os": "Linux",
       "server_type": "Physical"
     },
@@ -139,10 +148,10 @@
     },
     {
       "hostname": "thallium",
-      "description": "pi4 — JVM nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats; pg/mongo/redis stopped",
+      "description": "JVM & NATS tier — nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats",
       "status": "ACTIVE",
       "ip_address": "192.168.1.131",
-      "environment": "Development",
+      "environment": "Production",
       "services": [
         "nexus-core",
         "nats"
@@ -162,9 +171,9 @@
     },
     {
       "hostname": "titanium",
-      "description": "primary nexus host — canonical PG, all core services, operator workstation (x86)",
+      "description": "reference workstation (x86) — resolved .120 IP collision with deuterium",
       "status": "ACTIVE",
-      "ip_address": "192.168.1.120",
+      "ip_address": "192.168.1.122",
       "environment": "Production",
       "services": [
         "nebula-srv",
@@ -180,7 +189,7 @@
     },
     {
       "hostname": "vanadium",
-      "description": "lab node (pi4) — sonar runner, CI backup target, PG replication target; calendar emitter",
+      "description": "strictly CI/CD server (Jenkins, SonarQube, ballerina — relieved of PG backup duty on 2026-12-23)",
       "status": "ACTIVE",
       "ip_address": "192.168.1.129",
       "environment": "Production",

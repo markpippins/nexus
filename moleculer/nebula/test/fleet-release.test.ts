@@ -111,6 +111,43 @@ describe("moleculer/nebula fleet release control-plane parity", () => {
     expect(fail.body.safeToDrain).toBe(false);
   });
 
+  it("GET /api/fleet/service-specs?host=... excludes RETIRED endpoints and matches bare unit names", async () => {
+    const now = new Date("2026-12-29T00:00:00Z");
+    poolMock.query.mockResolvedValueOnce({
+      rows: [
+        {
+          service_name: "assembly-srv",
+          enabled: true,
+          build_command: "cd typescript/assembly-srv && npm ci --prefer-offline --no-audit --no-fund && npm run typecheck",
+          unit_name: "assembly-srv.service",
+          wave: 1,
+          dependencies: ["db-migrations", "nebula-srv"],
+          restart_policy: "halt_on_failure",
+          health_url: "http://localhost:3107/health",
+          health_timeout_ms: 15000,
+          health_retries: 3,
+          contract_probe: {},
+          drain_metadata: {},
+          metadata_json: {},
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+    });
+
+    const res = await request(app).get("/api/fleet/service-specs?host=cesium");
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(1);
+    expect(res.body.items[0].serviceName).toBe("assembly-srv");
+
+    const sql = String(poolMock.query.mock.calls[0][0]);
+    const params = poolMock.query.mock.calls[0][1];
+    expect(sql).toContain("ep.status <> 'RETIRED'");
+    expect(sql).toContain("ep.unit = ss.service_name");
+    expect(sql).toContain("regexp_replace(ss.unit_name, '\\.service$', '')");
+    expect(params).toEqual([null, null, null, "cesium"]);
+  });
+
   it("PUT /api/fleet/service-specs/:service rejects out-of-range wave before DB", async () => {
     const res = await request(app)
       .put("/api/fleet/service-specs/nebula-srv")

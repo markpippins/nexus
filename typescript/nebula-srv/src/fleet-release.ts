@@ -1126,7 +1126,15 @@ export function fleetReleaseHandlers(pool: Pool) {
                   JOIN terrain.servers ts
                     ON ts.active_flag IS TRUE
                    AND (ts.hostname = ep.host OR ts.ip_address = host(ep.ip) OR ts.ip_address = ep.ip::text)
-                 WHERE (ep.instance = ss.service_name OR (ss.unit_name IS NOT NULL AND ep.unit = ss.unit_name))
+                 WHERE ep.status <> 'RETIRED'
+                   AND (
+                     ep.instance = ss.service_name
+                     OR ep.unit = ss.service_name
+                     OR (ss.unit_name IS NOT NULL AND (
+                       ep.unit = ss.unit_name
+                       OR ep.unit = regexp_replace(ss.unit_name, '\\.service$', '')
+                     ))
+                   )
                    AND (ts.hostname = $4 OR ep.host = $4)
               )
             )

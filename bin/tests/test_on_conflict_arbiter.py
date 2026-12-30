@@ -246,6 +246,11 @@ KNOWN_UNVERIFIABLE = {
     ("typescript/nebula-srv/src/fleet-release.ts", "deploy.receipts"),
     ("moleculer/nebula/src/fleet-release.ts", "deploy.service_specs"),
     ("moleculer/nebula/src/fleet-release.ts", "deploy.receipts"),
+    # V248 (Plan #8261681 Slice 2A) idempotently seeds deploy.service_specs via
+    # ON CONFLICT (service_name) DO UPDATE. Like V246 above, deploy.service_specs
+    # is absent from the ci-bootstrap dump until V246+V248 are applied live and
+    # ci-bootstrap is refreshed. Retire alongside the V246 pins.
+    ("sql/V248__deploy_service_specs_seed_and_view_fix.sql", "deploy.service_specs"),
     ("bin/tests/test_v238_workrequest_admission_governor.py",
      "resolution.admission_limit"),
     # V239 (Campaign 6) adds lineage/budget tables that are live in `nexus`
