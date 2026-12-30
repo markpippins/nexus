@@ -442,5 +442,54 @@ class BootBlackboardEnvRoutingTests(unittest.TestCase):
         self.assertEqual((host, port), ("192.168.1.207", 6381))
 
 
+class BootProceduresTests(unittest.TestCase):
+    """Ensure 0-card procedure responses degrade boot instead of silently passing."""
+
+    def _boot(self, role: str = "engineer"):
+        return freebuff_boot.Boot(
+            role=role, model="test/model", channel="interactive",
+            ttl=60, budget=10, lease_policy="skip", update_pointer=False,
+            limit=5, dry_run=True, strict=True,
+        )
+
+    def test_zero_procedures_marks_step_degraded(self):
+        fake_client = mock.MagicMock()
+        fake_client.call.return_value = {
+            "content": [{"type": "text", "text": json.dumps({
+                "role": "engineer", "count": 0, "procedures": [],
+            })}]
+        }
+        b = self._boot("engineer")
+        with mock.patch.object(freebuff_boot, "McpClient", return_value=fake_client), \
+             contextlib.redirect_stdout(io.StringIO()):
+            b.procedures()
+
+        self.assertEqual(len(b.steps), 1)
+        self.assertEqual(b.steps[0]["step"], "procedures")
+        self.assertEqual(b.steps[0]["status"], "degraded")
+        self.assertIn("0 card(s)", b.steps[0]["detail"])
+        self.assertIn("/memory/refresh", b.steps[0]["detail"])
+
+    def test_nonzero_procedures_marks_step_ok(self):
+        fake_client = mock.MagicMock()
+        fake_client.call.return_value = {
+            "content": [{"type": "text", "text": json.dumps({
+                "role": "engineer",
+                "count": 2,
+                "procedures": [{"slug": "pr-protocol"}, {"slug": "worktree-discipline"}],
+            })}]
+        }
+        b = self._boot("engineer")
+        with mock.patch.object(freebuff_boot, "McpClient", return_value=fake_client), \
+             contextlib.redirect_stdout(io.StringIO()):
+            b.procedures()
+
+        self.assertEqual(len(b.steps), 1)
+        self.assertEqual(b.steps[0]["step"], "procedures")
+        self.assertEqual(b.steps[0]["status"], "ok")
+        self.assertIn("2 card(s)", b.steps[0]["detail"])
+        self.assertIn("pr-protocol", b.steps[0]["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()
