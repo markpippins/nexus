@@ -427,6 +427,26 @@ jobs:
             exit 1
           fi
 
+      - name: Generate epistemologist coverage (Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/epistemologist is product code in sonar.sources (plan 8261682
+        # P1 PR 3); emit single-source Cobertura XML from repo root so all paths
+        # resolve unambiguously.
+        env:
+          COVERAGE_FILE: coverage/.coverage-epistemologist
+        run: |
+          mkdir -p coverage
+          rm -f "$COVERAGE_FILE"
+          PYTHONPATH=python python3 -m coverage run -m pytest \
+            python/epistemologist/tests -q
+          python3 -m coverage xml \
+            --include='python/epistemologist/*' \
+            -o coverage/python-epistemologist.xml
+          if [ ! -s coverage/python-epistemologist.xml ]; then
+            echo "::error::coverage/python-epistemologist.xml missing or empty — Sonar would record no epistemologist coverage"
+            exit 1
+          fi
+
       - name: Select runner-local npm cache
         if: steps.sonar-preflight.outputs.ready == 'true'
         # A persistent runner already retains npm's content store. Restoring
