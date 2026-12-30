@@ -3064,7 +3064,7 @@ BEGIN
         '\n'
         '1. Record the operator/architecture decision and the role''s initial authority boundary.\n'
         '2. Check the live role vocabulary and any active migration/restore incident. Do not apply role DDL while role-memory validity or security constraints are in an unresolved incident state.\n'
-        '3. DDL/data application is DBA/operator authorized. Ask before replicating canonical changes to the off-machine target **vanadium** (R9).\n'
+        '3. DDL/data application is DBA/operator authorized. Ask before replicating canonical changes to the off-machine backup target **barium** (\`192.168.1.213\`, R9; \`vanadium\` is CI-only).\n'
         '\n'
         '### 2. Canonical repository edit\n'
         '\n'
@@ -3114,6 +3114,7 @@ BEGIN
         '2. Write completion/status records to the new role and affected engineer/tester lanes.\n'
         '3. Track the PR through the GitHub forum until merge or rejection.\n'
         '4. If the role later expands into Conduit execution, make that a new authority decision and migration; do not silently reinterpret this runbook.\n'
+        '\n'
         '',
         ARRAY['role', 'runbook', 'bootstrap', 'onboarding', 'deterministic'],
         ARRAY['add a role', 'new role', 'create role', 'role creation', 'register role', 'onboard role'],
@@ -3349,15 +3350,15 @@ BEGIN
     VALUES (
         'dba-replication-protocol',
         'DBA Replication Protocol (R9)',
-        'After any schema change or migration, confirm replication to the canonical off-machine backup target (currently vanadium) with the user — never assume; verify last backup health before claiming safety.',
+        'R9 off-machine PG 17 backup & streaming standby protocol (iridium -> barium 192.168.1.213; vanadium CI-only).',
         '## Procedure\n'
         '\n'
-        'Implements R9. Replication target history: strontium (down 2026-08) → barium (2026-08-25; disk-full forensics unresolved, \`ssh barium\` does not resolve) → **vanadium** (since 2026-09-05 per \`pg-backup.env\`, \`REMOTE_HOST=vanadium\`).\n'
+        'Implements R9 (architect decision 2026-12-23). Replication target history: strontium (down 2026-08) → barium (2026-08-25; disk-full incident) → vanadium (2026-09-05) → **barium** (\`192.168.1.213\`, wired \`eth0\`, re-imaged 2026-12-19; dedicated off-machine backup PG 17 host since 2026-12-23). **vanadium** (\`192.168.1.129\`) is relieved of PG backup/replica duty and operates strictly as the CI/CD server.\n'
         '\n'
-        '1. **After any schema change or migration** (DDL, new table/index, view change): ask the user whether to replicate. Never assume; the user confirms target and timing.\n'
-        '2. **Before claiming a change is safe**, check the backup chain''s last verified run: timers run daily (last verified healthy run 2026-09-10 03:48, checksums OK). A change made after the last verified run is not yet protected.\n'
-        '3. **CI tier**: \`vanadium-ci-backup.{sh,service,timer}\` also targets vanadium since 2026-09-10 (retargeted from barium per ruling V4; fetch fixed, live green run verified — PR #203, records \`05f677f7\`/\`6f6a7f6c\`).\n'
-        '4. **If barium returns** after forensics, revisit the target with the user before switching anything.\n'
+        '1. **After any schema change or migration** (DDL, new table/index, view change): ask the user whether to replicate/verify off-machine protection. Never assume; the user confirms target and timing.\n'
+        '2. **Primary → standby streaming check (\`iridium\` \`192.168.1.207\` → \`barium\` \`192.168.1.213\`):** verify \`pg_stat_replication\` on \`iridium\` shows \`barium\` (\`192.168.1.213\`) in \`state = ''streaming''\` with \`lag_bytes = 0\` (slot \`barium_standby\`, \`max_slot_wal_keep_size = 4GB\`) and \`pg_is_in_recovery() = true\` on \`barium:5432\` (\`pgvector_standby\`).\n'
+        '3. **Nightly logical archive check:** verify \`backup-pg-to-barium.timer\` (\`03:30\` daily on \`iridium\`, \`/home/codex/dev/pgsql/pg-backup.env\` \`REMOTE_HOST=192.168.1.213\`, \`REMOTE_DIR=pg-backups/iridium\`) completed cleanly with remote SHA-256 verification.\n'
+        '4. **CI tier (\`vanadium\` \`192.168.1.129\`):** dedicated to CI/CD (Jenkins, SonarQube, ballerina tier); do not schedule PG backup or replica workloads on \`vanadium\`.\n'
         '\n'
         'Triggers: any DDL or migration just applied; user asks about backup/replication state.',
         ARRAY['dba', 'replication', 'backup', 'r9', 'vanadium'],
