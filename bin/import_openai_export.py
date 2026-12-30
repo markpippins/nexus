@@ -52,7 +52,7 @@ if str(_ABSORB_ROOT) not in sys.path:
     sys.path.insert(0, str(_ABSORB_ROOT))
 
 from absorb.docklang import compile_docklang  # noqa: E402
-from absorb.segmenter import segment  # noqa: E402
+from absorb.segmenter import annotate_title_pivots, segment  # noqa: E402
 
 DEFAULT_NEBULA_API = os.environ.get("NEBULA_API", "http://localhost:3101/api")
 DEFAULT_ASSEMBLY_API = os.environ.get("ASSEMBLY_API", "http://localhost:3107/api")
@@ -311,7 +311,9 @@ def build_harvest_payload(
 ) -> tuple[dict, dict]:
     """Build (nebula harvest payload, docklang) for one conversation."""
     turns = doc.get("turns") or []
-    segs = segment(turns, drift_threshold=0.08)
+    segs = annotate_title_pivots(
+        doc.get("title") or "", turns, segment(turns, drift_threshold=0.08)
+    )
     source_text = render_markdown(doc)
     content_hash = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
     conversation_id = (doc.get("metadata") or {}).get("conversation_id") or ""
@@ -344,6 +346,96 @@ def build_harvest_payload(
         "fileSize": len(source_text),
     }
     return payload, dock
+
+
+def _persist_absorb(
+    doc: dict, payload: dict, dock: dict, pg_dsn: str,
+) -> str:
+    """Idempotently upsert one import into the existing absorb schema."""
+    try:
+        import psycopg
+        connect = psycopg.connect
+    except ImportError:
+        try:
+            import psycopg2
+            connect = psycopg2.connect
+        except ImportError as exc:
+            raise ExportImportError("--persist-absorb requires psycopg or psycopg2") from exc
+
+    meta = doc.get("metadata") or {}
+    with connect(pg_dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO absorb.documents
+                   (profile_id, profile_version, source_path, content_hash,
+                    conversation_id, title, metadata, source_date)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s)
+                   ON CONFLICT (profile_id, content_hash) DO UPDATE SET
+                     profile_version=EXCLUDED.profile_version,
+                     source_path=EXCLUDED.source_path,
+                     conversation_id=EXCLUDED.conversation_id,
+                     title=EXCLUDED.title, metadata=EXCLUDED.metadata,
+                     source_date=EXCLUDED.source_date
+                   RETURNING id""",
+                (payload["model"].removeprefix("absorb/"),
+                 dock["metadata"].get("absorb_profile_version", DEFAULT_PROFILE_VERSION),
+                 payload["sourcePath"], payload["sourceHash"],
+                 meta.get("conversation_id"), doc.get("title") or "Untitled Conversation",
+                 json.dumps(meta), meta.get("source_date")),
+            )
+            document_id = str(cur.fetchone()[0])
+            for turn in doc.get("turns") or []:
+                cur.execute(
+                    """INSERT INTO absorb.turns
+                       (document_id, turn_index, role, content_md, ts)
+                       VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT (document_id, turn_index) DO UPDATE SET
+                         role=EXCLUDED.role, content_md=EXCLUDED.content_md, ts=EXCLUDED.ts""",
+                    (document_id, turn["index"], turn["role"], turn["content_md"],
+                     turn.get("ts") or meta.get("created_at")),
+                )
+            for segment_row in dock.get("discourse_units") or []:
+                provenance = segment_row["provenance"]
+                cur.execute(
+                    """INSERT INTO absorb.segments
+                       (document_id, seg_index, start_turn, end_turn, arc_type,
+                        boundary_reason, heading, is_filler)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (document_id, seg_index) DO UPDATE SET
+                         start_turn=EXCLUDED.start_turn, end_turn=EXCLUDED.end_turn,
+                         boundary_reason=EXCLUDED.boundary_reason,
+                         heading=EXCLUDED.heading, is_filler=EXCLUDED.is_filler""",
+                    (document_id, provenance["segment_index"], provenance["start_turn"],
+                     provenance["end_turn"], "discourse-arc", provenance.get("boundary_reason"),
+                     segment_row.get("heading"), provenance.get("is_filler", [])),
+                )
+    return document_id
+
+
+def _segment_set_payload(
+    doc: dict, payload: dict, segment_row: dict, harvest_id: str,
+) -> dict:
+    provenance = segment_row["provenance"]
+    conversation_id = (doc.get("metadata") or {}).get("conversation_id") or ""
+    metadata = {
+        "conversation_id": conversation_id,
+        "harvest_id": harvest_id,
+        "pivot_from_title": provenance.get("pivot_from_title", False),
+        "title_overlap": provenance.get("title_overlap", 0.0),
+        "turn_range": provenance.get(
+            "turn_range", [provenance["start_turn"], provenance["end_turn"]]
+        ),
+    }
+    return {
+        "name": segment_row.get("heading") or f"Segment {provenance['segment_index']}",
+        "description": segment_row.get("body") or "",
+        "metadata": metadata,
+        "members": [],
+    }
+
+
+def _write_segment_set(substance_api: str, segment_set: dict) -> dict:
+    return _post_json(f"{substance_api.rstrip('/')}/segment-sets", segment_set)
 
 
 def build_thread_body(doc: dict, dock: dict, source_path: str, profile_id: str) -> str:
@@ -511,6 +603,11 @@ def import_openai_export(
     author: str = DEFAULT_AUTHOR,
     profile_id: str = DEFAULT_PROFILE_ID,
     verbose: bool = False,
+    persist_absorb: bool = False,
+    pg_dsn: str | None = None,
+    substance_api: str | None = None,
+    absorb_writer=None,
+    segment_set_writer=None,
 ) -> dict:
     """Import missing conversations from ``export_path``.
 
@@ -543,6 +640,7 @@ def import_openai_export(
         "errors": 0,
         "turns": 0,
         "comments": 0,
+        "segment_sets": 0,
         "results": [],
     }
 
@@ -615,6 +713,24 @@ def import_openai_export(
                 assembly_api, thread_id, turns, user_id, author
             )
             harvest_id = _create_harvest(nebula_api, payload)
+            if absorb_writer or persist_absorb:
+                if absorb_writer:
+                    absorb_writer(doc, payload, dock)
+                elif not pg_dsn:
+                    raise ExportImportError(
+                        "--persist-absorb requires --pg-dsn (or an absorb_writer callback)"
+                    )
+                else:
+                    _persist_absorb(doc, payload, dock, pg_dsn)
+            if segment_set_writer or substance_api:
+                writer = segment_set_writer
+                for unit in dock.get("discourse_units") or []:
+                    segment_set = _segment_set_payload(doc, payload, unit, harvest_id)
+                    if writer:
+                        writer(segment_set)
+                    else:
+                        _write_segment_set(substance_api, segment_set)
+                    summary["segment_sets"] += 1
         except Exception as exc:  # noqa: BLE001
             if harvest_id:
                 _delete_url(f"{nebula_api}/harvests/{harvest_id}")
@@ -695,6 +811,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forum", default=DEFAULT_FORUM)
     ap.add_argument("--author", default=DEFAULT_AUTHOR)
     ap.add_argument("--profile-id", default=DEFAULT_PROFILE_ID)
+    ap.add_argument("--persist-absorb", action="store_true",
+                    help="Upsert documents, turns, and segments into absorb")
+    ap.add_argument("--pg-dsn", default=os.environ.get("ABSORB_PG_DSN"),
+                    help="PostgreSQL DSN used with --persist-absorb")
+    ap.add_argument("--substance-api", default=os.environ.get("SUBSTANCE_API"),
+                    help="Substance API base URL for pivot segment sets")
     ap.add_argument("--verbose", action="store_true", help="Show candidate and skipped lines")
     args = ap.parse_args(argv)
 
@@ -710,6 +832,9 @@ def main(argv: list[str] | None = None) -> int:
             author=args.author,
             profile_id=args.profile_id,
             verbose=args.verbose,
+            persist_absorb=args.persist_absorb,
+            pg_dsn=args.pg_dsn,
+            substance_api=args.substance_api.rstrip("/") if args.substance_api else None,
         )
     except ExportImportError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

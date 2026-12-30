@@ -63,6 +63,55 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
+def annotate_title_pivots(
+    title: str,
+    turns: list[dict],
+    segments: list[dict],
+    *,
+    overlap_threshold: float = 0.08,
+) -> list[dict]:
+    """Return segment copies annotated with title overlap and turn ranges.
+
+    The overlap is the stronger of Jaccard and title-token containment.  Filler
+    turns do not contribute tokens, so a conversational acknowledgement cannot
+    make a segment appear aligned with the conversation title.
+    """
+    title_tokens = _tokens(title or "")
+    annotated: list[dict] = []
+    for segment_row in segments:
+        start = int(segment_row["start_turn"])
+        end = int(segment_row["end_turn"])
+        filler_flags = segment_row.get("is_filler") or []
+        content_tokens: set[str] = set()
+        has_content = False
+        for offset, turn in enumerate(turns[start:end + 1]):
+            is_filler = bool(turn.get("is_filler"))
+            if offset < len(filler_flags):
+                is_filler = bool(filler_flags[offset])
+            content = str(turn.get("content_md") or "")
+            if not is_filler and content.strip():
+                has_content = True
+                content_tokens.update(_tokens(content))
+
+        if title_tokens and content_tokens:
+            intersection = len(title_tokens & content_tokens)
+            jaccard = intersection / len(title_tokens | content_tokens)
+            containment = intersection / len(title_tokens)
+            overlap = max(jaccard, containment)
+        else:
+            overlap = 0.0
+        overlap = round(max(0.0, min(1.0, overlap)), 4)
+
+        row = dict(segment_row)
+        row["title_overlap"] = overlap
+        row["pivot_from_title"] = bool(
+            title_tokens and has_content and overlap < overlap_threshold
+        )
+        row["turn_range"] = [start, end]
+        annotated.append(row)
+    return annotated
+
+
 def _is_filler(text: str) -> bool:
     t = text.strip().lower()
     tokens = TOKEN_RE.findall(t)

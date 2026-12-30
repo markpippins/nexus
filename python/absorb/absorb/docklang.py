@@ -27,19 +27,23 @@ def compile_docklang(doc: dict, segments: list[dict], extra_meta: dict | None = 
                 "provenance": {"block_index": t["index"], "role": t["role"]},
             })
         role = span[0]["role"] if span else "unknown"
+        provenance = {
+            "role": role,
+            "segment_index": seg["segment_index"],
+            "start_turn": seg["start_turn"],
+            "end_turn": seg["end_turn"],
+            "turn_count": seg["turn_count"],
+            "boundary_reason": seg.get("boundary_reason"),
+            "block_count": len(blocks),
+        }
+        for key in ("pivot_from_title", "title_overlap", "turn_range", "is_filler"):
+            if key in seg:
+                provenance[key] = seg[key]
         units.append({
             "heading": seg.get("heading") or f"Segment {seg['segment_index']}",
             "body": "\n\n".join(parts),
             "blocks": blocks,
-            "provenance": {
-                "role": role,
-                "segment_index": seg["segment_index"],
-                "start_turn": seg["start_turn"],
-                "end_turn": seg["end_turn"],
-                "turn_count": seg["turn_count"],
-                "boundary_reason": seg.get("boundary_reason"),
-                "block_count": len(blocks),
-            },
+            "provenance": provenance,
         })
 
     meta = dict(doc.get("metadata") or {})
