@@ -150,8 +150,10 @@ class SupervisorRoleContract(unittest.TestCase):
         self.assertGreaterEqual(manifest["role_count"], 580)
 
         role_creation = by_slug["role-creation"]["body_md"]
-        self.assertIn("**vanadium**", role_creation)
-        self.assertNotIn("replicate to barium", role_creation.lower())
+        # R9 target returned to barium (192.168.1.213) on 2026-12-23 (decision ed59314d);
+        # vanadium is now CI-only.
+        self.assertIn("**barium**", role_creation)
+        self.assertNotIn("target **vanadium**", role_creation)
 
 
 if __name__ == "__main__":
