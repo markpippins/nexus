@@ -4,13 +4,51 @@ from __future__ import annotations
 
 from typing import Any
 
+VALID_MODALITIES = {
+    "asserted",
+    "reported",
+    "hypothetical",
+    "conditional",
+    "questioned",
+    "negated",
+}
+
+ACTIVE_PREDICATES = {
+    "mentions_decision_language",
+    "mentions_claim",
+    "mentions_entity",
+    "mentions_relation",
+    "mentions_decision",
+    "contradicts",
+    "proposes_ontology_term",
+    "mentions_ontology_term_candidate",
+}
+
 EXPLICIT_KINDS = {
+    "claim_mention",
+    "entity_mention",
+    "relation_mention",
+    "decision_mention",
+    "contradiction",
+    "ontology_term_candidate",
     "reference",
     "version",
     "speech_act",
 }
 
 OBSERVATION_KIND_EXPECTATIONS = {
+    **{
+        kind: {
+            "required_fields": ["observation_id", "kind", "value", "source", "disposition"],
+            "disposition_expectation": "unreviewed",
+            "authority_expectation": "non_authoritative",
+            "interpretation_rule": "staged discourse/concept observation only; no authority asserted",
+        }
+        for kind in (
+            "claim_mention", "entity_mention", "relation_mention",
+            "decision_mention", "contradiction", "ontology_term_candidate",
+        )
+    },
     "reference": {
         "required_fields": ["observation_id", "kind", "value", "source", "disposition"],
         "disposition_expectation": "unreviewed",
@@ -62,5 +100,10 @@ def expected_observation_contract(observation: dict[str, Any]) -> list[str]:
         errors.append(
             f"observation kind {kind!r} must remain {expectation['authority_expectation']!r}, "
             f"got {authority!r}"
+        )
+    if "modality" in observation and observation["modality"] not in VALID_MODALITIES:
+        errors.append(
+            f"observation modality must be one of {sorted(VALID_MODALITIES)!r}, "
+            f"got {observation['modality']!r}"
         )
     return errors

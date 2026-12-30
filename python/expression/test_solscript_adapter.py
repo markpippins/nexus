@@ -14,9 +14,20 @@ from expression.e5 import build_e5_slice
 from expression.pipeline import build_expression_bundle
 from expression.solscript_adapter import (
     evaluate_bundle_with_interpreter,
+    project_standing_to_v158_assertion,
+    register_epistemic_standing,
     replay_bundle_with_interpreter,
     solscript_evaluator,
 )
+
+
+class EpistemicAdapterHelperTests(unittest.TestCase):
+    def test_optional_standing_helpers_are_available(self):
+        from solscript.interpreter import ResolutionInterpreter
+        interp = ResolutionInterpreter()
+        dim = register_epistemic_standing(interp)
+        self.assertEqual(dim.name, "epistemic_standing")
+        self.assertIsNone(project_standing_to_v158_assertion("retracted"))
 
 
 def _build_interpreter():

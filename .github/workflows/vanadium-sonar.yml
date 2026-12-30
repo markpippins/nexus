@@ -385,19 +385,45 @@ jobs:
 
       - name: Generate SOLScript coverage (pytest-cov → Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
-        # The Shrapnel concept bridge (plan 0015) is in sonar.python.coverage
-        # report paths but had no report, leaving 110 new-code lines at 0%.
-        # Its DB-aware suite runs the pure bridge cases without a database.
+        # The Shrapnel concept bridge (plan 0015) and epistemic_standing helper
+        # (plan 8261682) are in sonar.python.coverage report paths. Their
+        # hermetic suites run without a database.
         run: |
           mkdir -p coverage
           cd python/SOLScript
-          python3 -m pytest tests/test_shrapnel_concept_bridge.py \
+          python3 -m pytest tests/test_shrapnel_concept_bridge.py tests/test_epistemic_standing.py \
             --cov=solscript.shrapnel_concept_bridge \
+            --cov=solscript.epistemic \
             --cov-report=xml:../../coverage/python-solscript.xml \
             --cov-report=term-missing -q
           cd ../..
           if [ ! -s coverage/python-solscript.xml ]; then
             echo "::error::coverage/python-solscript.xml missing or empty — Sonar would record no SOLScript coverage"
+            exit 1
+          fi
+
+      - name: Generate expression and aspects coverage (Cobertura XML)
+        if: steps.sonar-preflight.outputs.ready == 'true'
+        # python/expression and python/aspects are product code in sonar.sources
+        # (plan 8261682 P1 unlocks); run via `coverage run` from repo root so
+        # Cobertura emits a single <source> with unambiguous repo-relative paths.
+        env:
+          COVERAGE_FILE: coverage/.coverage-expression-aspects
+        run: |
+          mkdir -p coverage
+          rm -f "$COVERAGE_FILE"
+          PYTHONPATH=python python3 -m coverage run -m pytest \
+            python/expression/test_contract.py \
+            python/expression/test_taxonomy.py \
+            python/expression/test_source_links.py \
+            python/expression/test_solscript_adapter.py \
+            python/expression/test_tag_adapter.py \
+            python/aspects/test_binding_port.py -q
+          python3 -m coverage xml \
+            --include='python/expression/*,python/aspects/*' \
+            -o coverage/python-expression-aspects.xml
+          if [ ! -s coverage/python-expression-aspects.xml ]; then
+            echo "::error::coverage/python-expression-aspects.xml missing or empty — Sonar would record no expression/aspects coverage"
             exit 1
           fi
 

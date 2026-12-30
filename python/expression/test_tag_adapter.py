@@ -152,6 +152,20 @@ class BindProjectedTagsBoundaryTests(IsolatedAsyncioTestCase):
         result = await bind_projected_tags_to_governed(canonical, port)
         self.assertEqual(len(result["bindings"]), 1)
 
+    async def test_axis_and_value_matching_precedes_legacy_value_fallback(self):
+        axis = _FakeGovernedTag("axis", "Intellectual Capital Facet", "intellectual-capital-facet", "category")
+        distinction = _FakeGovernedTag("distinction", "distinction", "distinction", "value")
+        distinction.parent_id = "axis"
+        bridge = _FakeGovernedTag("bridge", "bridge", "bridge", "value")
+        bridge.parent_id = "axis"
+        port = _FakeBindingPort([axis, distinction, bridge])
+        bundle = adapt_tag_records([{
+            "id": "span-1", "tag_namespace": "discourse_span",
+            "metadata": {"Intellectual Capital Facet": "distinction"},
+        }])
+        result = await bind_projected_tags_to_governed(bundle, port)
+        self.assertEqual(result["bindings"][0]["governed_tag_id"], "distinction")
+
 
 if __name__ == "__main__":
     unittest.main()

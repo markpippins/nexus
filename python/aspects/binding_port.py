@@ -75,6 +75,25 @@ class TagBinding:
 # expired_at so active_only queries stop returning it.
 BINDING_STATUSES = ("proposed", "approved", "rejected", "expired")
 
+
+def build_approved_tag_lookup(bindings):
+    """Build a pure, fail-closed lookup for active approved tag bindings.
+
+    The returned callable has the ``ResolutionInterpreter.set_tag_source``
+    shape: ``lookup(entity_id, tag) -> bool``. Multiple approved values may
+    coexist for one entity; no single-valued assumption is made.
+    """
+    approved = set()
+    for binding in bindings:
+        get = binding.get if isinstance(binding, dict) else lambda key, default=None: getattr(binding, key, default)
+        if get("status") != "approved" or get("expired_at") is not None:
+            continue
+        entity_id = get("source_identity")
+        tag = get("normalized_value")
+        if entity_id is not None and tag is not None:
+            approved.add((str(entity_id), str(tag)))
+    return lambda entity_id, tag: (str(entity_id), str(tag)) in approved
+
 ALLOWED_TRANSITIONS = {
     "proposed": {"approved", "rejected", "expired"},
     "approved": {"expired"},

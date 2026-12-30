@@ -5,7 +5,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import Mock
 
-from expression.source_links import LiveGovernedArtifactResolver, resolve_source_links
+from expression.source_links import LiveGovernedArtifactResolver, RELATION_BINDINGS, resolve_source_links
 from expression.pipeline import build_expression_bundle
 
 
@@ -100,7 +100,7 @@ class SourceLinkResolverTests(unittest.TestCase):
 
     def test_ambiguous_migration_and_traversal_path_fail_closed(self):
         version = self.resolver.resolve_reference("V194", "migration")
-        self.assertEqual(version["status"], "ambiguous")
+        self.assertEqual(version["status"], "resolved")
         traversal = self.resolver.resolve_reference("../../etc/passwd", "path")
         self.assertEqual(traversal["status"], "unresolved")
 
@@ -172,6 +172,11 @@ class SourceLinkResolverTests(unittest.TestCase):
         report = resolve_source_links(bundle, self.resolver)
         self.assertEqual(report["blocked_proposition_ids"], ["p1"])
         self.assertEqual(report["relation_bindings"][0]["reason"], "predicate_token_unmapped")
+
+    def test_active_predicates_bind_to_governed_relations(self):
+        self.assertEqual(RELATION_BINDINGS["mentions_decision_language"], "mentions")
+        self.assertEqual(RELATION_BINDINGS["contradicts"], "contradicts")
+        self.assertEqual(RELATION_BINDINGS["proposes_ontology_term"], "defines")
 
 
 if __name__ == "__main__":

@@ -229,14 +229,33 @@ async def bind_projected_tags_to_governed(
 
     # Get all active governed tags for matching
     governed_tags = await binding_port.list_governed_tags(active_only=True)
-    governed_by_normalized = {tag.normalized_name: tag for tag in governed_tags}
+    governed_by_normalized: dict[str, Any] = {}
+    governed_by_axis_value: dict[tuple[str, str], Any] = {}
+    by_id = {str(tag.id): tag for tag in governed_tags}
+    for tag in governed_tags:
+        prior = governed_by_normalized.get(tag.normalized_name)
+        governed_by_normalized[tag.normalized_name] = tag if prior is None else None
+    for tag in governed_tags:
+        if getattr(tag, "member_kind", None) != "value":
+            continue
+        parent = by_id.get(str(getattr(tag, "parent_id", "")))
+        if parent is not None:
+            governed_by_axis_value[(parent.normalized_name, tag.normalized_name)] = tag
 
     bindings: list[dict[str, Any]] = []
     summary = {"proposed": 0, "approved": 0, "rejected": 0, "unmatched": 0, "error": 0}
 
     for obs in observations:
         normalized = obs.get("normalized_value")
-        governed_tag = governed_by_normalized.get(normalized) if normalized else None
+        axis = _normalize_tag(obs.get("key") or obs.get("namespace") or "")
+        governed_tag = (
+            governed_by_axis_value.get((axis, normalized))
+            if axis and normalized else None
+        )
+        if governed_tag is None and normalized:
+            # Legacy projections did not carry an axis. Preserve their
+            # normalized-value matching, but only when that value is unique.
+            governed_tag = governed_by_normalized.get(normalized)
         if governed_tag is None:
             summary["unmatched"] += 1
             continue

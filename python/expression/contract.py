@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from .boundary import assert_boundary
-from .taxonomy import EXPLICIT_KINDS, expected_observation_contract
+from .taxonomy import ACTIVE_PREDICATES, EXPLICIT_KINDS, VALID_MODALITIES, expected_observation_contract
 
 CONTRACT_REVISION = "expression-v0.1"
 CONTRACT_FINGERPRINT_VERSION = 1
@@ -37,6 +37,7 @@ def contract_manifest() -> dict[str, Any]:
         "observation_storage": "staging",
         "observation_regenerable": True,
         "active_observation_kinds": sorted(EXPLICIT_KINDS),
+        "active_predicates": sorted(ACTIVE_PREDICATES),
         "active_candidate_link_statuses": sorted(ACTIVE_CANDIDATE_LINK_STATUSES),
         "candidate_predicate_status": "unresolved",
         "aspects_boundary": {
@@ -70,6 +71,8 @@ def _normalize_observation(observation: dict[str, Any]) -> dict[str, Any]:
     errors = expected_observation_contract(observation)
     if errors:
         raise ValueError("invalid Expression observation: " + "; ".join(errors))
+    if "modality" in observation and observation["modality"] not in VALID_MODALITIES:
+        raise ValueError(f"invalid Expression observation modality: {observation['modality']!r}")
     result = {
         "observation_id": observation["observation_id"],
         "kind": observation["kind"],
@@ -109,10 +112,13 @@ def _normalize_link(link: dict[str, Any]) -> dict[str, Any]:
 def _normalize_proposition(proposition: dict[str, Any]) -> dict[str, Any]:
     if proposition.get("status") != "candidate":
         raise ValueError("Expression v0.1 only carries candidate propositions")
-    if proposition.get("predicate") != "mentions_decision_language":
+    if proposition.get("predicate") not in ACTIVE_PREDICATES:
         raise ValueError("Expression v0.1 predicate token is not in the active taxonomy")
     if proposition.get("governed_relation_id"):
         raise ValueError("Expression cannot claim a governed relation")
+    modality = proposition.get("modality")
+    if modality not in VALID_MODALITIES:
+        raise ValueError(f"invalid Expression proposition modality: {modality!r}")
     return {
         "proposition_id": proposition["proposition_id"],
         "subject_ref": proposition["subject_ref"],
@@ -120,7 +126,7 @@ def _normalize_proposition(proposition: dict[str, Any]) -> dict[str, Any]:
         "predicate_status": "unresolved",
         "object_ref": proposition.get("object_ref"),
         "source_observation_ids": list(proposition.get("source_observation_ids", [])),
-        "modality": proposition["modality"],
+        "modality": modality,
         "status": "candidate",
         "required_read_set": proposition.get("required_read_set"),
     }

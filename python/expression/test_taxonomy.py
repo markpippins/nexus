@@ -26,8 +26,8 @@ class ExpressionTaxonomyTests(unittest.TestCase):
         self.assertTrue(kinds.issubset(EXPLICIT_KINDS))
 
     def test_unsupported_kind_is_rejected_by_contract(self):
-        errors = expected_observation_contract({"kind": "entity_mention", "value": "Foo"})
-        self.assertEqual(errors, ["unsupported observation kind: 'entity_mention'"])
+        errors = expected_observation_contract({"kind": "not_a_kind", "value": "Foo"})
+        self.assertEqual(errors, ["unsupported observation kind: 'not_a_kind'"])
 
     def test_misdispositioned_observation_reports_contract_error(self):
         errors = expected_observation_contract(

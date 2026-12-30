@@ -97,6 +97,22 @@ class LifecycleMachineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_binding_transition("", "approved")
 
+
+class ApprovedTagLookupTests(unittest.TestCase):
+    def test_only_active_approved_bindings_are_visible(self):
+        from aspects.binding_port import build_approved_tag_lookup
+        lookup = build_approved_tag_lookup([
+            {"source_identity": "span-1", "normalized_value": "distinction", "status": "approved", "expired_at": None},
+            {"source_identity": "span-1", "normalized_value": "bridge", "status": "approved", "expired_at": None},
+            {"source_identity": "span-1", "normalized_value": "hypothesis", "status": "proposed", "expired_at": None},
+            {"source_identity": "span-1", "normalized_value": "latent-condition", "status": "approved", "expired_at": datetime.now(timezone.utc)},
+        ])
+        self.assertTrue(lookup("span-1", "distinction"))
+        self.assertTrue(lookup("span-1", "bridge"))
+        self.assertFalse(lookup("span-1", "hypothesis"))
+        self.assertFalse(lookup("span-1", "latent-condition"))
+        self.assertFalse(lookup("span-2", "distinction"))
+
     def test_expired_is_terminal_in_table(self):
         self.assertEqual(ALLOWED_TRANSITIONS["expired"], set())
 
