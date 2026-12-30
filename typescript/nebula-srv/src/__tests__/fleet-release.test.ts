@@ -80,6 +80,8 @@ class FakeFleetDb {
   receipts: ReceiptRow[] = [];
   migrations = new Set<string>(['V246__deploy_release_control_plane']);
   topology: Array<{ host: string; service: string; wave: number; unit_name: string | null }> = [];
+  serviceEndpoints: Array<{ host: string; instance: string; unit: string; status: string }> = [];
+  lastServiceSpecsSql: string = '';
   drain = { harness: 0, attempts: 0, activeLeases: 0, staleLeases: 0, failError: null as string | null };
   nextError: any = null;
   private tick = 0;
@@ -381,14 +383,29 @@ class FakeFleetDb {
       };
     }
     if (s.includes('FROM deploy.service_specs ss')) {
+      this.lastServiceSpecsSql = s;
       const [serviceParam, waveParam, enabledParam, hostParam] = values;
       let rows = [...this.specs];
       if (serviceParam !== null) rows = rows.filter((x) => x.service_name === serviceParam);
       if (waveParam !== null) rows = rows.filter((x) => x.wave === Number(waveParam));
       if (enabledParam !== null) rows = rows.filter((x) => x.enabled === Boolean(enabledParam));
       if (hostParam !== null) {
-        const hostSvcs = new Set(this.topology.filter((t) => t.host === hostParam).map((t) => t.service));
-        rows = rows.filter((x) => hostSvcs.has(x.service_name));
+        if (this.serviceEndpoints.length > 0) {
+          rows = rows.filter((sp) =>
+            this.serviceEndpoints.some(
+              (ep) =>
+                ep.host === hostParam &&
+                ep.status !== 'RETIRED' &&
+                (ep.instance === sp.service_name ||
+                  ep.unit === sp.service_name ||
+                  (sp.unit_name !== null &&
+                    (ep.unit === sp.unit_name || ep.unit === sp.unit_name.replace(/\.service$/, '')))),
+            ),
+          );
+        } else {
+          const hostSvcs = new Set(this.topology.filter((t) => t.host === hostParam).map((t) => t.service));
+          rows = rows.filter((x) => hostSvcs.has(x.service_name));
+        }
       }
       rows.sort((a, b) => a.wave - b.wave || a.service_name.localeCompare(b.service_name));
       return { rows };
@@ -763,6 +780,22 @@ describe('Fleet Release Control Plane (/api/fleet/*)', () => {
     const list = await reqJson('GET', '/fleet/service-specs?service=nebula-srv&wave=2&enabled=true&host=titanium');
     expect(list.status).toBe(200);
     expect(list.body.total).toBe(1);
+
+    // V248 endpoint join: matches bare unit names (without .service) and excludes RETIRED rows
+    expect(db.lastServiceSpecsSql).toContain("ep.status <> 'RETIRED'");
+    expect(db.lastServiceSpecsSql).toContain('ep.unit = ss.service_name');
+    expect(db.lastServiceSpecsSql).toContain("regexp_replace(ss.unit_name, '\\.service$', '')");
+
+    await reqJson('PUT', '/fleet/service-specs/assembly-srv', { wave: 1, unitName: 'assembly-srv.service' });
+    await reqJson('PUT', '/fleet/service-specs/retired-srv', { wave: 1, unitName: 'retired-srv.service' });
+    db.serviceEndpoints = [
+      { host: 'cesium', instance: 'primary', unit: 'assembly-srv', status: 'ACTIVE' },
+      { host: 'cesium', instance: 'primary', unit: 'retired-srv', status: 'RETIRED' },
+    ];
+    const bareMatch = await reqJson('GET', '/fleet/service-specs?host=cesium');
+    expect(bareMatch.status).toBe(200);
+    expect(bareMatch.body.items.map((x: any) => x.serviceName)).toEqual(['assembly-srv']);
+    db.serviceEndpoints = [];
   });
 
   it('appends single and batch receipts idempotently, filters receipts, and computes composite release-status', async () => {

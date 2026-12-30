@@ -1,0 +1,16 @@
+# Source of truth for ~/.config/systemd/user/fleet-release.timer
+#
+# Polls the Nexus fleet release control plane every 5 minutes with a 30s
+# randomized jitter so fleet hosts stagger reconciliation bursts.
+# Persistent=true ensures a missed tick runs once on wake.
+[Unit]
+Description=Every-5-minute Nexus fleet release reconciliation timer
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30s
+Persistent=true
+Unit=fleet-release.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,32 @@
+# Source of truth for ~/.config/systemd/user/fleet-release.service
+#
+# Deploy (operator action; installed copy is what systemd reads):
+#   cp bin/fleet-release.service ~/.config/systemd/user/
+#   cp bin/fleet-release.timer   ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now fleet-release.timer
+#
+# Pull-based host reconciler for the Nexus fleet release control plane
+# (Plan #8261681). Replaces deploy-pin-drift-alarm.{service,timer} and its
+# watchdog by polling nebula-srv (/api/fleet/release-status +
+# /api/fleet/service-specs) and reconciling waves 0 -> 3 with receipts and
+# halt-on-failure circuit breakers.
+#
+# NEVER add OnFailure= to this unit. Non-zero exit codes 2/3/4 are structured
+# verdicts (reconcile failed/halted, lock busy, release halted), not unit-start
+# crashes. Wiring OnFailure= here repeats the #1208 trap where every verdict
+# triggers a start-failure handler; inspect the journal and deploy.receipts
+# instead.
+# VERDICT-EXIT: 2 = reconcile failed/halted, 3 = lock busy, 4 = release halted. Do not add OnFailure=.
+[Unit]
+# No OnFailure= here, on purpose — see the note above.
+Description=Nexus fleet release host reconciler (Plan #8261681)
+Documentation=file:///home/codex/dev/nexus/bin/nexus-reconcile-host.py
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/codex/dev/nexus/bin/nexus-reconcile-host.py --scheduled --json
+TimeoutStartSec=2400
+SyslogIdentifier=nexus-fleet-release
+SuccessExitStatus=0 3 4

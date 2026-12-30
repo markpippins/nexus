@@ -7,7 +7,7 @@
     {
       "name": "nexus-core",
       "default_port": 8092,
-      "description": "read-only JVM projection monolith (Spring Boot) \u2014 docker/nexus-core compose; actuator health",
+      "description": "read-only JVM projection monolith (Spring Boot) — docker/nexus-core compose; actuator health",
       "framework": "Spring Boot",
       "service_type": "REST API"
     }
@@ -16,7 +16,7 @@
     {
       "hostname": "titanium",
       "environment": "Production",
-      "description": "primary nexus host \u2014 canonical PG, all core services, operator workstation (x86)",
+      "description": "reference workstation (x86) — resolved .120 IP collision with deuterium",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
@@ -27,20 +27,22 @@
         "nebula-mcp",
         "wind-srv",
         "role-memory-srv"
-      ]
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "vanadium",
       "environment": "Production",
-      "description": "lab node (pi4) \u2014 sonar runner, CI backup target, PG replication target; calendar emitter",
+      "description": "strictly CI/CD server (Jenkins, SonarQube, ballerina — relieved of PG backup duty on 2026-12-23)",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [],
+      "status": "ACTIVE"
     },
     {
       "hostname": "osmium",
       "environment": "Production",
-      "description": "ansible control node (Orange Pi Zero, armv7) \u2014 fleet inventory source of truth ~/devops/ansible; calendar emitter",
+      "description": "ansible control node (Orange Pi Zero, armv7) — fleet inventory source of truth ~/devops/ansible; calendar emitter",
       "os": "Linux",
       "server_type": "Physical",
       "services": []
@@ -48,15 +50,15 @@
     {
       "hostname": "rubidium",
       "environment": "Development",
-      "description": "pi3 \u2014 powered down (fleet consolidation in progress)",
+      "description": "pi3 — powered down (fleet consolidation in progress)",
       "os": "Linux",
       "server_type": "Physical",
       "services": []
     },
     {
       "hostname": "iridium",
-      "environment": "Development",
-      "description": "pi4 \u2014 PostgreSQL nexus DB (:5432), legacy TS/Express UI tier docker compose (9 servers: wind, tackle, kernel, peb, cascade, harness, execution, prompt-sync, role-memory), plus dev services (portainer, omni-tools, super-productivity, Ollama, code-server, Cockpit, VNC/RDP)",
+      "environment": "Production",
+      "description": "Primary PG 17.12 host (:5432) + control plane",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
@@ -75,8 +77,8 @@
     },
     {
       "hostname": "barium",
-      "environment": "Development",
-      "description": "pi4 \u2014 standby lab node (pi4) \u2014 CI/backup/PG replication target; calendar emitter",
+      "environment": "Production",
+      "description": "wired eth0, dedicated PG 17 streaming standby + nightly backup target (R9, since 2026-12-23)",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
@@ -86,19 +88,20 @@
     },
     {
       "hostname": "thallium",
-      "environment": "Development",
-      "description": "pi4 \u2014 JVM nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats; pg/mongo/redis stopped",
+      "environment": "Production",
+      "description": "JVM & NATS tier — nexus-core :8092 (Spring Boot, DB on iridium:5432) + local atomic-nats",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
         "nexus-core",
         "nats"
-      ]
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "deuterium",
-      "environment": "Development",
-      "description": "pi4 \u2014 moleculer canary twins (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis containers; DB on iridium:5432",
+      "environment": "Production",
+      "description": "Moleculer twin services tier (:41xx/:44xx/:45xx) + local NATS/Mongo/Redis; DB on iridium:5432",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
@@ -107,20 +110,29 @@
         "mongo",
         "nats",
         "redis"
-      ]
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "cesium",
-      "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "environment": "Production",
+      "description": "TypeScript services + Operator UIs tier",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "nebula-srv",
+        "assembly-srv",
+        "tackle-srv",
+        "conduit-srv",
+        "throttler-ui",
+        "nexus-console"
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "lithium",
-      "environment": "Development",
-      "description": "pi4 \u2014 python services: peb-kernel :8098, substance :3115, tts-daemon :8600, wrp-bridge-daemon, cascade admission subscriber + write-queue reconciler; local NATS/Redis; DB on iridium:5432",
+      "environment": "Production",
+      "description": "Timeclock, wrp-bridge, GitHub Actions Sonar runner, python services; DB on iridium:5432",
       "os": "Linux",
       "server_type": "Physical",
       "services": [
@@ -132,20 +144,24 @@
         "write-queue-reconciler",
         "nats",
         "redis"
-      ]
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "radium",
-      "environment": "Development",
-      "description": "pi4 \u2014 powered down (fleet consolidation in progress)",
+      "environment": "Production",
+      "description": "Ollama inference host (:11434)",
       "os": "Linux",
       "server_type": "Physical",
-      "services": []
+      "services": [
+        "ollama"
+      ],
+      "status": "ACTIVE"
     },
     {
       "hostname": "sodium",
       "environment": "Development",
-      "description": "nano \u2014 powered down (fleet consolidation in progress)",
+      "description": "nano — powered down (fleet consolidation in progress)",
       "os": "Linux",
       "server_type": "Physical",
       "services": []
@@ -153,7 +169,7 @@
     {
       "hostname": "thorium",
       "environment": "Development",
-      "description": "c4 \u2014 powered down (fleet consolidation in progress)",
+      "description": "c4 — powered down (fleet consolidation in progress)",
       "os": "Linux",
       "server_type": "Physical",
       "services": []
@@ -161,7 +177,7 @@
     {
       "hostname": "entropy",
       "environment": "Development",
-      "description": "reserve node \u2014 containerized python services under evaluation (no routable address verified yet \u2014 sync reports it unaddressable until the manifest states one)",
+      "description": "reserve node — containerized python services under evaluation (no routable address verified yet — sync reports it unaddressable until the manifest states one)",
       "os": "Linux",
       "server_type": "Physical",
       "services": []
