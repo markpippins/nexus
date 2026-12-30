@@ -46,6 +46,10 @@ def main():
         help="Report what would be processed without making LLM calls or DB writes"
     )
     parser.add_argument(
+        "--asset-kinds", action="append", default=None,
+        help="Asset kinds to process (comma-separated; repeatable; default: plan,implementation_plan,session_log)",
+    )
+    parser.add_argument(
         "--verbose", "-v", action="store_true",
         help="Verbose logging"
     )
@@ -64,6 +68,7 @@ def main():
         limit=args.limit,
         role=args.role,
         dry_run=args.dry_run,
+        asset_kinds=tuple(kind for value in (args.asset_kinds or []) for kind in value.split(",") if kind),
     )
 
     _log.info("=== Epistemologist complete ===")

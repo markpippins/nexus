@@ -25,7 +25,7 @@ _log = logging.getLogger("epistemologist.db")
 
 _DSN = os.environ.get(
     "EPISTEMOLOGIST_PG_DSN",
-    os.environ.get("CONDUIT_PG_DSN", "postgresql://pguser:pgpass@localhost:5432/nexus"),
+    os.environ.get("CONDUIT_PG_DSN", ""),
 )
 
 # ── Root for resolving relative raw_location paths ──────────────────
@@ -94,6 +94,7 @@ _AUDIT_KINDS = ("plan", "implementation_plan", "session_log")
 def fetch_source_observations(
     limit: int = 50,
     offset: int = 0,
+    asset_kinds: Optional[tuple[str, ...]] = None,
 ) -> list[dict]:
     """
     Fetch source_observations that haven't been processed by the Epistemologist
@@ -124,7 +125,7 @@ def fetch_source_observations(
                 ORDER BY so.observed_at ASC NULLS LAST, so.id ASC
                 LIMIT %s OFFSET %s
                 """,
-                (list(_AUDIT_KINDS), limit, offset),
+                (list(asset_kinds or _AUDIT_KINDS), limit, offset),
             )
             return [dict(row) for row in cur.fetchall()]
 
@@ -317,7 +318,7 @@ def create_concept(name: str, description: str, is_proposal: bool = False) -> di
                 -- resolution.concept has a plain UNIQUE(name) (no partial
                 -- active-row index) — upsert on the name, refresh description.
                 ON CONFLICT (name)
-                DO UPDATE SET description = EXCLUDED.description
+                DO UPDATE SET description = COALESCE(NULLIF(resolution.concept.description, ''), EXCLUDED.description)
                 RETURNING id, name, description
                 """,
                 (concept_id, name, desc),
