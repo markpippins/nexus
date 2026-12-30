@@ -401,24 +401,26 @@ jobs:
             exit 1
           fi
 
-      - name: Generate expression and aspects coverage (pytest-cov → Cobertura XML)
+      - name: Generate expression and aspects coverage (Cobertura XML)
         if: steps.sonar-preflight.outputs.ready == 'true'
         # python/expression and python/aspects are product code in sonar.sources
-        # (plan 8261682 P1 unlocks); run their hermetic unit suites so Sonar
-        # measures real new-code coverage without needing asyncpg or live PG.
+        # (plan 8261682 P1 unlocks); run via `coverage run` from repo root so
+        # Cobertura emits a single <source> with unambiguous repo-relative paths.
+        env:
+          COVERAGE_FILE: coverage/.coverage-expression-aspects
         run: |
           mkdir -p coverage
-          PYTHONPATH=python python3 -m pytest \
+          rm -f "$COVERAGE_FILE"
+          PYTHONPATH=python python3 -m coverage run -m pytest \
             python/expression/test_contract.py \
             python/expression/test_taxonomy.py \
             python/expression/test_source_links.py \
             python/expression/test_solscript_adapter.py \
             python/expression/test_tag_adapter.py \
-            python/aspects/test_binding_port.py \
-            --cov=python/expression \
-            --cov=python/aspects \
-            --cov-report=xml:coverage/python-expression-aspects.xml \
-            --cov-report=term-missing -q
+            python/aspects/test_binding_port.py -q
+          python3 -m coverage xml \
+            --include='python/expression/*,python/aspects/*' \
+            -o coverage/python-expression-aspects.xml
           if [ ! -s coverage/python-expression-aspects.xml ]; then
             echo "::error::coverage/python-expression-aspects.xml missing or empty — Sonar would record no expression/aspects coverage"
             exit 1
