@@ -5697,9 +5697,16 @@ export function createRoutes(pool: Pool): Router {
       if (subsystemId) { clauses.push(`subsystem_id = $${i++}`); vals.push(subsystemId); }
       if (featureId) { clauses.push(`feature_id = $${i++}`); vals.push(featureId); }
       if (planRef) { clauses.push(`plan_ref = $${i++}`); vals.push(planRef); }
-      // Multi-tag support: ?tag=val, ?tag=a,b (comma-separated), or ?tag=a&tag=b (AND conjunction)
-      if (tag) {
-        const raw = Array.isArray(tag) ? tag as string[] : [tag as string];
+      // Multi-tag support: ?tag=val, ?tag=a,b (comma-separated), or ?tag=a&tag=b (AND conjunction).
+      // ?tags= is accepted as an alias for ?tag=: role docs and MCP clients
+      // (plan 8261683) send tags=, and the plural form was silently ignored,
+      // returning the unfiltered table. Both params merge into one AND set.
+      const tagsAlias = (req.query as any).tags;
+      if (tag || tagsAlias) {
+        const raw: string[] = [
+          ...(tag ? (Array.isArray(tag) ? (tag as string[]) : [tag as string]) : []),
+          ...(tagsAlias ? (Array.isArray(tagsAlias) ? tagsAlias : [tagsAlias]) : []),
+        ];
         // Flatten and split any comma-separated values
         const tagArr: string[] = [];
         for (const item of raw) {
