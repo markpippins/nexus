@@ -157,7 +157,11 @@ async function bestEffortCacheWrite(
   try {
     await r.set(key, payload);
   } catch (err: any) {
-    console.warn(`[memory-mcp] redis re-warm failed for ${key}:`, err?.message || err);
+    console.warn(
+      "[memory-mcp] redis re-warm failed for %s: %s",
+      key,
+      err?.message || String(err)
+    );
   }
 }
 
@@ -178,8 +182,9 @@ export async function getProceduresForRole(
     data = await r.get(IDX_KEY(role));
   } catch (err: any) {
     console.warn(
-      `[memory-mcp] redis get failed for ${IDX_KEY(role)}, falling back to PG:`,
-      err?.message || err
+      "[memory-mcp] redis get failed for %s, falling back to PG: %s",
+      IDX_KEY(role),
+      err?.message || String(err)
     );
   }
   if (data) {
@@ -210,8 +215,9 @@ export async function getProcedureBySlug(
     data = await r.get(PROC_KEY(slug));
   } catch (err: any) {
     console.warn(
-      `[memory-mcp] redis get failed for ${PROC_KEY(slug)}, falling back to PG:`,
-      err?.message || err
+      "[memory-mcp] redis get failed for %s, falling back to PG: %s",
+      PROC_KEY(slug),
+      err?.message || String(err)
     );
   }
   if (data) {
