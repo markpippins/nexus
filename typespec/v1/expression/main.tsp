@@ -358,7 +358,9 @@ model CanonicalCandidateLink {
 model CanonicalPropositionCandidate {
   proposition_id: string;
   subject_ref: string;
-  predicate: "mentions_decision_language";
+  predicate: "mentions_decision_language" | "mentions_claim" | "mentions_entity" |
+    "mentions_relation" | "mentions_decision" | "contradicts" |
+    "proposes_ontology_term" | "mentions_ontology_term_candidate";
   predicate_status: "unresolved";
   object_ref?: string;
   source_observation_ids: string[];
@@ -374,6 +376,7 @@ model ExpressionContractManifest {
   observation_storage: "staging";
   observation_regenerable: true;
   active_observation_kinds: string[];
+  active_predicates: string[];
   active_candidate_link_statuses: string[];
   candidate_predicate_status: "unresolved";
   aspects_boundary: Record<unknown>;

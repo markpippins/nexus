@@ -25,12 +25,20 @@ from typing import Any, Callable
 
 from .evaluator import evaluate_bundle, replay_evaluation
 
+
 # Make python/SOLScript importable when the workspace layout is present.
 _SOLSCRIPT_ROOT = Path(__file__).resolve().parents[1] / "SOLScript"
 if (_SOLSCRIPT_ROOT / "solscript" / "interpreter.py").exists():
     _solscript_path = str(_SOLSCRIPT_ROOT)
     if _solscript_path not in sys.path:
         sys.path.insert(0, _solscript_path)
+
+# Optional framing support. Importing the adapter remains safe when callers
+# only use the historical evaluation functions.
+from solscript.epistemic import (  # noqa: E402
+    register_epistemic_standing_dimension as register_epistemic_standing,
+    project_standing_to_v158_assertion,
+)
 
 INTERPRETER_REVISION = "solscript-resolution-interpreter-v33-e84"
 

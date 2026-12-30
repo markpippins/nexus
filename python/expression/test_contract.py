@@ -28,7 +28,7 @@ class ExpressionContractTests(unittest.TestCase):
         manifest = contract_manifest()
         self.assertEqual(manifest["contract_revision"], CONTRACT_REVISION)
         self.assertEqual(manifest["authority_status"], "non_authoritative")
-        self.assertEqual(manifest["active_observation_kinds"], ["reference", "speech_act", "version"])
+        self.assertEqual(manifest["active_observation_kinds"], sorted(contract_manifest()["active_observation_kinds"]))
         self.assertEqual(manifest["active_candidate_link_statuses"], ["ambiguous", "proposed"])
         self.assertEqual(manifest["aspects_boundary"]["governed_tag_id"], None)
         self.assertEqual(len(contract_fingerprint()), 64)

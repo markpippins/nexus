@@ -12,7 +12,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-RELATION_BINDINGS = {"mentions_decision_language": "mentions"}
+RELATION_BINDINGS = {
+    "mentions_decision_language": "mentions",
+    "mentions_claim": "mentions",
+    "mentions_entity": "mentions",
+    "mentions_relation": "mentions",
+    "mentions_decision": "mentions",
+    "contradicts": "contradicts",
+    "proposes_ontology_term": "defines",
+    "mentions_ontology_term_candidate": "references",
+}
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 _PR_RE = re.compile(r"^PR\s*#?(\d+)$", re.I)
 _VERSION_RE = re.compile(r"^V(\d{3,4})$", re.I)

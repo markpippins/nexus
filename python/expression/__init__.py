@@ -31,13 +31,17 @@ from .pipeline import (
     segment_transcript,
 )
 from .taxonomy import (
+    ACTIVE_PREDICATES,
     EXPLICIT_KINDS,
+    VALID_MODALITIES,
     OBSERVATION_KIND_EXPECTATIONS,
     expected_observation_contract,
 )
 
 __all__ = [
     "EXPLICIT_KINDS",
+    "ACTIVE_PREDICATES",
+    "VALID_MODALITIES",
     "LiveGovernedArtifactResolver",
     "resolve_source_links",
     "OBSERVATION_KIND_EXPECTATIONS",
