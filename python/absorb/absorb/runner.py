@@ -28,6 +28,21 @@ STEP_ORDER = ["discover", "detect", "parse", "enrich", "segment", "compile-dockl
 # CLI per batch; per-document events carry it as correlation_id.
 BATCH: dict = {}
 
+SEGMENT_INSERT_SQL = """INSERT INTO absorb.segments
+   (document_id, seg_index, start_turn, end_turn, arc_type,
+    boundary_reason, heading, is_filler)
+   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"""
+
+
+def insert_segment(cursor, document_id: str, segment_row: dict) -> None:
+    """Insert one segment using a DB-API cursor (handy for hermetic callers)."""
+    cursor.execute(
+        SEGMENT_INSERT_SQL,
+        (document_id, segment_row["segment_index"], segment_row["start_turn"],
+         segment_row["end_turn"], "discourse-arc", segment_row["boundary_reason"],
+         segment_row["heading"], segment_row.get("is_filler", [])),
+    )
+
 
 # ── Profile load / registration ──────────────────────────────────────
 
@@ -308,12 +323,10 @@ def process_document(prof: dict, file_info: dict, repo_root: Path, *,
                          t.get("ts") or doc["metadata"].get("created_at")))
                 for sg in segs:
                     pg_execute(
-                        """INSERT INTO absorb.segments
-                           (document_id, seg_index, start_turn, end_turn, arc_type,
-                            boundary_reason, heading)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                        SEGMENT_INSERT_SQL,
                         (document_id, sg["segment_index"], sg["start_turn"], sg["end_turn"],
-                         "discourse-arc", sg["boundary_reason"], sg["heading"]))
+                         "discourse-arc", sg["boundary_reason"], sg["heading"],
+                         sg.get("is_filler", [])))
         pg_execute(
             "UPDATE absorb.runs SET document_id=%s WHERE id=%s", (document_id, rid))
         summary.update({"turns": len(doc["turns"]), "segments": len(segs),

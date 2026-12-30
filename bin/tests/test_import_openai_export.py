@@ -135,6 +135,37 @@ class TestOfficialExportParsing(unittest.TestCase):
             self.assertEqual(dock["metadata"]["absorb_profile_id"], "openai-export-json")
             self.assertIn("## User", payload["sourceText"])
             self.assertEqual(len(payload["sourceHash"]), 64)
+            self.assertIn("pivot_from_title", dock["discourse_units"][0]["provenance"])
+
+    def test_injectable_absorb_and_segment_set_writers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _write_export(
+                Path(tmp),
+                [_conversation("writer-id", "Writer Test", [
+                    _msg("user", "text", ["original topic"]),
+                    _msg("assistant", "text", ["answer"]),
+                    _msg("user", "text", ["switch to recipes"]),
+                ])],
+            )
+            apis = FakeApis(existing_harvests=[], existing_threads=[])
+            absorbs = []
+            sets = []
+            with mock.patch.object(importer, "_get_json", apis.get), \
+                 mock.patch.object(importer, "_post_json", apis.post), \
+                 mock.patch.object(importer, "_delete_url", apis.delete):
+                summary = importer.import_openai_export(
+                    str(root), apply=True, absorb_writer=lambda doc, payload, dock: absorbs.append(
+                        (doc, payload, dock)
+                    ), segment_set_writer=sets.append,
+                )
+            self.assertEqual(summary["imported"], 1)
+            self.assertEqual(len(absorbs), 1)
+            self.assertGreaterEqual(len(sets), 1)
+            self.assertEqual(sets[0]["members"], [])
+            self.assertEqual(sets[0]["metadata"]["conversation_id"], "writer-id")
+            self.assertIn("pivot_from_title", sets[0]["metadata"])
+            self.assertIn("title_overlap", sets[0]["metadata"])
+            self.assertIn("turn_range", sets[0]["metadata"])
 
 
 class FakeApis:
