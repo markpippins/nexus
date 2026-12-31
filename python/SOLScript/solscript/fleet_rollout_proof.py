@@ -630,7 +630,7 @@ def _is_exempt(host: str, service: str, frame: ProofFrame, policy: RolloutPolicy
     if valid_at_dt is None:
         return None
     for ex in policy.exemptions:
-        if ex.host == host and ex.service == service and ex.approved_by.strip():
+        if ex.host in (host, "*") and ex.service == service and ex.approved_by.strip():
             until_dt = parse_iso_timestamp(ex.valid_until)
             if until_dt is not None and until_dt > valid_at_dt:
                 return ex
@@ -698,6 +698,8 @@ def evaluate_nx04_wave(
             targets_by_service.setdefault(t.service, []).append(t)
 
     active_wave_targets: List[TopologyTargetRow] = []
+    missing_coverage_services: List[str] = []
+    exempt_ids: List[str] = []
     for spec in snapshot.service_specs:
         if not spec.enabled:
             excluded.append(f"disabled_spec:{spec.service_name}")
@@ -707,16 +709,23 @@ def evaluate_nx04_wave(
             continue
         endpoints = targets_by_service.get(spec.service_name, [])
         if not endpoints:
-            excluded.append(f"no_active_endpoint:{spec.service_name}")
+            if _is_exempt("*", spec.service_name, wave_frame, policy) is not None:
+                exempt_key = f"*/{spec.service_name}/*"
+                exempt_ids.append(exempt_key)
+                excluded.append(f"exempt:{exempt_key}")
+            else:
+                missing_coverage_services.append(spec.service_name)
             continue
         active_wave_targets.extend(endpoints)
 
     verified: List[str] = []
     adverse: List[str] = []
     unobserved: List[str] = []
-    exempt_ids: List[str] = []
     audits: List[OR03InstanceAudit] = []
     differences: List[str] = []
+
+    for missing_svc in missing_coverage_services:
+        unobserved.append(f"missing_target:{missing_svc}")
 
     for tgt in active_wave_targets:
         tkey = f"{tgt.host}/{tgt.service}/{tgt.instance}"
