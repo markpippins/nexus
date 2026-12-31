@@ -22,6 +22,7 @@ from .evidence_gate import (
     Verdict,
     build_conjunction_proposition,
     evaluate_evidence_gate,
+    parse_iso_timestamp,
 )
 from .interpreter import ResolutionInterpreter
 
@@ -59,6 +60,10 @@ _DEFAULT_RECORDED_AT = "1970-01-01T00:00:00+00:00"
 _OPEN_UNTIL = "infinity"
 
 
+ADVERSE_REVIEW_OUTCOMES = frozenset({"blocked", "rejected", "adverse_review"})
+SUPPORTED_OBLIGATION_WITNESSES = frozenset({"work_request_outcome", "signed_adverse_review_only"})
+
+
 @dataclass(frozen=True)
 class WorkRequestRow:
     id: str
@@ -67,6 +72,7 @@ class WorkRequestRow:
     valid_until: Optional[str] = _OPEN_UNTIL
     recorded_at: str = _DEFAULT_RECORDED_AT
     recorded_until: Optional[str] = _OPEN_UNTIL
+    created_by: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +97,7 @@ class WorkRequestClaimRow:
     valid_from: str = _DEFAULT_VALID_FROM
     valid_until: Optional[str] = _OPEN_UNTIL
     recorded_at: str = _DEFAULT_RECORDED_AT
+    role: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,10 @@ class AuthorizedObligation:
     trigger: str
     deadline: str
     admissible_witness: str
+    authorized_by: Optional[str] = None
+    target_parent_id: Optional[str] = None
+    target_child_id: Optional[str] = None
+    target_revision: Optional[str] = None
 
     def is_complete(self) -> bool:
         return all(
@@ -130,6 +141,7 @@ class FollowupSnapshot:
     claims: Tuple[WorkRequestClaimRow, ...] = ()
     outcomes: Tuple[WorkRequestOutcomeRow, ...] = ()
     reader_error: Optional[str] = None
+    authorized_obligation_ids: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,6 +174,8 @@ class OR01SuiteReport:
     parent_not_completed: Tuple[str, ...] = ()
     conflicting_attempts: Tuple[str, ...] = ()
     excluded_by_edge_type: Tuple[Tuple[str, int], ...] = ()
+    duty_reason: str = "no_authorized_obligation"
+    duty_receipt: Optional[ProofReceipt] = None
 
 
 @dataclass(frozen=True)
@@ -201,6 +215,7 @@ def _snapshot_to_dict(snapshot: FollowupSnapshot) -> Dict[str, Any]:
         "claims": [asdict(c) for c in snapshot.claims],
         "outcomes": [asdict(o) for o in snapshot.outcomes],
         "reader_error": snapshot.reader_error,
+        "authorized_obligation_ids": list(snapshot.authorized_obligation_ids),
     }
 
 
@@ -211,7 +226,101 @@ def _snapshot_from_dict(data: Dict[str, Any]) -> FollowupSnapshot:
         claims=tuple(WorkRequestClaimRow(**c) for c in data.get("claims", ())),
         outcomes=tuple(WorkRequestOutcomeRow(**o) for o in data.get("outcomes", ())),
         reader_error=data.get("reader_error"),
+        authorized_obligation_ids=tuple(data.get("authorized_obligation_ids", ())),
     )
+
+
+def _obligation_from_dict(data: Optional[Dict[str, Any]]) -> Optional[AuthorizedObligation]:
+    if data is None:
+        return None
+    return AuthorizedObligation(**data)
+
+
+def _evaluate_duty_discharge(
+    obligation: Optional[AuthorizedObligation],
+    *,
+    authorized_obligation_ids: Sequence[str],
+    scoped_rows: Sequence[
+        Tuple[
+            FollowupEdgeAudit,
+            WorkRequestRow,
+            WorkRequestRow,
+            Optional[WorkRequestClaimRow],
+            Optional[WorkRequestOutcomeRow],
+        ]
+    ],
+) -> Tuple[Verdict, str]:
+    """Evaluate duty discharge independently from follow-up causation (fail-closed)."""
+    if obligation is None:
+        return Verdict.UNDETERMINED, "no_authorized_obligation"
+    if not obligation.is_complete():
+        return Verdict.UNDETERMINED, "incomplete_obligation_definition"
+
+    deadline_dt = parse_iso_timestamp(obligation.deadline)
+    if deadline_dt is None:
+        return Verdict.UNDETERMINED, "invalid_deadline_timestamp"
+
+    has_registry = len(authorized_obligation_ids) > 0
+    if has_registry and obligation.obligation_id not in authorized_obligation_ids:
+        return Verdict.UNDETERMINED, "obligation_not_in_authority_registry"
+    if not has_registry and not (obligation.authorized_by and obligation.authorized_by.strip()):
+        return Verdict.UNDETERMINED, "obligation_authority_unverified"
+
+    if obligation.admissible_witness not in SUPPORTED_OBLIGATION_WITNESSES:
+        return Verdict.UNDETERMINED, "unrecognized_admissible_witness"
+
+    # Scope audited causal edges to optional target parent/child filters
+    filtered = [
+        row
+        for row in scoped_rows
+        if (obligation.target_parent_id is None or row[1].id == obligation.target_parent_id)
+        and (obligation.target_child_id is None or row[2].id == obligation.target_child_id)
+    ]
+    if not filtered:
+        return Verdict.UNDETERMINED, "no_scoped_causal_edges"
+
+    for audit, parent, _child, claim, outcome in filtered:
+        valid_triggers = ("parent_completed", f"parent_completed:{parent.id}")
+        if obligation.trigger not in valid_triggers or parent.status != STATUS_COMPLETED:
+            return Verdict.UNDETERMINED, "trigger_scope_mismatch"
+
+        if parent.created_by is None or not parent.created_by.strip():
+            return Verdict.UNDETERMINED, "beneficiary_unwitnessed"
+        if parent.created_by != obligation.beneficiary:
+            return Verdict.REFUTED, "beneficiary_mismatch"
+
+        if claim is None or claim.role is None or not claim.role.strip():
+            return Verdict.UNDETERMINED, "obligor_unwitnessed"
+        if claim.role != obligation.obligor:
+            return Verdict.REFUTED, "obligor_mismatch"
+
+        if obligation.target_revision is not None and claim.revision_id != obligation.target_revision:
+            return Verdict.UNDETERMINED, "target_revision_mismatch"
+
+        if outcome is None:
+            return Verdict.UNDETERMINED, "missing_outcome_witness"
+        outcome_dt = parse_iso_timestamp(outcome.recorded_at)
+        if outcome_dt is None:
+            return Verdict.UNDETERMINED, "outcome_timestamp_missing"
+        if outcome_dt > deadline_dt:
+            return Verdict.REFUTED, "deadline_missed"
+
+        if obligation.admissible_witness == "work_request_outcome":
+            if audit.path_b_verdict == Verdict.CONFLICTING:
+                return Verdict.CONFLICTING, "conflicting_delivery_witness"
+            if audit.path_b_verdict == Verdict.REFUTED:
+                return Verdict.REFUTED, "delivery_not_witnessed"
+            if audit.path_b_verdict != Verdict.SUPPORTED:
+                return Verdict.UNDETERMINED, "delivery_unwitnessed"
+        elif obligation.admissible_witness == "signed_adverse_review_only":
+            if not claim.job_id or outcome.job_id != claim.job_id:
+                return Verdict.UNDETERMINED, "review_job_mismatch"
+            if outcome.outcome not in ADVERSE_REVIEW_OUTCOMES:
+                return Verdict.REFUTED, "witness_incompatible_with_obligation"
+
+    if obligation.admissible_witness == "signed_adverse_review_only":
+        return Verdict.SUPPORTED, "adverse_review_duty_discharged"
+    return Verdict.SUPPORTED, "authorized_obligation_discharged"
 
 
 def _frame_from_dict(data: Dict[str, Any]) -> ProofFrame:
@@ -497,7 +606,11 @@ def evaluate_or01_followups(
     replay_matches: int = 1,
 ) -> OR01SuiteReport:
     """Run read-only dual-path OR-01 follow-up accounting and NX-03 proof check."""
-    frozen = {"frame": asdict(frame), "snapshot": _snapshot_to_dict(snapshot)}
+    frozen = {
+        "frame": asdict(frame),
+        "snapshot": _snapshot_to_dict(snapshot),
+        "authorized_obligation": asdict(authorized_obligation) if authorized_obligation is not None else None,
+    }
 
     if snapshot.reader_error:
         pop = PopulationWitness(0, (), (), (), False)
@@ -541,6 +654,15 @@ def evaluate_or01_followups(
     unresolved: List[str] = []
     excluded_counts: Dict[str, int] = {}
     audits: List[FollowupEdgeAudit] = []
+    scoped_duty_rows: List[
+        Tuple[
+            FollowupEdgeAudit,
+            WorkRequestRow,
+            WorkRequestRow,
+            Optional[WorkRequestClaimRow],
+            Optional[WorkRequestOutcomeRow],
+        ]
+    ] = []
     differences: List[str] = []
     all_refs: List[SourceRecordRef] = []
     categories: Dict[str, List[str]] = {
@@ -596,19 +718,19 @@ def evaluate_or01_followups(
             differences.append(diff)
 
         witness_key = f"{edge.id}|{child.id}|{claim.id if claim else ''}|{outcome.id if outcome else ''}"
-        audits.append(
-            FollowupEdgeAudit(
-                edge_id=edge.id,
-                parent_id=parent.id,
-                child_id=child.id,
-                path_a_verdict=path_a,
-                path_b_verdict=path_b,
-                category=category,
-                witness_key=witness_key,
-                key_difference=diff,
-                receipt=path_b_receipt,
-            )
+        audit_entry = FollowupEdgeAudit(
+            edge_id=edge.id,
+            parent_id=parent.id,
+            child_id=child.id,
+            path_a_verdict=path_a,
+            path_b_verdict=path_b,
+            category=category,
+            witness_key=witness_key,
+            key_difference=diff,
+            receipt=path_b_receipt,
         )
+        audits.append(audit_entry)
+        scoped_duty_rows.append((audit_entry, parent, child, claim, outcome))
 
     population = PopulationWitness(
         total_observed=len(valid_edges),
@@ -634,11 +756,12 @@ def evaluate_or01_followups(
         suite_verdict = Verdict.SUPPORTED
         suite_reason = "all_causal_followups_completed_and_witnessed"
 
-    # Duty discharge is strictly separate from causation.
-    if authorized_obligation is not None and authorized_obligation.is_complete():
-        duty_verdict = suite_verdict
-    else:
-        duty_verdict = Verdict.UNDETERMINED
+    # Duty discharge is strictly independent from causation and fail-closed.
+    duty_verdict, duty_reason = _evaluate_duty_discharge(
+        authorized_obligation,
+        authorized_obligation_ids=snapshot.authorized_obligation_ids,
+        scoped_rows=scoped_duty_rows,
+    )
 
     or01_receipt = ProofReceipt(
         spec_key=SPEC_OR01,
@@ -650,6 +773,18 @@ def evaluate_or01_followups(
         verdict=suite_verdict,
         reason=suite_reason,
         contrary_evidence=tuple(differences) + tuple(categories["conflicting_attempts"]),
+        frozen_inputs=frozen,
+    )
+    duty_receipt = ProofReceipt(
+        spec_key=f"{SPEC_OR01}:duty",
+        spec_revision=frame.spec_revision,
+        subject_id=authorized_obligation.obligation_id if authorized_obligation is not None else frame.subject_id,
+        frame=frame,
+        source_refs=tuple(all_refs),
+        population=population,
+        verdict=duty_verdict,
+        reason=duty_reason,
+        contrary_evidence=(duty_reason,) if duty_verdict in (Verdict.REFUTED, Verdict.CONFLICTING) else (),
         frozen_inputs=frozen,
     )
     nx03_receipt = _build_nx03_receipt(frame, population, differences, replay_matches, frozen)
@@ -670,22 +805,38 @@ def evaluate_or01_followups(
         parent_not_completed=tuple(categories["parent_not_completed"]),
         conflicting_attempts=tuple(categories["conflicting_attempts"]),
         excluded_by_edge_type=tuple(sorted(excluded_counts.items())),
+        duty_reason=duty_reason,
+        duty_receipt=duty_receipt,
     )
 
 
 def replay_frozen_receipt(receipt: ProofReceipt) -> ReplayVerification:
-    """Reconstruct frozen snapshot + frame from a receipt and execute twice."""
+    """Reconstruct frozen snapshot, frame, and obligation from receipt and run twice."""
     frozen = receipt.frozen_inputs or {}
     frame = _frame_from_dict(frozen["frame"])
     snapshot = _snapshot_from_dict(frozen["snapshot"])
-    first = evaluate_or01_followups(snapshot, frame)
-    second = evaluate_or01_followups(snapshot, frame)
+    obligation = _obligation_from_dict(frozen.get("authorized_obligation"))
+    first = evaluate_or01_followups(snapshot, frame, authorized_obligation=obligation)
+    second = evaluate_or01_followups(snapshot, frame, authorized_obligation=obligation)
     witness_keys_first = tuple(a.witness_key for a in first.audits)
     witness_keys_second = tuple(a.witness_key for a in second.audits)
+
+    is_duty_receipt = receipt.spec_key == f"{SPEC_OR01}:duty"
+    expected_digest_ok = (
+        first.duty_receipt is not None
+        and second.duty_receipt is not None
+        and first.duty_receipt.read_set_digest == second.duty_receipt.read_set_digest == receipt.read_set_digest
+        and first.duty_verdict == receipt.verdict
+    ) if is_duty_receipt else (
+        first.or01_receipt.read_set_digest == second.or01_receipt.read_set_digest == receipt.read_set_digest
+        and first.verdict == receipt.verdict
+    )
+
     matches = (
         first.verdict == second.verdict
-        and first.or01_receipt.read_set_digest == second.or01_receipt.read_set_digest
-        and first.or01_receipt.read_set_digest == receipt.read_set_digest
+        and first.duty_verdict == second.duty_verdict
+        and first.duty_reason == second.duty_reason
+        and expected_digest_ok
         and first.population == second.population
         and witness_keys_first == witness_keys_second
         and not first.key_differences
@@ -757,7 +908,7 @@ def load_or01_snapshot_from_dsn(dsn: str, frame: ProofFrame) -> FollowupSnapshot
 
             cur.execute(
                 """
-                SELECT id::text, business_status, valid_from, valid_until, recorded_on_dt, recorded_until_dt
+                SELECT id::text, business_status, valid_from, valid_until, recorded_on_dt, recorded_until_dt, created_by
                 FROM resolution.work_request
                 ORDER BY id
                 """
@@ -770,6 +921,7 @@ def load_or01_snapshot_from_dsn(dsn: str, frame: ProofFrame) -> FollowupSnapshot
                     valid_until=_iso(row[3]),
                     recorded_at=_iso(row[4]),
                     recorded_until=_iso(row[5]),
+                    created_by=row[6],
                 )
                 for row in cur.fetchall()
             )
@@ -797,7 +949,7 @@ def load_or01_snapshot_from_dsn(dsn: str, frame: ProofFrame) -> FollowupSnapshot
 
             cur.execute(
                 """
-                SELECT id::text, request_id::text, harness_job_id, state, claimed_at, revision_id::text
+                SELECT id::text, request_id::text, harness_job_id, state, claimed_at, revision_id::text, role
                 FROM resolution.work_request_claim
                 ORDER BY claimed_at, id
                 """
@@ -813,6 +965,7 @@ def load_or01_snapshot_from_dsn(dsn: str, frame: ProofFrame) -> FollowupSnapshot
                     valid_from=_iso(row[4]),
                     valid_until=_OPEN_UNTIL,
                     recorded_at=_iso(row[4]),
+                    role=row[6],
                 )
                 for row in cur.fetchall()
             )
