@@ -746,6 +746,29 @@ def evaluate_nx05_candidate(
         return NX05CandidateReport(candidate.candidate_id, dedup_key, False, {"witnessed": 0, "demonstrably_unmet": 0, "conflicting": 0, "unknown": 0}, (), (), False, {}, Verdict.EVALUATION_FAILURE, rec.verdict, rec, ())
 
     valid_at_dt = parse_iso_timestamp(cand_frame.valid_at)
+    cutoff_dt = parse_iso_timestamp(cand_frame.recorded_cutoff)
+    obs_dt = parse_iso_timestamp(candidate.observation.observed_at)
+    interp_recorded_dt = parse_iso_timestamp(candidate.interpretation.recorded_at)
+
+    obs_in_frame = (
+        obs_dt is not None
+        and valid_at_dt is not None
+        and cutoff_dt is not None
+        and obs_dt <= valid_at_dt
+        and obs_dt <= cutoff_dt
+    )
+    interp_in_frame = (
+        interp_recorded_dt is not None
+        and valid_at_dt is not None
+        and cutoff_dt is not None
+        and interp_recorded_dt <= valid_at_dt
+        and interp_recorded_dt <= cutoff_dt
+    )
+    obs_id_matches = (
+        bool(candidate.observation.id)
+        and bool(candidate.interpretation.observation_id)
+        and candidate.interpretation.observation_id == candidate.observation.id
+    )
     obs_expired = (
         candidate.observation.expired_at is not None
         and valid_at_dt is not None
@@ -754,6 +777,9 @@ def evaluate_nx05_candidate(
     hash_ok = (not candidate.observation.raw_hash) or (quote_res.get("source_hash") == candidate.observation.raw_hash)
     grounded = bool(
         quote_res.get("grounded")
+        and obs_id_matches
+        and obs_in_frame
+        and interp_in_frame
         and hash_ok
         and not obs_expired
         and not candidate.interpretation.retracted
@@ -816,8 +842,17 @@ def evaluate_nx05_candidate(
         elif crit.capability_row is not None:
             state = crit.capability_row.satisfaction_state
             if state == "satisfied":
-                obs_dt = parse_iso_timestamp(crit.capability_row.last_observed_at)
-                if obs_dt is not None and valid_at_dt is not None and (valid_at_dt - obs_dt).total_seconds() <= capability_ttl_days * 86400:
+                cap_obs_dt = parse_iso_timestamp(crit.capability_row.last_observed_at)
+                cap_in_frame = (
+                    cap_obs_dt is not None
+                    and valid_at_dt is not None
+                    and cutoff_dt is not None
+                    and cap_obs_dt <= valid_at_dt
+                    and cap_obs_dt <= cutoff_dt
+                )
+                if not cap_in_frame:
+                    label, reason = "unknown", "capability_evidence_outside_frame"
+                elif (valid_at_dt - cap_obs_dt).total_seconds() <= capability_ttl_days * 86400:
                     label, reason = "witnessed", "fresh_capability_satisfied"
                 else:
                     label, reason = "unknown", "capability_evidence_stale"

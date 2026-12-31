@@ -263,6 +263,74 @@ class IntentRealizationProofTests(unittest.TestCase):
         self.assertEqual(p_expire.invalidated_ids, ("cand-boot",))
         self.assertEqual(p_expire.unaffected_ids, ("cand-8261678",))
 
+    def test_nx05_architect_76eeb88c_source_binding_and_dual_time_boundaries(self) -> None:
+        """Regression test for Architect 76eeb88c NX-05 source/revision and time-boundary gaps."""
+        text = "a test of intent"
+        base = NX05CandidateInput(
+            "cand",
+            "a",
+            SourceObservationRow("obs", source_text_hash(text), text),
+            InterpretationRow("i", "obs", "test of intent", "x"),
+            (IdentityClaimRow("ic", "a", "canonical", "identity", "resolved", "architect"),),
+            (IntentCriterionCandidate("id", "criterion", independent_observation_state="demonstrably_unmet", evidence_ids=("probe",)),),
+        )
+        r_base = evaluate_nx05_candidate(base, self.frame)
+        self.assertTrue(r_base.grounded)
+        self.assertTrue(r_base.planner_eligible)
+
+        # 1. Mismatched interpretation.observation_id -> ungrounded & NOT planner_eligible
+        r_wrong_src = evaluate_nx05_candidate(
+            replace(base, interpretation=replace(base.interpretation, observation_id="other")),
+            self.frame,
+        )
+        self.assertFalse(r_wrong_src.grounded)
+        self.assertFalse(r_wrong_src.planner_eligible)
+        self.assertEqual(r_wrong_src.solscript_verdict, Verdict.UNDETERMINED)
+
+        # 2. Future observation.observed_at beyond frame.valid_at / recorded_cutoff -> ungrounded & NOT planner_eligible
+        r_future_obs = evaluate_nx05_candidate(
+            replace(base, observation=replace(base.observation, observed_at="2030-01-01T00:00:00+00:00")),
+            self.frame,
+        )
+        self.assertFalse(r_future_obs.grounded)
+        self.assertFalse(r_future_obs.planner_eligible)
+        self.assertEqual(r_future_obs.solscript_verdict, Verdict.UNDETERMINED)
+
+        # 3. Observation after valid_at even if before recorded_cutoff -> ungrounded & NOT planner_eligible
+        r_after_valid = evaluate_nx05_candidate(
+            replace(base, observation=replace(base.observation, observed_at="2026-12-30T20:00:00+00:00")),
+            self.frame,
+        )
+        self.assertFalse(r_after_valid.grounded)
+        self.assertFalse(r_after_valid.planner_eligible)
+
+        # 4. Future interpretation.recorded_at -> ungrounded & NOT planner_eligible
+        r_future_interp = evaluate_nx05_candidate(
+            replace(base, interpretation=replace(base.interpretation, recorded_at="2030-01-01T00:00:00+00:00")),
+            self.frame,
+        )
+        self.assertFalse(r_future_interp.grounded)
+        self.assertFalse(r_future_interp.planner_eligible)
+
+        # 5. Future capability provider PASS must NOT be classified witnessed
+        r_future_cap = evaluate_nx05_candidate(
+            replace(
+                base,
+                criteria=(
+                    IntentCriterionCandidate(
+                        "future",
+                        "c",
+                        capability_row=CapabilitySatisfactionRow("p", "x", "satisfied", "2030-01-01T00:00:00+00:00"),
+                    ),
+                ),
+            ),
+            self.frame,
+        )
+        self.assertEqual(r_future_cap.counts_by_class["witnessed"], 0)
+        self.assertEqual(r_future_cap.counts_by_class["unknown"], 1)
+        self.assertEqual(r_future_cap.criteria_classifications[0].reason, "capability_evidence_outside_frame")
+        self.assertFalse(r_future_cap.planner_eligible)
+
     def test_cli_snapshot_json_smoke_advisory(self) -> None:
         snap = self._passing_or02_snapshot()
         with tempfile.TemporaryDirectory() as td:
