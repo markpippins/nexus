@@ -16,6 +16,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import type { Server } from 'http';
+import crypto from 'crypto';
+import { Pool } from 'pg';
 import { createRoutes } from '../routes';
 import {
   claimIdPrefixOf,
@@ -413,88 +415,190 @@ describe('POST /api/work-requests/dispense', () => {
     expect(r1).toEqual(r2);
   });
 
-  it('isolates two simultaneous same-role sessions with different scopes and replays idempotently without extra charge', async () => {
+  it('isolates two simultaneous same-role sessions with different scopes and replays durably across cold cache and concurrency', async () => {
     clearDispenseIdempotencyCache();
     const LEASE_A = 'aaaa1111-1111-4111-8111-111111111111';
     const LEASE_B = 'bbbb2222-2222-4222-8222-222222222222';
     const leases: Record<string, any> = {
-      scopeA: { id: LEASE_A, role: 'engineer', scope: 'scopeA', channel: 'interactive', holder_session_id: 's1', status: 'ACTIVE', budget_units: 2, consumed_units: 0, expires_at: '2035-01-01T00:00:00Z' },
-      scopeB: { id: LEASE_B, role: 'engineer', scope: 'scopeB', channel: 'interactive', holder_session_id: 's2', status: 'ACTIVE', budget_units: 2, consumed_units: 0, expires_at: '2035-01-01T00:00:00Z' },
+      scopeA: { id: LEASE_A, role: 'engineer', scope: 'scopeA', channel: 'interactive', holder_session_id: 's1', status: 'ACTIVE', budget_units: 5, consumed_units: 0, expires_at: '2035-01-01T00:00:00Z' },
+      scopeB: { id: LEASE_B, role: 'engineer', scope: 'scopeB', channel: 'interactive', holder_session_id: 's2', status: 'ACTIVE', budget_units: 5, consumed_units: 0, expires_at: '2035-01-01T00:00:00Z' },
     };
+    const committedIdem = new Map<string, any>();
+    const inflightLocks = new Map<string, { promise: Promise<void>; unlock: () => void }>();
+    let claimCounter = 0;
     const txLog: string[] = [];
+
     const pool = {
       query: async () => ({ rows: [] }),
-      connect: async () => ({
-        query: async (sql: string, values: unknown[] = []) => {
-          if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
-            txLog.push(sql);
+      connect: async () => {
+        const txPending = new Map<string, any>();
+        const txOwnedLocks: string[] = [];
+        const releaseLocks = () => {
+          for (const k of txOwnedLocks.splice(0)) {
+            const lk = inflightLocks.get(k);
+            inflightLocks.delete(k);
+            lk?.unlock();
+          }
+        };
+        return {
+          query: async (sql: string, values: unknown[] = []) => {
+            if (sql === 'BEGIN') {
+              txLog.push(sql);
+              return { rows: [] };
+            }
+            if (sql === 'COMMIT') {
+              txLog.push(sql);
+              for (const [k, row] of txPending.entries()) committedIdem.set(k, row);
+              txPending.clear();
+              releaseLocks();
+              return { rows: [] };
+            }
+            if (sql === 'ROLLBACK') {
+              txLog.push(sql);
+              txPending.clear();
+              releaseLocks();
+              return { rows: [] };
+            }
+            if (sql.includes('INSERT INTO resolution.work_request_dispense_idempotency')) {
+              const key = String(values[0]);
+              while (inflightLocks.has(key)) {
+                await inflightLocks.get(key)!.promise;
+              }
+              if (committedIdem.has(key)) {
+                return { rows: [] };
+              }
+              let unlock!: () => void;
+              const promise = new Promise<void>((resolve) => { unlock = resolve; });
+              inflightLocks.set(key, { promise, unlock });
+              txOwnedLocks.push(key);
+              txPending.set(key, {
+                idempotency_key: key,
+                authority_fingerprint: values[1],
+                role: values[2],
+                scope: values[3],
+                channel: values[4],
+                holder_session_id: values[5],
+                campaign: values[6],
+                lease_id: values[7],
+                response_status: 0,
+                response_body: {},
+              });
+              return { rows: [{ idempotency_key: key }] };
+            }
+            if (sql.includes('FROM resolution.work_request_dispense_idempotency')) {
+              const key = String(values[0]);
+              const row = committedIdem.get(key);
+              return { rows: row ? [{ ...row }] : [] };
+            }
+            if (sql.includes('UPDATE resolution.work_request_dispense_idempotency')) {
+              const key = String(values[0]);
+              const row = txPending.get(key);
+              if (row) {
+                row.lease_id = values[1];
+                row.claim_id = values[2];
+                row.request_id = values[3];
+                row.response_status = values[4];
+                row.response_body = typeof values[5] === 'string' ? JSON.parse(values[5]) : values[5];
+              }
+              return { rows: [] };
+            }
+            if (sql.includes('FROM tackle.role_leases') && sql.includes('FOR UPDATE')) {
+              const scope = String(values[1]);
+              const row = leases[scope];
+              return { rows: row ? [{ ...row }] : [] };
+            }
+            if (sql.includes('work_request_claim_next')) {
+              claimCounter += 1;
+              return { rows: [sampleClaimRow({ claim_id: CLAIM_ID, title: `Claim #${claimCounter}` })] };
+            }
+            if (sql.includes('UPDATE tackle.role_leases') && sql.includes('consumed_units = consumed_units + 1')) {
+              const scope = String(values[2]);
+              leases[scope].consumed_units += 1;
+              return { rows: [{ ...leases[scope] }] };
+            }
+            if (sql.includes('work_request_claim_bind_job')) {
+              return { rows: [{ ok: true }] };
+            }
             return { rows: [] };
-          }
-          if (sql.includes('FROM tackle.role_leases') && sql.includes('FOR UPDATE')) {
-            const scope = String(values[1]);
-            const row = leases[scope];
-            return { rows: row ? [{ ...row }] : [] };
-          }
-          if (sql.includes('work_request_claim_next')) {
-            return { rows: [sampleClaimRow()] };
-          }
-          if (sql.includes('UPDATE tackle.role_leases') && sql.includes('consumed_units = consumed_units + 1')) {
-            const scope = String(values[2]);
-            leases[scope].consumed_units += 1;
-            return { rows: [{ ...leases[scope] }] };
-          }
-          if (sql.includes('work_request_claim_bind_job')) {
-            return { rows: [{ ok: true }] };
-          }
-          return { rows: [] };
-        },
-        release: () => { txLog.push('RELEASE'); },
-      }),
+          },
+          release: () => { txLog.push('RELEASE'); },
+        };
+      },
     };
 
-    const resA = await dispenseWorkRequest(pool as any, {
-      role: 'engineer',
-      scope: 'scopeA',
-      channel: 'interactive',
-      holderSessionId: 's1',
-      consumeRoleLease: true,
-      idempotencyKey: 'idem-scopeA-1',
-    });
-    expect(resA.status).toBe(200);
-    expect(resA.body.dispensed).toBe(true);
-    expect(resA.body.authorityReceipt.verdict).toBe('ADMIT');
-    expect(resA.body.authorityReceipt.before.consumed).toBe(0);
-    expect(resA.body.authorityReceipt.after.consumed).toBe(1);
+    // 1. Concurrent identical calls serialize on the durable PK lock -> 1 claim, 1 charge
+    const [c1, c2] = await Promise.all([
+      dispenseWorkRequest(pool as any, {
+        role: 'engineer',
+        scope: 'scopeA',
+        channel: 'interactive',
+        holderSessionId: 's1',
+        consumeRoleLease: true,
+        idempotencyKey: 'idem-scopeA-concurrent',
+      }),
+      dispenseWorkRequest(pool as any, {
+        role: 'engineer',
+        scope: 'scopeA',
+        channel: 'interactive',
+        holderSessionId: 's1',
+        consumeRoleLease: true,
+        idempotencyKey: 'idem-scopeA-concurrent',
+      }),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    expect(c1.body.dispensed).toBe(true);
+    expect(c2.body.dispensed).toBe(true);
+    expect(c1.body.claim.claimId).toBe(c2.body.claim.claimId);
+    expect([c1.body.authorityReceipt.replayed, c2.body.authorityReceipt.replayed].sort()).toEqual([false, true]);
+    expect(claimCounter).toBe(1);
     expect(leases.scopeA.consumed_units).toBe(1);
-    expect(leases.scopeB.consumed_units).toBe(0); // zero cross-scope charge!
+    expect(leases.scopeB.consumed_units).toBe(0);
     expect(txLog).toContain('BEGIN');
     expect(txLog).toContain('COMMIT');
 
-    // Replay with same idempotencyKey consumes no additional budget
+    // 2. Cold-cache / process-restart replay still consumes 0 additional budget and makes 0 new claims
+    clearDispenseIdempotencyCache();
     const replayA = await dispenseWorkRequest(pool as any, {
       role: 'engineer',
       scope: 'scopeA',
       channel: 'interactive',
       holderSessionId: 's1',
       consumeRoleLease: true,
-      idempotencyKey: 'idem-scopeA-1',
+      idempotencyKey: 'idem-scopeA-concurrent',
     });
     expect(replayA.status).toBe(200);
     expect(replayA.body.authorityReceipt.replayed).toBe(true);
+    expect(replayA.body.idempotentReplay).toBe(true);
+    expect(claimCounter).toBe(1);
     expect(leases.scopeA.consumed_units).toBe(1);
 
-    // Reusing idempotencyKey with a different scope refuses with 409 SCOPE_MISMATCH
+    // 3. Reusing idempotencyKey with a different scope refuses with 409 SCOPE_MISMATCH
     const conflictScope = await dispenseWorkRequest(pool as any, {
       role: 'engineer',
       scope: 'scopeB',
       channel: 'interactive',
       holderSessionId: 's1',
       consumeRoleLease: true,
-      idempotencyKey: 'idem-scopeA-1',
+      idempotencyKey: 'idem-scopeA-concurrent',
     });
     expect(conflictScope.status).toBe(409);
     expect(conflictScope.body.code).toBe('SCOPE_MISMATCH');
     expect(leases.scopeB.consumed_units).toBe(0);
+
+    // 4. Reusing idempotencyKey with a different campaign (target mismatch) refuses with 409 LEASE_MISMATCH
+    const conflictCampaign = await dispenseWorkRequest(pool as any, {
+      role: 'engineer',
+      scope: 'scopeA',
+      channel: 'interactive',
+      holderSessionId: 's1',
+      campaign: 'other-campaign',
+      consumeRoleLease: true,
+      idempotencyKey: 'idem-scopeA-concurrent',
+    });
+    expect(conflictCampaign.status).toBe(409);
+    expect(conflictCampaign.body.code).toBe('LEASE_MISMATCH');
+    expect(leases.scopeA.consumed_units).toBe(1);
   });
 
   it('rolls back transactional claim and reports SCOPE_MISMATCH on TOCTOU scope drift', async () => {
@@ -576,5 +680,127 @@ describe('POST /api/work-requests/dispense', () => {
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('CLAIM_BIND_FAILED');
     expect(txLog).toEqual(['BEGIN', 'ROLLBACK', 'RELEASE']);
+  });
+});
+
+const LIVE_PG_DSN = process.env.NEXUS_PG_TEST_DSN || process.env.NEXUS_PG_DSN || '';
+
+describe.skipIf(!LIVE_PG_DSN)('NX-01 live two-client PostgreSQL durable idempotency', () => {
+  it('guarantees exactly one claim and one lease debit across two concurrent PG clients and cold-cache retries', async () => {
+    const pgPool = new Pool({ connectionString: LIVE_PG_DSN, max: 4 });
+    const suffix = crypto.randomBytes(6).toString('hex');
+    const scope = `nx01-test-${suffix}`;
+    const campaign = `nx01-camp-${suffix}`;
+    const holder = `nx01-holder-${suffix}`;
+    const idemKey = `nx01-idem-${suffix}`;
+    let leaseId: string | null = null;
+    const wrIds: string[] = [];
+
+    try {
+      // Ensure V249 table exists in target PG; skip cleanly if running against pre-V249 DB
+      const tbl = await pgPool.query(
+        "SELECT to_regclass('resolution.work_request_dispense_idempotency') AS oid"
+      );
+      if (!tbl.rows[0]?.oid) {
+        return;
+      }
+
+      const leaseRes = await pgPool.query(
+        `INSERT INTO tackle.role_leases
+           (role, scope, channel, holder_session_id, status, budget_units, consumed_units, window_start, window_end, expires_at)
+         VALUES ('engineer', $1, 'workrequest', $2, 'ACTIVE', 5, 0, NOW(), NOW() + interval '1 hour', NOW() + interval '1 hour')
+         RETURNING id`,
+        [scope, holder]
+      );
+      leaseId = String(leaseRes.rows[0].id);
+
+      for (let i = 0; i < 2; i += 1) {
+        const wrRes = await pgPool.query(
+          `INSERT INTO resolution.work_request
+             (title, description, business_status, request_kind, context, constraints, created_by)
+           VALUES ($1, 'NX-01 concurrency test item', 'APPROVED', 'build', $2::jsonb, '{}'::jsonb, 'planner')
+           RETURNING id`,
+          [`NX-01 test item ${i} (${suffix})`, JSON.stringify({ campaign })]
+        );
+        const wrId = String(wrRes.rows[0].id);
+        wrIds.push(wrId);
+        await pgPool.query(
+          `INSERT INTO resolution.request_role_eligibility (request_id, role)
+           VALUES ($1::uuid, 'engineer')`,
+          [wrId]
+        );
+      }
+
+      // Two concurrent clients racing on the exact same idempotencyKey against 2 available WorkRequests
+      const callInput = {
+        role: 'engineer',
+        scope,
+        channel: 'workrequest',
+        holderSessionId: holder,
+        campaign,
+        leaseId,
+        consumeRoleLease: true,
+        idempotencyKey: idemKey,
+      };
+      const [r1, r2] = await Promise.all([
+        dispenseWorkRequest(pgPool, callInput),
+        dispenseWorkRequest(pgPool, callInput),
+      ]);
+
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r1.body.dispensed).toBe(true);
+      expect(r2.body.dispensed).toBe(true);
+      expect(r1.body.claim.claimId).toBe(r2.body.claim.claimId);
+      expect(r1.body.workRequest.id).toBe(r2.body.workRequest.id);
+      expect([r1.body.authorityReceipt.replayed, r2.body.authorityReceipt.replayed].sort()).toEqual([false, true]);
+
+      // Cold-cache / post-restart retry replays committed response without second claim or debit
+      clearDispenseIdempotencyCache();
+      const r3 = await dispenseWorkRequest(pgPool, callInput);
+      expect(r3.status).toBe(200);
+      expect(r3.body.claim.claimId).toBe(r1.body.claim.claimId);
+      expect(r3.body.authorityReceipt.replayed).toBe(true);
+
+      // Reusing same key with different scope refuses with 409 SCOPE_MISMATCH
+      const rConflict = await dispenseWorkRequest(pgPool, { ...callInput, scope: `${scope}-other` });
+      expect(rConflict.status).toBe(409);
+      expect(rConflict.body.code).toBe('SCOPE_MISMATCH');
+
+      // Verify DB ground truth: exactly 1 claim and consumed_units = 1
+      const claimCount = await pgPool.query(
+        'SELECT count(*)::int AS cnt FROM resolution.work_request_claim WHERE request_id = ANY($1::uuid[])',
+        [wrIds]
+      );
+      const leaseCheck = await pgPool.query(
+        'SELECT consumed_units FROM tackle.role_leases WHERE id = $1::uuid',
+        [leaseId]
+      );
+      expect(claimCount.rows[0].cnt).toBe(1);
+      expect(Number(leaseCheck.rows[0].consumed_units)).toBe(1);
+    } finally {
+      await pgPool.query(
+        'DELETE FROM resolution.work_request_dispense_idempotency WHERE idempotency_key = $1',
+        [idemKey]
+      ).catch(() => {});
+      if (wrIds.length > 0) {
+        await pgPool.query(
+          'DELETE FROM resolution.work_request_claim WHERE request_id = ANY($1::uuid[])',
+          [wrIds]
+        ).catch(() => {});
+        await pgPool.query(
+          'DELETE FROM resolution.request_role_eligibility WHERE request_id = ANY($1::uuid[])',
+          [wrIds]
+        ).catch(() => {});
+        await pgPool.query(
+          'DELETE FROM resolution.work_request WHERE id = ANY($1::uuid[])',
+          [wrIds]
+        ).catch(() => {});
+      }
+      if (leaseId) {
+        await pgPool.query('DELETE FROM tackle.role_leases WHERE id = $1::uuid', [leaseId]).catch(() => {});
+      }
+      await pgPool.end();
+    }
   });
 });

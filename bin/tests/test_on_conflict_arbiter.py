@@ -251,6 +251,14 @@ KNOWN_UNVERIFIABLE = {
     # is absent from the ci-bootstrap dump until V246+V248 are applied live and
     # ci-bootstrap is refreshed. Retire alongside the V246 pins.
     ("sql/V248__deploy_service_specs_seed_and_view_fix.sql", "deploy.service_specs"),
+    # V249 (Plan #8261693, NX-01) creates resolution.work_request_dispense_idempotency
+    # (PRIMARY KEY (idempotency_key)). Applied live on iridium PG; absent from
+    # the ci-bootstrap dump until ci-bootstrap is refreshed. Both ON CONFLICT
+    # (idempotency_key) DO NOTHING clauses match V249's exact PRIMARY KEY.
+    ("typescript/nebula-srv/src/workrequest-dispense.ts",
+     "resolution.work_request_dispense_idempotency"),
+    ("moleculer/nebula/src/workrequest-dispense.ts",
+     "resolution.work_request_dispense_idempotency"),
     ("bin/tests/test_v238_workrequest_admission_governor.py",
      "resolution.admission_limit"),
     # V239 (Campaign 6) adds lineage/budget tables that are live in `nexus`

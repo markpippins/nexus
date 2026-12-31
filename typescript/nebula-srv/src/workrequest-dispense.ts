@@ -175,6 +175,41 @@ export const BIND_JOB_SQL =
 export const RELEASE_CLAIM_SQL =
   "SELECT resolution.work_request_claim_release($1::uuid, $2)";
 
+export const RESERVE_DISPENSE_IDEMPOTENCY_SQL = `
+  INSERT INTO resolution.work_request_dispense_idempotency
+      (idempotency_key, authority_fingerprint, role, scope, channel,
+       holder_session_id, campaign, lease_id, response_status, response_body)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid, 0, '{}'::jsonb)
+  ON CONFLICT (idempotency_key) DO NOTHING
+  RETURNING idempotency_key
+`;
+
+export const SELECT_DISPENSE_IDEMPOTENCY_SQL = `
+  SELECT idempotency_key, authority_fingerprint, role, scope, channel,
+         holder_session_id, campaign, lease_id, claim_id, request_id,
+         response_status, response_body
+    FROM resolution.work_request_dispense_idempotency
+   WHERE idempotency_key = $1
+   FOR UPDATE
+`;
+
+export const FINALIZE_DISPENSE_IDEMPOTENCY_SQL = `
+  UPDATE resolution.work_request_dispense_idempotency
+     SET lease_id        = $2::uuid,
+         claim_id        = $3::uuid,
+         request_id      = $4::uuid,
+         response_status = $5,
+         response_body   = $6::jsonb,
+         updated_at      = NOW()
+   WHERE idempotency_key = $1
+`;
+
+export const DELETE_DISPENSE_IDEMPOTENCY_SQL = `
+  DELETE FROM resolution.work_request_dispense_idempotency
+   WHERE idempotency_key = $1
+     AND response_status = 0
+`;
+
 export interface DispenseInput {
   role?: unknown;
   leaseSeconds?: unknown;
@@ -206,17 +241,16 @@ interface ParsedInput {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHANNEL_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const DISPENSE_IDEMPOTENCY_MAX = 1000;
 type AuthorityCode = "DISPENSED" | "QUEUE_EMPTY" | "LEASE_REQUIRED" | "BUDGET_EXHAUSTED" |
   "SCOPE_MISMATCH" | "LEASE_MISMATCH" | "CLAIM_BIND_FAILED";
 
-const dispenseIdempotencyCache = new Map<string, {
-  fingerprint: string;
-  body: Record<string, any>;
-}>();
-
+/**
+ * Retained as a backwards-compatible no-op export.
+ * Dispense idempotency is now strictly persisted in PostgreSQL
+ * (`resolution.work_request_dispense_idempotency`), never in process memory.
+ */
 export function clearDispenseIdempotencyCache(): void {
-  dispenseIdempotencyCache.clear();
+  // Intentional no-op: durable idempotency lives solely in PostgreSQL.
 }
 
 export function claimIdPrefixOf(claimId: string): string {
@@ -454,6 +488,116 @@ function refusal(code: AuthorityCode, reason: string, parsed: ParsedInput, row: 
   } };
 }
 
+async function releasePendingIdempotencyBestEffort(
+  db: Queryable,
+  idempotencyKey: string
+): Promise<void> {
+  try {
+    await db.query(DELETE_DISPENSE_IDEMPOTENCY_SQL, [idempotencyKey]);
+  } catch {
+    /* best effort cleanup for non-transactional callers */
+  }
+}
+
+function buildReplayedResult(
+  existing: any,
+  fingerprint: string,
+  parsed: ParsedInput
+): DispenseResult {
+  if (existing.authority_fingerprint !== fingerprint) {
+    let priorScope: unknown = null;
+    try {
+      const prior = JSON.parse(String(existing.authority_fingerprint ?? "[]"));
+      priorScope = Array.isArray(prior) ? prior[1] : null;
+    } catch {
+      priorScope = existing.scope ?? null;
+    }
+    const code: AuthorityCode = priorScope !== parsed.scope ? "SCOPE_MISMATCH" : "LEASE_MISMATCH";
+    const reason = code === "SCOPE_MISMATCH" ? "scope_mismatch" : "idempotency_key_mismatch";
+    return refusal(
+      code,
+      reason,
+      parsed,
+      null,
+      "Idempotency key was already bound to a different target or authority input"
+    );
+  }
+  const persistedStatus = Number(existing.response_status ?? 0);
+  if (persistedStatus < 200) {
+    return refusal(
+      "LEASE_MISMATCH",
+      "idempotency_in_progress",
+      parsed,
+      null,
+      "Idempotency key reservation is still in progress"
+    );
+  }
+  const rawBody = parseJsonObject(existing.response_body);
+  const body = JSON.parse(JSON.stringify(rawBody));
+  if (body.authorityReceipt && typeof body.authorityReceipt === "object") {
+    body.authorityReceipt.replayed = true;
+    body.authorityReceipt.before = body.authorityReceipt.after;
+  }
+  body.idempotentReplay = true;
+  return { status: persistedStatus, body };
+}
+
+async function reserveOrReplayIdempotency(
+  q: Queryable,
+  parsed: ParsedInput,
+  fingerprint: string
+): Promise<
+  | { state: "reserved" }
+  | { state: "replayed"; result: DispenseResult }
+  | { state: "error"; result: DispenseResult }
+> {
+  const { idempotencyKey, role, scope, channel, holderSessionId, campaign, leaseId } = parsed;
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const reserveRes = await q.query(RESERVE_DISPENSE_IDEMPOTENCY_SQL, [
+        idempotencyKey,
+        fingerprint,
+        role,
+        scope,
+        channel,
+        holderSessionId,
+        campaign,
+        leaseId,
+      ]);
+      if (reserveRes.rows && reserveRes.rows.length > 0) {
+        return { state: "reserved" };
+      }
+      const existingRes = await q.query(SELECT_DISPENSE_IDEMPOTENCY_SQL, [idempotencyKey]);
+      const existing = existingRes.rows?.[0];
+      if (existing) {
+        return { state: "replayed", result: buildReplayedResult(existing, fingerprint, parsed) };
+      }
+      // Concurrent holder rolled back between ON CONFLICT and SELECT; retry reservation once.
+    }
+    return {
+      state: "error",
+      result: {
+        status: 500,
+        body: {
+          error: "dispense_idempotency_failed",
+          detail: "Unable to reserve or load durable dispense idempotency record",
+        },
+      },
+    };
+  } catch (err: any) {
+    return {
+      state: "error",
+      result: {
+        status: 500,
+        body: {
+          error: "dispense_idempotency_failed",
+          detail: String(err?.message ?? err),
+        },
+      },
+    };
+  }
+}
+
 export async function dispenseWorkRequest(
   db: Queryable,
   input: DispenseInput
@@ -463,28 +607,33 @@ export async function dispenseWorkRequest(
   const parsed = validated.value;
   const { role, leaseSeconds, holderSessionId, campaign, consumeRoleLease, scope, leaseId, channel, idempotencyKey } = parsed;
 
-  const fingerprint = JSON.stringify([role, scope, channel, holderSessionId, leaseId]);
-  if (consumeRoleLease && idempotencyKey) {
-    const cached = dispenseIdempotencyCache.get(idempotencyKey);
-    if (cached) {
-      if (cached.fingerprint !== fingerprint) {
-        const prior = JSON.parse(cached.fingerprint) as any[];
-        const code = prior[1] !== scope ? "SCOPE_MISMATCH" : "LEASE_MISMATCH";
-        return refusal(code, code === "SCOPE_MISMATCH" ? "scope_mismatch" : "idempotency_key_mismatch", parsed, null, "Idempotency key was used with different authority input");
-      }
-      const body = JSON.parse(JSON.stringify(cached.body));
-      body.authorityReceipt.replayed = true;
-      body.authorityReceipt.before = body.authorityReceipt.after;
-      return { status: 200, body };
-    }
-  }
-
+  const fingerprint = JSON.stringify([role, scope, channel, holderSessionId, leaseId, campaign, consumeRoleLease]);
   const connectable = (db as any).connect;
-  const client: any = consumeRoleLease && typeof connectable === "function" ? await connectable.call(db) : null;
+  const needsTx = consumeRoleLease || idempotencyKey !== null;
+  const client: any = needsTx && typeof connectable === "function" ? await connectable.call(db) : null;
   const q: Queryable = client || db;
   const transactional = !!client;
   const rollback = async () => { if (transactional) { try { await client.query("ROLLBACK"); } catch { /* best effort */ } } };
+  const cleanupAndFinish = async (reservedIdempotency: boolean) => {
+    if (transactional) {
+      await rollback();
+      client.release();
+    } else if (reservedIdempotency && idempotencyKey) {
+      await releasePendingIdempotencyBestEffort(db, idempotencyKey);
+    }
+  };
+
   if (transactional) await client.query("BEGIN");
+
+  let idempotencyReserved = false;
+  if (idempotencyKey) {
+    const idem = await reserveOrReplayIdempotency(q, parsed, fingerprint);
+    if (idem.state !== "reserved") {
+      await cleanupAndFinish(false);
+      return idem.result;
+    }
+    idempotencyReserved = true;
+  }
 
   let activeLease: any = null;
   if (consumeRoleLease) {
@@ -492,20 +641,17 @@ export async function dispenseWorkRequest(
       const leaseCheck = await q.query(transactional ? CHECK_ROLE_LEASE_FOR_UPDATE_SQL : CHECK_ROLE_LEASE_SQL,
         [role, scope, channel, leaseId, holderSessionId]);
       if (!leaseCheck.rows || leaseCheck.rows.length === 0) {
-        await rollback();
-        if (transactional) client.release();
+        await cleanupAndFinish(idempotencyReserved);
         return refusal("LEASE_REQUIRED", "lease_required", parsed, null, `No active unexpired role lease for role '${role}'`);
       }
       activeLease = leaseCheck.rows[0];
       const authority = evaluateLeaseAuthority(activeLease, parsed);
       if (authority.code !== "DISPENSED") {
-        await rollback();
-        if (transactional) client.release();
+        await cleanupAndFinish(idempotencyReserved);
         return refusal(authority.code, authority.reason, parsed, activeLease, `Role lease refused: ${authority.reason}`);
       }
     } catch (err: any) {
-      await rollback();
-      if (transactional) client.release();
+      await cleanupAndFinish(idempotencyReserved);
       return {
         status: 500,
         body: {
@@ -524,8 +670,7 @@ export async function dispenseWorkRequest(
     row = claimRes.rows?.[0] ?? null;
   } catch (err: any) {
     const msg = String(err?.message ?? err);
-    await rollback();
-    if (transactional) client.release();
+    await cleanupAndFinish(idempotencyReserved);
     if (/invalid_role/i.test(msg)) {
       return { status: 400, body: { error: "invalid_role", detail: msg } };
     }
@@ -544,8 +689,7 @@ export async function dispenseWorkRequest(
     };
     if (campaign) emptyBody.campaign = campaign;
     if (consumeRoleLease) emptyBody.authorityReceipt = authorityResult("QUEUE_EMPTY", "queue_empty", activeLease, parsed);
-    await rollback();
-    if (transactional) client.release();
+    await cleanupAndFinish(idempotencyReserved);
     return { status: 200, body: emptyBody };
   }
 
@@ -567,6 +711,7 @@ export async function dispenseWorkRequest(
           : { code: "BUDGET_EXHAUSTED" as AuthorityCode, reason: "concurrent_exhaustion_or_revocation", receipt: null };
         if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "capacity_denied");
         if (transactional) client.release();
+        else if (idempotencyReserved && idempotencyKey) await releasePendingIdempotencyBestEffort(db, idempotencyKey);
         return refusal(authority.code, authority.reason, parsed, post ?? activeLease, `Role lease for role '${role}' was exhausted or revoked concurrently`);
       }
       const updated = consumedRes.rows[0];
@@ -587,6 +732,7 @@ export async function dispenseWorkRequest(
     } catch (err: any) {
       if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "capacity_denied");
       if (transactional) client.release();
+      else if (idempotencyReserved && idempotencyKey) await releasePendingIdempotencyBestEffort(db, idempotencyKey);
       return {
         status: 500,
         body: {
@@ -605,6 +751,7 @@ export async function dispenseWorkRequest(
     } catch (err: any) {
       if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "launch_failed");
       if (transactional) client.release();
+      else if (idempotencyReserved && idempotencyKey) await releasePendingIdempotencyBestEffort(db, idempotencyKey);
       return {
         status: 409,
         body: {
@@ -654,17 +801,33 @@ export async function dispenseWorkRequest(
     const after = balance({ ...activeLease, consumed_units: roleLeaseSummary?.consumed, status: roleLeaseSummary?.exhausted ? "RELEASED" : activeLease?.status ?? "ACTIVE" });
     responseBody.authorityReceipt = { ...authorityResult("DISPENSED", "dispensed", activeLease, parsed), before, after };
   }
+  if (idempotencyReserved && idempotencyKey) {
+    try {
+      const boundLeaseId = roleLeaseSummary?.leaseId ?? (activeLease?.id ? String(activeLease.id) : leaseId);
+      await q.query(FINALIZE_DISPENSE_IDEMPOTENCY_SQL, [
+        idempotencyKey,
+        boundLeaseId,
+        claimId,
+        requestId,
+        200,
+        JSON.stringify(responseBody),
+      ]);
+    } catch (err: any) {
+      if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "idempotency_persist_failed");
+      if (transactional) client.release();
+      else await releasePendingIdempotencyBestEffort(db, idempotencyKey);
+      return {
+        status: 500,
+        body: {
+          error: "dispense_idempotency_persist_failed",
+          detail: String(err?.message ?? err),
+        },
+      };
+    }
+  }
   if (transactional) {
     await client.query("COMMIT");
     client.release();
-  }
-  if (consumeRoleLease && idempotencyKey) {
-    dispenseIdempotencyCache.set(idempotencyKey, { fingerprint, body: JSON.parse(JSON.stringify(responseBody)) });
-    while (dispenseIdempotencyCache.size > DISPENSE_IDEMPOTENCY_MAX) {
-      const oldest = dispenseIdempotencyCache.keys().next().value;
-      if (oldest === undefined) break;
-      dispenseIdempotencyCache.delete(oldest);
-    }
   }
   return { status: 200, body: responseBody };
 }
