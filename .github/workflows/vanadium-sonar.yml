@@ -396,6 +396,7 @@ jobs:
             tests/test_fleet_rollout_proof.py \
             tests/test_attempt_reconciliation_nx02.py \
             tests/test_intent_realization_proof.py \
+            tests/test_competence_questions.py \
             --cov=solscript.shrapnel_concept_bridge \
             --cov=solscript.epistemic \
             --cov=solscript.evidence_gate \
@@ -403,6 +404,7 @@ jobs:
             --cov=solscript.fleet_rollout_proof \
             --cov=solscript.attempt_reconciliation \
             --cov=solscript.intent_realization_proof \
+            --cov=solscript.competence_questions \
             --cov-report=xml:../../coverage/python-solscript.xml \
             --cov-report=term-missing -q
           cd ../..
