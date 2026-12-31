@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from solscript.evidence_gate import ProofFrame, Verdict
@@ -39,7 +39,18 @@ class FleetRolloutProofTests(unittest.TestCase):
             recorded_cutoff="2026-12-30T16:05:00+00:00",
             observer="fleet_observer",
         )
-        self.policy = RolloutPolicy(probe_ttl_seconds=60)
+        self.policy = RolloutPolicy(
+            probe_ttl_seconds=60,
+            exemptions=(
+                ExemptionRule(
+                    "*",
+                    "db-migrations",
+                    "operator",
+                    "2026-12-31T00:00:00+00:00",
+                    "one-shot migration job with no persistent endpoint",
+                ),
+            ),
+        )
 
     def _healthy_two_host_snapshot(self) -> FleetRolloutSnapshot:
         rel = ReleaseRow(
@@ -186,18 +197,50 @@ class FleetRolloutProofTests(unittest.TestCase):
         self.assertEqual(rep_no.verdict, Verdict.INAPPLICABLE)
         self.assertFalse(rep_no.policy_allows)
 
-        # Healthy wave 1: 2 targets pass, db-migrations accounted in excluded_ids
+        # Healthy wave 1: 2 targets pass, db-migrations accounted via explicit service exemption
         snap = self._healthy_two_host_snapshot()
         rep_ok = evaluate_nx04_wave(snap, self.frame, wave=1, policy=self.policy)
         self.assertEqual(rep_ok.verdict, Verdict.SUPPORTED)
         self.assertTrue(rep_ok.policy_allows)
         self.assertEqual(len(rep_ok.verified_ids), 2)
-        self.assertIn("no_active_endpoint:db-migrations", rep_ok.population.excluded_ids)
+        self.assertIn("exempt:*/db-migrations/*", rep_ok.population.excluded_ids)
+        self.assertIn("*/db-migrations/*", rep_ok.exempt_ids)
         self.assertEqual(rep_ok.key_differences, ())
         self.assertTrue(replay_frozen_receipt(rep_ok.nx04_receipt).matches)
 
-        # Empty wave (wave 2 has spec conduit-ui but 0 active endpoints) -> REFUTED, never passes
-        rep_empty = evaluate_nx04_wave(snap, self.frame, wave=2, policy=self.policy)
+        # Missing coverage is strictly distinct from explicit exemption (Architect 76eeb88c):
+        # 1) Removing policy exemption on db-migrations -> missing_target:db-migrations blocks progression
+        rep_unexempt = evaluate_nx04_wave(snap, self.frame, wave=1, policy=RolloutPolicy(probe_ttl_seconds=60))
+        self.assertEqual(rep_unexempt.verdict, Verdict.UNDETERMINED)
+        self.assertFalse(rep_unexempt.policy_allows)
+        self.assertIn("missing_target:db-migrations", rep_unexempt.unobserved_ids)
+        self.assertFalse(any(e.startswith("no_active_endpoint:") for e in rep_unexempt.population.excluded_ids))
+
+        # 2) Disappearing endpoint (timeclock removed from topology_targets while enabled) -> UNDETERMINED, policy_allows=False
+        disappeared = replace(snap, topology_targets=snap.topology_targets[:1])
+        rep_disappeared = evaluate_nx04_wave(disappeared, self.frame, wave=1, policy=self.policy)
+        self.assertEqual(rep_disappeared.verdict, Verdict.UNDETERMINED)
+        self.assertFalse(rep_disappeared.policy_allows)
+        self.assertIn("missing_target:timeclock", rep_disappeared.unobserved_ids)
+        self.assertNotIn("no_active_endpoint:timeclock", rep_disappeared.population.excluded_ids)
+        self.assertTrue(replay_frozen_receipt(rep_disappeared.nx04_receipt).matches)
+
+        # 3) Extra enabled service spec with no endpoint -> UNDETERMINED, policy_allows=False
+        extra_spec = replace(snap, service_specs=snap.service_specs + (ServiceSpecRow("extra", 1),))
+        rep_extra = evaluate_nx04_wave(extra_spec, self.frame, wave=1, policy=self.policy)
+        self.assertEqual(rep_extra.verdict, Verdict.UNDETERMINED)
+        self.assertFalse(rep_extra.policy_allows)
+        self.assertIn("missing_target:extra", rep_extra.unobserved_ids)
+        self.assertNotIn("no_active_endpoint:extra", rep_extra.population.excluded_ids)
+
+        # Wave 2 has enabled spec conduit-ui with 0 endpoints -> missing coverage holds progression (UNDETERMINED)
+        rep_w2 = evaluate_nx04_wave(snap, self.frame, wave=2, policy=self.policy)
+        self.assertEqual(rep_w2.verdict, Verdict.UNDETERMINED)
+        self.assertFalse(rep_w2.policy_allows)
+        self.assertEqual(rep_w2.unobserved_ids, ("missing_target:conduit-ui",))
+
+        # Truly empty wave (wave 3 has 0 enabled specs) -> REFUTED, never vacuously passes
+        rep_empty = evaluate_nx04_wave(snap, self.frame, wave=3, policy=self.policy)
         self.assertEqual(rep_empty.verdict, Verdict.REFUTED)
         self.assertFalse(rep_empty.policy_allows)
 
@@ -213,12 +256,14 @@ class FleetRolloutProofTests(unittest.TestCase):
         # Approved exemption on lithium allows wave progression with required=1, verified=1
         exempt_policy = RolloutPolicy(
             probe_ttl_seconds=60,
-            exemptions=(ExemptionRule("lithium", "timeclock", "operator", "2026-12-31T00:00:00+00:00", "maintenance"),),
+            exemptions=self.policy.exemptions + (
+                ExemptionRule("lithium", "timeclock", "operator", "2026-12-31T00:00:00+00:00", "maintenance"),
+            ),
         )
         rep_ex = evaluate_nx04_wave(no_lithium_rc, self.frame, wave=1, policy=exempt_policy)
         self.assertEqual(rep_ex.verdict, Verdict.SUPPORTED)
         self.assertTrue(rep_ex.policy_allows)
-        self.assertEqual(rep_ex.exempt_ids, ("lithium/timeclock/timeclock",))
+        self.assertIn("lithium/timeclock/timeclock", rep_ex.exempt_ids)
 
         # Rollback is a distinct release; prior release receipts do NOT satisfy rollback targets
         rb = ReleaseRow(
@@ -253,14 +298,14 @@ class FleetRolloutProofTests(unittest.TestCase):
         self.assertTrue(pert.dependent_invalidated)
         self.assertTrue(pert.independent_unchanged)
 
-        # Operator & Throttler shared projection + CLI smoke
+        # Operator & Throttler shared projection + CLI smoke (with explicit policy exemption for db-migrations)
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "rollout.json"
             p.write_text(
                 json.dumps(
                     {
                         "releases": [asdict(x) for x in snap.releases],
-                        "service_specs": [asdict(x) for x in snap.service_specs],
+                        "service_specs": [asdict(x) for x in snap.service_specs if x.service_name != "db-migrations"],
                         "topology_targets": [asdict(x) for x in snap.topology_targets],
                         "receipts": [asdict(x) for x in snap.receipts],
                         "runtime_observations": [asdict(x) for x in snap.runtime_observations],
