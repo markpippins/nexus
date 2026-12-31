@@ -4,16 +4,21 @@ import { loadEnv } from "./env";
 
 const env = loadEnv();
 
+/** Capped exponential backoff for ioredis reconnects; always retries. */
+export function redisRetryDelay(times: number): number {
+  return Math.min(Math.max(times, 1) * 200, 2000);
+}
+
 // Redis connection with timeout guard
 const redisUrl = process.env.MEMORY_REDIS_URL || "redis://localhost:6379";
 export const redis = new Redis(redisUrl, {
   // Connection timeout guard
   connectTimeout: 10000, // 10 seconds
   // Retry strategy with exponential backoff
-  retryStrategy(times) {
-    if (times > 5) return null; // Give up after 5 retries
-    return Math.min(times * 200, 2000); // 200ms, 400ms, 800ms, 1600ms, 2000ms
-  },
+  // Never return null: ioredis treats null as "close permanently", which left
+  // this client dead after 5 failed reconnects until a process restart
+  // (plan 8261684). Capped backoff keeps retrying through Redis outages.
+  retryStrategy: redisRetryDelay,
   // Don't fail startup if Redis is down
   lazyConnect: true,
   // Enable keepalive
