@@ -131,12 +131,32 @@ class OperationalProofTests(unittest.TestCase):
         self.assertEqual(len(report.approved_pending), 3)
         self.assertEqual(len(report.cancelled_without_completion), 1)
         self.assertEqual(report.key_differences, ())
-        self.assertEqual(report.nx03_receipt.verdict, Verdict.SUPPORTED)
+        # Unmeasured replay must fail closed to UNDETERMINED rather than assuming SUPPORTED
+        self.assertEqual(report.nx03_receipt.verdict, Verdict.UNDETERMINED)
         self.assertEqual(report.duty_verdict, Verdict.UNDETERMINED)
 
+        # Independent replay measures parity and emits linked SUPPORTED NX-03 receipt
         replay = replay_frozen_receipt(report.or01_receipt)
         self.assertTrue(replay.matches)
         self.assertEqual(replay.first.or01_receipt.read_set_digest, replay.second.or01_receipt.read_set_digest)
+        self.assertIsNotNone(replay.measured_nx03_receipt)
+        assert replay.measured_nx03_receipt is not None
+        self.assertEqual(replay.measured_nx03_receipt.verdict, Verdict.SUPPORTED)
+        self.assertEqual(
+            replay.measured_nx03_receipt.frozen_inputs.get("source_or01_digest"),
+            report.or01_receipt.read_set_digest,
+        )
+
+        # Both unmeasured and measured NX-03 receipts can be independently replayed; tampered verdicts are refused
+        self.assertTrue(replay_frozen_receipt(report.nx03_receipt).matches)
+        self.assertTrue(replay_frozen_receipt(replay.measured_nx03_receipt).matches)
+        self.assertFalse(replay_frozen_receipt(replace(report.nx03_receipt, verdict=Verdict.SUPPORTED)).matches)
+        self.assertFalse(replay_frozen_receipt(replace(report.or01_receipt, verdict=Verdict.SUPPORTED)).matches)
+
+        # Explicit replay_matches=0 yields REFUTED
+        failed_replay = evaluate_or01_followups(_dec30_baseline_snapshot(), self.frame, replay_matches=0)
+        self.assertEqual(failed_replay.nx03_receipt.verdict, Verdict.REFUTED)
+        self.assertTrue(replay_frozen_receipt(failed_replay.nx03_receipt).matches)
 
     def test_same_endpoints_edge_type_toggle_never_implies_blocking(self) -> None:
         base_reqs = (

@@ -211,6 +211,46 @@ class AttemptReconciliationTests(unittest.TestCase):
         err_rep = evaluate_nx02_attempts(AttemptSnapshot(reader_error="pg_unavailable"), self.frame)
         self.assertEqual(err_rep.verdict, Verdict.EVALUATION_FAILURE)
 
+    def test_outcome_role_mismatch_and_ineligible_role_refuse_settlement(self) -> None:
+        """Regression test for Architect 76eeb88c NX-02 standalone role-alignment gap."""
+        snap_ok = AttemptSnapshot(
+            (AttemptRequestRow("w", "test", "COMPLETED"),),
+            (AttemptClaimRow("a", "w", "engineer", "COMPLETED", "j"),),
+            (AttemptOutcomeRow("o", "w", "a", "j", "engineer", "completed"),),
+            eligible_roles=(("w", "engineer"),),
+        )
+        rep_ok = evaluate_nx02_attempts(snap_ok, self.frame)
+        self.assertEqual(rep_ok.verdict, Verdict.SUPPORTED)
+        self.assertEqual(rep_ok.settled_authorized, ("a",))
+        self.assertTrue(rep_ok.audits[0].obligation_discharged)
+
+        # Changing outcome role alone to planner must NOT remain settled_authorized or obligation_discharged
+        snap_mismatch = AttemptSnapshot(
+            (AttemptRequestRow("w", "test", "COMPLETED"),),
+            (AttemptClaimRow("a", "w", "engineer", "COMPLETED", "j"),),
+            (AttemptOutcomeRow("o", "w", "a", "j", "planner", "completed"),),
+            eligible_roles=(("w", "engineer"),),
+        )
+        rep_mm = evaluate_nx02_attempts(snap_mismatch, self.frame)
+        self.assertEqual(rep_mm.verdict, Verdict.CONFLICTING)
+        self.assertEqual(rep_mm.settled_authorized, ())
+        self.assertEqual(rep_mm.missing_or_conflicting, ("a",))
+        self.assertFalse(rep_mm.audits[0].obligation_discharged)
+        self.assertEqual(rep_mm.key_differences, ())
+        self.assertTrue(replay_frozen_receipt(rep_mm.receipt).matches)
+
+        # Claim + outcome both using an ineligible role when eligible_roles is present -> CONFLICTING
+        snap_ineligible = AttemptSnapshot(
+            (AttemptRequestRow("w", "test", "COMPLETED"),),
+            (AttemptClaimRow("a", "w", "planner", "COMPLETED", "j"),),
+            (AttemptOutcomeRow("o", "w", "a", "j", "planner", "completed"),),
+            eligible_roles=(("w", "engineer"),),
+        )
+        rep_in = evaluate_nx02_attempts(snap_ineligible, self.frame)
+        self.assertEqual(rep_in.verdict, Verdict.CONFLICTING)
+        self.assertEqual(rep_in.settled_authorized, ())
+        self.assertFalse(rep_in.audits[0].obligation_discharged)
+
     def test_selective_perturbation_and_cli_smoke(self) -> None:
         snap = AttemptSnapshot(
             requests=(AttemptRequestRow("r1", "A", "COMPLETED"), AttemptRequestRow("r2", "B", "COMPLETED")),
