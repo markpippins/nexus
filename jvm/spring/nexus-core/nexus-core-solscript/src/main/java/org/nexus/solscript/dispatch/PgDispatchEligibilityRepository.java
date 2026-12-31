@@ -6,7 +6,7 @@ import org.nexus.solscript.dispatch.DispatchEligibilityModels.AssistanceOutcome;
 import org.nexus.solscript.dispatch.DispatchEligibilityModels.IncidentEdgeRecord;
 import org.nexus.solscript.dispatch.DispatchEligibilityModels.SnapshotFrame;
 import org.nexus.solscript.dispatch.DispatchEligibilityModels.WorkRequestSnapshot;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Repository;
 
 import javax.sql.DataSource;
@@ -25,20 +25,29 @@ import java.util.UUID;
  * Never converts a SQL/read error into an empty dependency set.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
 public class PgDispatchEligibilityRepository {
 
     private static final Instant PG_INFINITY_THRESHOLD = Instant.parse("294276-01-01T00:00:00Z");
 
-    private final DataSource dataSource;
+    private final ObjectProvider<DataSource> dataSourceProvider;
     private final ObjectMapper objectMapper;
 
-    public PgDispatchEligibilityRepository(DataSource dataSource, ObjectMapper objectMapper) {
-        this.dataSource = dataSource;
-        this.objectMapper = objectMapper;
+    public PgDispatchEligibilityRepository(
+        ObjectProvider<DataSource> dataSourceProvider,
+        ObjectProvider<ObjectMapper> objectMapperProvider
+    ) {
+        this.dataSourceProvider = dataSourceProvider;
+        this.objectMapper = objectMapperProvider.getIfAvailable(ObjectMapper::new);
     }
 
     public SnapshotFrame readSnapshot(String workRequestId, Instant validAt, Instant recordedCutoff) {
+        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (dataSource == null) {
+            return new SnapshotFrame(
+                workRequestId, null, validAt, recordedCutoff,
+                null, "NONE", false, -1, List.of(), "DATASOURCE_UNAVAILABLE"
+            );
+        }
         UUID subjectUuid;
         try {
             subjectUuid = UUID.fromString(workRequestId);

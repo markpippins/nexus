@@ -212,7 +212,9 @@ public final class DispatchEligibilityEvaluator {
         reasons.add("COMMITMENT_FENCE_MISMATCH");
 
         Disposition fencedDisposition =
-            !current.blockingEdges().isEmpty() ? Disposition.VETOED : Disposition.NON_PROOF;
+            !current.nonProofReasons().isEmpty()
+                ? Disposition.NON_PROOF
+                : (!current.blockingEdges().isEmpty() ? Disposition.VETOED : Disposition.NON_PROOF);
 
         String digest = computeExplanationDigest(
             fencedDisposition,
