@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from solscript.evidence_gate import ProofFrame, Verdict
@@ -139,9 +139,16 @@ class OperationalProofTests(unittest.TestCase):
         self.assertEqual(replay.first.or01_receipt.read_set_digest, replay.second.or01_receipt.read_set_digest)
 
     def test_same_endpoints_edge_type_toggle_never_implies_blocking(self) -> None:
-        base_reqs = (WorkRequestRow("p", "COMPLETED"), WorkRequestRow("c", "COMPLETED"))
-        base_claims = (WorkRequestClaimRow("cl1", "c", "j1", "COMPLETED"),)
-        base_outcomes = (WorkRequestOutcomeRow("o1", "c", "j1", "completed", claim_id="cl1"),)
+        base_reqs = (
+            WorkRequestRow("p", "COMPLETED", created_by="planner"),
+            WorkRequestRow("c", "COMPLETED"),
+        )
+        base_claims = (WorkRequestClaimRow("cl1", "c", "j1", "COMPLETED", role="engineer"),)
+        base_outcomes = (
+            WorkRequestOutcomeRow(
+                "o1", "c", "j1", "completed", claim_id="cl1", recorded_at="2026-12-30T13:00:00+00:00"
+            ),
+        )
 
         for non_causal in ("blocked_by", "refines", "verifies", "supersedes"):
             snap = FollowupSnapshot(
@@ -153,13 +160,18 @@ class OperationalProofTests(unittest.TestCase):
             self.assertEqual(rep.verdict, Verdict.UNDETERMINED)
 
         causal_snap = FollowupSnapshot(
-            base_reqs, (WorkRequestEdgeRow("e1", "p", "c", "caused_followup"),), base_claims, base_outcomes
+            base_reqs,
+            (WorkRequestEdgeRow("e1", "p", "c", "caused_followup"),),
+            base_claims,
+            base_outcomes,
+            authorized_obligation_ids=("ob-1",),
         )
         causal_rep = evaluate_or01_followups(causal_snap, self.frame)
         self.assertEqual(causal_rep.verdict, Verdict.SUPPORTED)
         self.assertEqual(causal_rep.duty_verdict, Verdict.UNDETERMINED)
 
-        # Duty assessed only with separately authorized obligation
+        # Duty assessed only with separately authorized obligation whose scope, authority,
+        # obligor, beneficiary, deadline, and admissible witness all check out.
         obligation = AuthorizedObligation(
             obligation_id="ob-1",
             obligor="engineer",
@@ -167,9 +179,114 @@ class OperationalProofTests(unittest.TestCase):
             trigger="parent_completed",
             deadline="2026-12-31T00:00:00+00:00",
             admissible_witness="work_request_outcome",
+            authorized_by="planner",
         )
         duty_rep = evaluate_or01_followups(causal_snap, self.frame, authorized_obligation=obligation)
         self.assertEqual(duty_rep.duty_verdict, Verdict.SUPPORTED)
+        self.assertEqual(duty_rep.duty_reason, "authorized_obligation_discharged")
+        replay = replay_frozen_receipt(duty_rep.or01_receipt)
+        self.assertTrue(replay.matches)
+        self.assertEqual(replay.first.duty_verdict, Verdict.SUPPORTED)
+        self.assertIsNotNone(duty_rep.duty_receipt)
+        self.assertTrue(replay_frozen_receipt(duty_rep.duty_receipt).matches)
+
+    def test_ontologist_3657dc87_duty_admissibility_and_replay_fidelity(self) -> None:
+        """Regression test for Ontologist 3657dc87 / Assembly 757b75f5 reproducer."""
+        snap = FollowupSnapshot(
+            requests=(
+                WorkRequestRow("p", "COMPLETED", created_by="planner"),
+                WorkRequestRow("c", "COMPLETED"),
+            ),
+            edges=(WorkRequestEdgeRow("e", "p", "c", "caused_followup"),),
+            claims=(
+                WorkRequestClaimRow(
+                    "cl", "c", "j", "COMPLETED", claimed_at="2026-12-30T12:00:00+00:00", role="engineer"
+                ),
+            ),
+            outcomes=(
+                WorkRequestOutcomeRow(
+                    "o",
+                    "c",
+                    "j",
+                    "completed",
+                    claim_id="cl",
+                    valid_from="2026-12-30T13:00:00+00:00",
+                    recorded_at="2026-12-30T13:00:00+00:00",
+                ),
+            ),
+            authorized_obligation_ids=("ob-1",),
+        )
+        baseline_ob = AuthorizedObligation(
+            "ob-1",
+            "engineer",
+            "planner",
+            "parent_completed",
+            "2026-12-31T00:00:00+00:00",
+            "work_request_outcome",
+            authorized_by="planner",
+        )
+
+        # Bare obligation without authority registry or authorized_by must stay UNDETERMINED
+        bare_snap = replace(snap, authorized_obligation_ids=())
+        bare_ob = replace(baseline_ob, authorized_by=None)
+        bare_rep = evaluate_or01_followups(bare_snap, self.frame, authorized_obligation=bare_ob)
+        self.assertEqual(bare_rep.duty_verdict, Verdict.UNDETERMINED)
+        self.assertEqual(bare_rep.duty_reason, "obligation_authority_unverified")
+
+        cases = (
+            ("none", None, Verdict.UNDETERMINED),
+            ("baseline", baseline_ob, Verdict.SUPPORTED),
+            ("obligation_id", replace(baseline_ob, obligation_id="never-authorized"), Verdict.UNDETERMINED),
+            ("obligor", replace(baseline_ob, obligor="wrong-role"), Verdict.REFUTED),
+            ("trigger", replace(baseline_ob, trigger="another-parent"), Verdict.UNDETERMINED),
+            ("beneficiary", replace(baseline_ob, beneficiary="another-beneficiary"), Verdict.REFUTED),
+            ("deadline_past", replace(baseline_ob, deadline="2026-12-29T00:00:00+00:00"), Verdict.REFUTED),
+            ("deadline_nonsense", replace(baseline_ob, deadline="nonsense"), Verdict.UNDETERMINED),
+            ("admissible_witness_wrong", replace(baseline_ob, admissible_witness="signed_adverse_review_only"), Verdict.REFUTED),
+            ("admissible_witness_empty", replace(baseline_ob, admissible_witness=""), Verdict.UNDETERMINED),
+        )
+        baseline_digest = None
+        for label, duty, expected_duty in cases:
+            rep = evaluate_or01_followups(snap, self.frame, authorized_obligation=duty)
+            self.assertEqual(rep.verdict, Verdict.SUPPORTED, msg=label)
+            self.assertEqual(rep.duty_verdict, expected_duty, msg=label)
+            replay = replay_frozen_receipt(rep.or01_receipt)
+            self.assertTrue(replay.matches, msg=label)
+            self.assertEqual(replay.first.duty_verdict, expected_duty, msg=label)
+            self.assertEqual(replay.second.duty_verdict, expected_duty, msg=label)
+            if label == "baseline":
+                baseline_digest = rep.or01_receipt.read_set_digest
+            elif baseline_digest is not None:
+                self.assertNotEqual(rep.or01_receipt.read_set_digest, baseline_digest, msg=label)
+
+        # Adverse review discharge is strictly separate from product delivery proof:
+        # a witnessed 'blocked' review satisfies signed_adverse_review_only while OR-01 delivery is REFUTED.
+        adverse_snap = replace(
+            snap,
+            requests=(
+                WorkRequestRow("p", "COMPLETED", created_by="planner"),
+                WorkRequestRow("c", "APPROVED"),
+            ),
+            outcomes=(
+                WorkRequestOutcomeRow(
+                    "o-adv",
+                    "c",
+                    "j",
+                    "blocked",
+                    claim_id="cl",
+                    valid_from="2026-12-30T13:00:00+00:00",
+                    recorded_at="2026-12-30T13:00:00+00:00",
+                ),
+            ),
+        )
+        review_ob = replace(baseline_ob, admissible_witness="signed_adverse_review_only")
+        adv_rep = evaluate_or01_followups(adverse_snap, self.frame, authorized_obligation=review_ob)
+        self.assertEqual(adv_rep.verdict, Verdict.REFUTED)
+        self.assertEqual(adv_rep.duty_verdict, Verdict.SUPPORTED)
+        self.assertEqual(adv_rep.duty_reason, "adverse_review_duty_discharged")
+        adv_replay = replay_frozen_receipt(adv_rep.or01_receipt)
+        self.assertTrue(adv_replay.matches)
+        self.assertEqual(adv_replay.first.duty_verdict, Verdict.SUPPORTED)
 
     def test_wrong_job_orphan_conflicting_attempts_and_outcome_dedup(self) -> None:
         reqs = (
