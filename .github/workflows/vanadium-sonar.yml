@@ -393,10 +393,12 @@ jobs:
           cd python/SOLScript
           python3 -m pytest tests/test_shrapnel_concept_bridge.py tests/test_epistemic_standing.py \
             tests/test_evidence_gate.py tests/test_operational_proof_or01.py \
+            tests/test_fleet_rollout_proof.py \
             --cov=solscript.shrapnel_concept_bridge \
             --cov=solscript.epistemic \
             --cov=solscript.evidence_gate \
             --cov=solscript.operational_proof \
+            --cov=solscript.fleet_rollout_proof \
             --cov-report=xml:../../coverage/python-solscript.xml \
             --cov-report=term-missing -q
           cd ../..
