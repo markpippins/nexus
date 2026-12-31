@@ -98,6 +98,19 @@ def make_conn(*, claim=None, expired=None, terminal=None, release_error=None):
     return FakeConn(handler)
 
 
+def test_role_lease_helpers_bind_scope_for_isolation():
+    conn = make_conn()
+    lane.check_role_lease_available(conn, "engineer", scope="private")
+    lane.consume_role_lease(conn, "engineer", lease_id="99999999-9999-4999-8999-999999999999", scope="private")
+
+    lease_calls = [
+        (sql, params) for sql, params in conn.executed
+        if "tackle.role_leases" in sql
+    ]
+    assert lease_calls[0][1] == ("engineer", "private")
+    assert lease_calls[1][1] == ("99999999-9999-4999-8999-999999999999", "engineer", "private")
+
+
 def test_build_prompt_names_request_claim_acceptance_and_outcome_command():
     prompt = lane.build_prompt("devops", claim_row())
 
