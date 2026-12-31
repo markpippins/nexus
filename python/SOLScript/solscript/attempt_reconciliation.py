@@ -349,8 +349,6 @@ def _evaluate_attempt_projection(
             conflicts.append(f"late_completed_outcome_for_{job.state}_job:{claim.id}:{job.id}")
 
     terminal_witnesses = outcome_count + reason_witness
-    if claim.state == STATE_ACTIVE and terminal_witnesses == 0:
-        terminal_witnesses = 0
 
     matching_job = 1
     if not claim.harness_job_id:
@@ -390,10 +388,7 @@ def _evaluate_attempt_projection(
     elif outcome_count == 1 and claim_outcomes[0].outcome_type == OUTCOME_BLOCKED:
         bucket = "adverse_outcome_backed"
     elif reason_witness == 1:
-        if replacement_id is None and not has_later_retry and claim.release_reason in RETRYABLE_REASONS:
-            bucket = "adverse_reason_only"
-        else:
-            bucket = "adverse_reason_only"
+        bucket = "adverse_reason_only"
     else:
         bucket = "recovery_awaiting_owner"
 
