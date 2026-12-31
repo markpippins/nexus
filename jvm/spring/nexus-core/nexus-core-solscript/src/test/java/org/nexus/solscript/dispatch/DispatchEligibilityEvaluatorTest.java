@@ -197,4 +197,17 @@ class DispatchEligibilityEvaluatorTest {
         assertEquals(1, fenced.blockingEdges().size());
         assertEquals("e-new", fenced.blockingEdges().get(0).edgeId());
     }
+
+    @Test
+    void repositoryClassInitializesCleanlyAndFailsClosedWithoutDataSource() {
+        var repo = new PgDispatchEligibilityRepository(
+            new org.springframework.beans.factory.support.StaticListableBeanFactory().getBeanProvider(javax.sql.DataSource.class),
+            new org.springframework.beans.factory.support.StaticListableBeanFactory().getBeanProvider(com.fasterxml.jackson.databind.ObjectMapper.class)
+        );
+        var snap = repo.readSnapshot("11111111-1111-4111-8111-111111111111", T1, T1);
+        var exp = evaluator.evaluate(snap);
+        assertEquals(Disposition.NON_PROOF, exp.disposition());
+        assertFalse(exp.bindingsReadable());
+        assertTrue(exp.nonProofReasons().contains("READ_ERROR:DATASOURCE_UNAVAILABLE"));
+    }
 }

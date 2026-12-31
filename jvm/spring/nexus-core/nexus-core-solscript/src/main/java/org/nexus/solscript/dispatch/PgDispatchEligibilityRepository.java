@@ -27,7 +27,7 @@ import java.util.UUID;
 @Repository
 public class PgDispatchEligibilityRepository {
 
-    private static final Instant PG_INFINITY_THRESHOLD = Instant.parse("294276-01-01T00:00:00Z");
+    private static final Instant PG_INFINITY_THRESHOLD = Instant.parse("9999-01-01T00:00:00Z");
 
     private final ObjectProvider<DataSource> dataSourceProvider;
     private final ObjectMapper objectMapper;
