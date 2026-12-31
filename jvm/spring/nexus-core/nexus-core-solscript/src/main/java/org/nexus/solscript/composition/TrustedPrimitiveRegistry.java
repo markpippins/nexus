@@ -18,6 +18,7 @@ import org.nexus.solscript.dispatch.DispatchEligibilityModels.Disposition;
 import org.nexus.solscript.dispatch.DispatchEligibilityModels.SnapshotFrame;
 import org.nexus.solscript.dispatch.PgDispatchEligibilityRepository;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -51,6 +52,7 @@ public class TrustedPrimitiveRegistry {
     private final ObjectMapper canonicalMapper;
     private final Path persistencePath;
 
+    @Autowired
     public TrustedPrimitiveRegistry(ObjectProvider<PgDispatchEligibilityRepository> pgRepoProvider) {
         this(pgRepoProvider, defaultPersistencePath());
     }

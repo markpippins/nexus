@@ -24,6 +24,8 @@ import java.util.Set;
  */
 public final class CompositionValidator {
 
+    private static final java.util.regex.Pattern SAFE_ID = java.util.regex.Pattern.compile("^[a-zA-Z0-9._-]+$");
+
     private static final List<String> FORBIDDEN_PREFIXES = List.of(
         "http://", "https://", "jdbc:", "file:", "bean:", "class:", "exec:", "script:", "direct:", "nats:", "sql:"
     );
@@ -40,6 +42,8 @@ public final class CompositionValidator {
         }
         if (spec.compositionId() == null || spec.compositionId().isBlank()) {
             errors.add("MISSING_COMPOSITION_ID");
+        } else if (!SAFE_ID.matcher(spec.compositionId()).matches()) {
+            errors.add("FORBIDDEN_RAW_DSL_OR_URI:compositionId");
         }
         if (spec.steps() == null || spec.steps().isEmpty()) {
             errors.add("EMPTY_STEPS");
@@ -50,6 +54,10 @@ public final class CompositionValidator {
         for (CompositionStep step : spec.steps()) {
             if (step.stepId() == null || step.stepId().isBlank()) {
                 errors.add("MISSING_STEP_ID");
+                continue;
+            }
+            if (!SAFE_ID.matcher(step.stepId()).matches()) {
+                errors.add("FORBIDDEN_RAW_DSL_OR_URI:stepId:" + step.stepId());
                 continue;
             }
             if (byId.put(step.stepId(), step) != null) {
