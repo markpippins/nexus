@@ -140,6 +140,7 @@ CHECK_ROLE_LEASE_SQL = """
     SELECT id, role, channel, model, budget_units, consumed_units, window_end, expires_at
       FROM tackle.role_leases
      WHERE role = %s
+       AND scope = %s
        AND status = 'ACTIVE'
        AND COALESCE(expires_at, window_end) > NOW()
      ORDER BY (budget_units IS NULL OR consumed_units < budget_units) DESC,
@@ -152,6 +153,8 @@ CONSUME_ROLE_LEASE_SQL = """
        SET consumed_units = consumed_units + 1,
            updated_at = NOW()
      WHERE id = %s::uuid
+       AND role = %s
+       AND scope = %s
        AND status = 'ACTIVE'
        AND COALESCE(expires_at, window_end) > NOW()
        AND (budget_units IS NULL OR consumed_units < budget_units)
@@ -165,6 +168,8 @@ EXHAUST_ROLE_LEASE_SQL = """
            release_reason = 'exhausted',
            updated_at = NOW()
      WHERE id = %s::uuid
+       AND role = %s
+       AND scope = %s
        AND status = 'ACTIVE'
     RETURNING id
 """
@@ -838,9 +843,9 @@ def query_admission_headroom(conn, role: str) -> tuple[int | None, int | None]:
     return global_remaining, role_remaining
 
 
-def check_role_lease_available(conn, role: str) -> tuple[bool, str | None, dict[str, Any] | None]:
+def check_role_lease_available(conn, role: str, scope: str = "default") -> tuple[bool, str | None, dict[str, Any] | None]:
     """Fail-closed check for an active, unexpired `tackle.role_leases` row with budget."""
-    rows = _query_dicts(conn, CHECK_ROLE_LEASE_SQL, (role,))
+    rows = _query_dicts(conn, CHECK_ROLE_LEASE_SQL, (role, scope))
     if not rows:
         return False, "LEASE_REQUIRED", None
     lease = dict(rows[0])
@@ -856,16 +861,17 @@ def consume_role_lease(
     role: str,
     *,
     lease_id: str | None = None,
+    scope: str = "default",
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
     """Consume 1 unit from an active `tackle.role_leases` row (fail-closed)."""
     target_id = lease_id
     if not target_id:
-        ok, reason, lease = check_role_lease_available(conn, role)
+        ok, reason, lease = check_role_lease_available(conn, role, scope)
         if not ok or lease is None:
             return False, reason, lease
         target_id = str(lease["id"])
 
-    rows = _query_dicts(conn, CONSUME_ROLE_LEASE_SQL, (str(target_id),))
+    rows = _query_dicts(conn, CONSUME_ROLE_LEASE_SQL, (str(target_id), role, scope))
     if not rows:
         return False, "BUDGET_EXHAUSTED", None
     updated = dict(rows[0])
@@ -873,7 +879,7 @@ def consume_role_lease(
     consumed = int(updated.get("consumed_units") or 0)
     if budget is not None and consumed >= int(budget):
         try:
-            _query_dicts(conn, EXHAUST_ROLE_LEASE_SQL, (str(updated["id"]),))
+            _query_dicts(conn, EXHAUST_ROLE_LEASE_SQL, (str(updated["id"]), role, scope))
         except Exception:  # noqa: BLE001 — best effort exhaustion transition
             pass
     return True, None, updated

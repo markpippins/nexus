@@ -3980,6 +3980,9 @@ export function createRoutes(pool: Pool): Router {
       campaign: body.campaign,
       consumeRoleLease: body.consumeRoleLease ?? body.consume_role_lease,
       scope: body.scope,
+      leaseId: body.leaseId ?? body.lease_id,
+      channel: body.channel,
+      idempotencyKey: body.idempotencyKey ?? body.idempotency_key,
     });
     res.status(result.status).json(result.body);
   });

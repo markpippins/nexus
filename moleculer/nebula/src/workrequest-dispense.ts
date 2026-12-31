@@ -113,25 +113,47 @@ export const CLAIM_NEXT_CAMPAIGN_SQL = `
 `;
 
 export const CHECK_ROLE_LEASE_SQL = `
-  SELECT id, role, channel, model, budget_units, consumed_units, window_end, expires_at
+  SELECT id, role, scope, channel, holder_session_id, status, model,
+         budget_units, consumed_units, window_end, expires_at
     FROM tackle.role_leases
-   WHERE role = $1
-     AND status = 'ACTIVE'
-     AND COALESCE(expires_at, window_end) > NOW()
-   ORDER BY (budget_units IS NULL OR consumed_units < budget_units) DESC,
+   WHERE (($4::uuid IS NOT NULL AND id = $4::uuid)
+       OR ($4::uuid IS NULL
+       AND role = $1
+       AND scope = $2
+       AND ($3::text IS NULL OR channel = $3::text)
+       AND status = 'ACTIVE'
+       AND COALESCE(expires_at, window_end) > NOW()))
+   ORDER BY CASE WHEN holder_session_id IS NULL
+                      OR ($5::text IS NOT NULL AND holder_session_id = $5::text)
+                 THEN 0 ELSE 1 END,
+            (budget_units IS NULL OR consumed_units < budget_units) DESC,
             COALESCE(expires_at, window_end) DESC
    LIMIT 1
 `;
+
+export const CHECK_ROLE_LEASE_FOR_UPDATE_SQL = `${CHECK_ROLE_LEASE_SQL.trimEnd()}\n  FOR UPDATE`;
 
 export const CONSUME_ROLE_LEASE_SQL = `
   UPDATE tackle.role_leases
      SET consumed_units = consumed_units + 1,
          updated_at = NOW()
    WHERE id = $1::uuid
+     AND role = $2
+     AND scope = $3
+     AND ($4::text IS NULL OR channel = $4::text)
+     AND (holder_session_id IS NULL OR ($5::text IS NOT NULL AND holder_session_id = $5::text))
      AND status = 'ACTIVE'
      AND COALESCE(expires_at, window_end) > NOW()
      AND (budget_units IS NULL OR consumed_units < budget_units)
-  RETURNING id, role, channel, model, consumed_units, budget_units, window_end
+  RETURNING id, role, scope, channel, holder_session_id, model, consumed_units,
+            budget_units, window_end, expires_at
+`;
+
+export const RECHECK_ROLE_LEASE_SQL = `
+  SELECT id, role, scope, channel, holder_session_id, status,
+         budget_units, consumed_units, window_end, expires_at
+    FROM tackle.role_leases
+   WHERE id = $1::uuid
 `;
 
 export const EXHAUST_ROLE_LEASE_SQL = `
@@ -141,6 +163,8 @@ export const EXHAUST_ROLE_LEASE_SQL = `
          release_reason = 'exhausted',
          updated_at = NOW()
    WHERE id = $1::uuid
+     AND role = $2
+     AND scope = $3
      AND status = 'ACTIVE'
   RETURNING id
 `;
@@ -158,6 +182,9 @@ export interface DispenseInput {
   campaign?: unknown;
   consumeRoleLease?: unknown;
   scope?: unknown;
+  leaseId?: unknown;
+  channel?: unknown;
+  idempotencyKey?: unknown;
 }
 
 export interface DispenseResult {
@@ -172,6 +199,24 @@ interface ParsedInput {
   campaign: string | null;
   consumeRoleLease: boolean;
   scope: string;
+  leaseId: string | null;
+  channel: string | null;
+  idempotencyKey: string | null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHANNEL_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const DISPENSE_IDEMPOTENCY_MAX = 1000;
+type AuthorityCode = "DISPENSED" | "QUEUE_EMPTY" | "LEASE_REQUIRED" | "BUDGET_EXHAUSTED" |
+  "SCOPE_MISMATCH" | "LEASE_MISMATCH" | "CLAIM_BIND_FAILED";
+
+const dispenseIdempotencyCache = new Map<string, {
+  fingerprint: string;
+  body: Record<string, any>;
+}>();
+
+export function clearDispenseIdempotencyCache(): void {
+  dispenseIdempotencyCache.clear();
 }
 
 export function claimIdPrefixOf(claimId: string): string {
@@ -286,6 +331,30 @@ function validateDispenseInput(
     scope = trimmed || DEFAULT_SCOPE;
   }
 
+  let leaseId: string | null = null;
+  if (input.leaseId !== undefined && input.leaseId !== null) {
+    if (typeof input.leaseId !== "string" || !UUID_RE.test(input.leaseId.trim())) {
+      return { ok: false, result: { status: 400, body: { error: "invalid_lease_id", detail: "leaseId must be a UUID" } } };
+    }
+    leaseId = input.leaseId.trim();
+  }
+
+  let channel: string | null = null;
+  if (input.channel !== undefined && input.channel !== null) {
+    if (typeof input.channel !== "string" || !CHANNEL_RE.test(input.channel)) {
+      return { ok: false, result: { status: 400, body: { error: "invalid_channel", detail: "channel must match ^[a-z0-9][a-z0-9_-]{0,63}$" } } };
+    }
+    channel = input.channel;
+  }
+
+  let idempotencyKey: string | null = null;
+  if (input.idempotencyKey !== undefined && input.idempotencyKey !== null) {
+    if (typeof input.idempotencyKey !== "string" || input.idempotencyKey.length < 1 || input.idempotencyKey.length > 128) {
+      return { ok: false, result: { status: 400, body: { error: "invalid_idempotency_key", detail: "idempotencyKey must be 1 to 128 characters" } } };
+    }
+    idempotencyKey = input.idempotencyKey;
+  }
+
   if (
     input.consumeRoleLease !== undefined &&
     input.consumeRoleLease !== null &&
@@ -303,7 +372,7 @@ function validateDispenseInput(
 
   return {
     ok: true,
-    value: { role, leaseSeconds, holderSessionId, campaign, consumeRoleLease, scope },
+    value: { role, leaseSeconds, holderSessionId, campaign, consumeRoleLease, scope, leaseId, channel, idempotencyKey },
   };
 }
 
@@ -315,51 +384,128 @@ async function releaseClaimBestEffort(db: Queryable, claimId: string, reason: st
   }
 }
 
+function balance(row: any): { consumed: number; budget: number | null; remaining: number | null; status: string | null } {
+  const consumed = Number(row?.consumed_units ?? 0);
+  const budget = row?.budget_units === undefined || row?.budget_units === null ? null : Number(row.budget_units);
+  return { consumed, budget, remaining: budget === null ? null : Math.max(0, budget - consumed), status: row?.status ?? null };
+}
+
+function authorityResult(code: AuthorityCode, reason: string, row: any, parsed: ParsedInput, granted?: any) {
+  const before = balance(row);
+  return {
+    verdict: code === "DISPENSED" ? "ADMIT" : code === "QUEUE_EMPTY" ? "NO_OP" : "REFUSE",
+    code,
+    reason,
+    leaseId: parsed.leaseId ?? (row?.id == null ? null : String(row.id)),
+    role: parsed.role,
+    scope: parsed.scope,
+    grantedScope: granted?.scope ?? row?.scope ?? null,
+    channel: parsed.channel,
+    grantedChannel: granted?.channel ?? row?.channel ?? null,
+    holderSessionId: parsed.holderSessionId,
+    grantedHolderSessionId: granted?.holder_session_id ?? row?.holder_session_id ?? null,
+    replayed: false,
+    before,
+    after: before,
+  };
+}
+
+export function evaluateLeaseAuthority(leaseRow: any, parsedInput: {
+  role: string; scope: string; channel: string | null; holderSessionId: string | null;
+}, nowMs = Date.now()): { code: AuthorityCode; reason: string; receipt: any } {
+  const receipt = (code: AuthorityCode, reason: string) => ({
+    ...authorityResult(code, reason, leaseRow, { ...parsedInput, leaseId: leaseRow?.id ? String(leaseRow.id) : null } as ParsedInput),
+  });
+  if (!leaseRow) return { code: "LEASE_REQUIRED", reason: "lease_required", receipt: receipt("LEASE_REQUIRED", "lease_required") };
+  if (leaseRow.scope !== undefined && leaseRow.scope !== null && leaseRow.scope !== parsedInput.scope) {
+    return { code: "SCOPE_MISMATCH", reason: "scope_mismatch", receipt: receipt("SCOPE_MISMATCH", "scope_mismatch") };
+  }
+  if (leaseRow.role !== undefined && leaseRow.role !== null && leaseRow.role !== parsedInput.role) {
+    return { code: "LEASE_MISMATCH", reason: "role_mismatch", receipt: receipt("LEASE_MISMATCH", "role_mismatch") };
+  }
+  if (parsedInput.channel !== null && leaseRow.channel !== undefined && leaseRow.channel !== null && leaseRow.channel !== parsedInput.channel) {
+    return { code: "LEASE_MISMATCH", reason: "channel_mismatch", receipt: receipt("LEASE_MISMATCH", "channel_mismatch") };
+  }
+  if (leaseRow.holder_session_id !== undefined && leaseRow.holder_session_id !== null &&
+      (parsedInput.holderSessionId === null || parsedInput.holderSessionId !== leaseRow.holder_session_id)) {
+    return { code: "LEASE_MISMATCH", reason: "holder_session_mismatch", receipt: receipt("LEASE_MISMATCH", "holder_session_mismatch") };
+  }
+  if (leaseRow.status !== undefined && leaseRow.status !== null && leaseRow.status !== "ACTIVE") {
+    return { code: "LEASE_MISMATCH", reason: "lease_inactive", receipt: receipt("LEASE_MISMATCH", "lease_inactive") };
+  }
+  const expiry = leaseRow.expires_at ?? leaseRow.window_end;
+  if (expiry !== undefined && expiry !== null && new Date(expiry).getTime() <= nowMs) {
+    return { code: "LEASE_MISMATCH", reason: "lease_expired", receipt: receipt("LEASE_MISMATCH", "lease_expired") };
+  }
+  const budget = leaseRow.budget_units === null || leaseRow.budget_units === undefined ? null : Number(leaseRow.budget_units);
+  const consumed = Number(leaseRow.consumed_units ?? 0);
+  if (budget !== null && consumed >= budget) {
+    return { code: "BUDGET_EXHAUSTED", reason: "budget_exhausted", receipt: receipt("BUDGET_EXHAUSTED", "budget_exhausted") };
+  }
+  return { code: "DISPENSED", reason: "admitted", receipt: receipt("DISPENSED", "admitted") };
+}
+
+function refusal(code: AuthorityCode, reason: string, parsed: ParsedInput, row: any, detail: string): DispenseResult {
+  const receipt = authorityResult(code, reason, row, parsed);
+  return { status: 409, body: {
+    dispensed: false, error: code, code, role: parsed.role, detail, authorityReceipt: receipt,
+    ...(row?.id ? { leaseId: String(row.id) } : {}),
+    ...(code === "BUDGET_EXHAUSTED" && row?.budget_units !== undefined ? { consumed: Number(row.consumed_units ?? 0), budget: Number(row.budget_units) } : {}),
+  } };
+}
+
 export async function dispenseWorkRequest(
   db: Queryable,
   input: DispenseInput
 ): Promise<DispenseResult> {
   const validated = validateDispenseInput(input);
   if (!validated.ok) return validated.result;
-  const { role, leaseSeconds, holderSessionId, campaign, consumeRoleLease, scope } = validated.value;
+  const parsed = validated.value;
+  const { role, leaseSeconds, holderSessionId, campaign, consumeRoleLease, scope, leaseId, channel, idempotencyKey } = parsed;
+
+  const fingerprint = JSON.stringify([role, scope, channel, holderSessionId, leaseId]);
+  if (consumeRoleLease && idempotencyKey) {
+    const cached = dispenseIdempotencyCache.get(idempotencyKey);
+    if (cached) {
+      if (cached.fingerprint !== fingerprint) {
+        const prior = JSON.parse(cached.fingerprint) as any[];
+        const code = prior[1] !== scope ? "SCOPE_MISMATCH" : "LEASE_MISMATCH";
+        return refusal(code, code === "SCOPE_MISMATCH" ? "scope_mismatch" : "idempotency_key_mismatch", parsed, null, "Idempotency key was used with different authority input");
+      }
+      const body = JSON.parse(JSON.stringify(cached.body));
+      body.authorityReceipt.replayed = true;
+      body.authorityReceipt.before = body.authorityReceipt.after;
+      return { status: 200, body };
+    }
+  }
+
+  const connectable = (db as any).connect;
+  const client: any = consumeRoleLease && typeof connectable === "function" ? await connectable.call(db) : null;
+  const q: Queryable = client || db;
+  const transactional = !!client;
+  const rollback = async () => { if (transactional) { try { await client.query("ROLLBACK"); } catch { /* best effort */ } } };
+  if (transactional) await client.query("BEGIN");
 
   let activeLease: any = null;
   if (consumeRoleLease) {
     try {
-      const leaseCheck = await db.query(CHECK_ROLE_LEASE_SQL, [role]);
+      const leaseCheck = await q.query(transactional ? CHECK_ROLE_LEASE_FOR_UPDATE_SQL : CHECK_ROLE_LEASE_SQL,
+        [role, scope, channel, leaseId, holderSessionId]);
       if (!leaseCheck.rows || leaseCheck.rows.length === 0) {
-        return {
-          status: 409,
-          body: {
-            dispensed: false,
-            error: "LEASE_REQUIRED",
-            code: "LEASE_REQUIRED",
-            role,
-            detail: `No active unexpired role lease for role '${role}'`,
-          },
-        };
+        await rollback();
+        if (transactional) client.release();
+        return refusal("LEASE_REQUIRED", "lease_required", parsed, null, `No active unexpired role lease for role '${role}'`);
       }
       activeLease = leaseCheck.rows[0];
-      const budget = activeLease.budget_units === null || activeLease.budget_units === undefined
-        ? null
-        : Number(activeLease.budget_units);
-      const consumed = Number(activeLease.consumed_units ?? 0);
-      if (budget !== null && consumed >= budget) {
-        return {
-          status: 409,
-          body: {
-            dispensed: false,
-            error: "BUDGET_EXHAUSTED",
-            code: "BUDGET_EXHAUSTED",
-            role,
-            leaseId: String(activeLease.id),
-            consumed,
-            budget,
-            detail: `Role lease budget exhausted for role '${role}'`,
-          },
-        };
+      const authority = evaluateLeaseAuthority(activeLease, parsed);
+      if (authority.code !== "DISPENSED") {
+        await rollback();
+        if (transactional) client.release();
+        return refusal(authority.code, authority.reason, parsed, activeLease, `Role lease refused: ${authority.reason}`);
       }
     } catch (err: any) {
+      await rollback();
+      if (transactional) client.release();
       return {
         status: 500,
         body: {
@@ -373,11 +519,13 @@ export async function dispenseWorkRequest(
   let row: any;
   try {
     const claimRes = campaign
-      ? await db.query(CLAIM_NEXT_CAMPAIGN_SQL, [role, leaseSeconds, campaign])
-      : await db.query(CLAIM_NEXT_SQL, [role, leaseSeconds]);
+      ? await q.query(CLAIM_NEXT_CAMPAIGN_SQL, [role, leaseSeconds, campaign])
+      : await q.query(CLAIM_NEXT_SQL, [role, leaseSeconds]);
     row = claimRes.rows?.[0] ?? null;
   } catch (err: any) {
     const msg = String(err?.message ?? err);
+    await rollback();
+    if (transactional) client.release();
     if (/invalid_role/i.test(msg)) {
       return { status: 400, body: { error: "invalid_role", detail: msg } };
     }
@@ -395,6 +543,9 @@ export async function dispenseWorkRequest(
       scope,
     };
     if (campaign) emptyBody.campaign = campaign;
+    if (consumeRoleLease) emptyBody.authorityReceipt = authorityResult("QUEUE_EMPTY", "queue_empty", activeLease, parsed);
+    await rollback();
+    if (transactional) client.release();
     return { status: 200, body: emptyBody };
   }
 
@@ -405,20 +556,18 @@ export async function dispenseWorkRequest(
   let roleLeaseSummary: Record<string, any> | undefined;
   if (consumeRoleLease && activeLease) {
     try {
-      const consumedRes = await db.query(CONSUME_ROLE_LEASE_SQL, [String(activeLease.id)]);
+      const consumedRes = await q.query(CONSUME_ROLE_LEASE_SQL,
+        [String(activeLease.id), role, scope, channel, holderSessionId]);
       if (!consumedRes.rows || consumedRes.rows.length === 0) {
-        await releaseClaimBestEffort(db, claimId, "capacity_denied");
-        return {
-          status: 409,
-          body: {
-            dispensed: false,
-            error: "BUDGET_EXHAUSTED",
-            code: "BUDGET_EXHAUSTED",
-            role,
-            leaseId: String(activeLease.id),
-            detail: `Role lease for role '${role}' was exhausted or revoked concurrently`,
-          },
-        };
+        const recheck = await q.query(RECHECK_ROLE_LEASE_SQL, [String(activeLease.id)]);
+        const post = recheck?.rows?.[0];
+        const evaluated = post ? evaluateLeaseAuthority(post, parsed) : null;
+        const authority = evaluated && evaluated.code !== "DISPENSED"
+          ? evaluated
+          : { code: "BUDGET_EXHAUSTED" as AuthorityCode, reason: "concurrent_exhaustion_or_revocation", receipt: null };
+        if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "capacity_denied");
+        if (transactional) client.release();
+        return refusal(authority.code, authority.reason, parsed, post ?? activeLease, `Role lease for role '${role}' was exhausted or revoked concurrently`);
       }
       const updated = consumedRes.rows[0];
       const budget = updated.budget_units === null || updated.budget_units === undefined
@@ -427,7 +576,7 @@ export async function dispenseWorkRequest(
       const consumed = Number(updated.consumed_units ?? 0);
       const exhausted = budget !== null && consumed >= budget;
       if (exhausted) {
-        await db.query(EXHAUST_ROLE_LEASE_SQL, [String(updated.id)]).catch(() => {});
+        await q.query(EXHAUST_ROLE_LEASE_SQL, [String(updated.id), role, scope]).catch(() => {});
       }
       roleLeaseSummary = {
         leaseId: String(updated.id),
@@ -436,7 +585,8 @@ export async function dispenseWorkRequest(
         exhausted,
       };
     } catch (err: any) {
-      await releaseClaimBestEffort(db, claimId, "capacity_denied");
+      if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "capacity_denied");
+      if (transactional) client.release();
       return {
         status: 500,
         body: {
@@ -451,15 +601,17 @@ export async function dispenseWorkRequest(
   if (holderSessionId) {
     boundJobId = `${holderSessionId}:${prefix}`;
     try {
-      await db.query(BIND_JOB_SQL, [claimId, boundJobId, role]);
+      await q.query(BIND_JOB_SQL, [claimId, boundJobId, role]);
     } catch (err: any) {
-      await releaseClaimBestEffort(db, claimId, "launch_failed");
+      if (transactional) await rollback(); else await releaseClaimBestEffort(db, claimId, "launch_failed");
+      if (transactional) client.release();
       return {
         status: 409,
         body: {
           dispensed: false,
           error: "claim_bind_failed",
           detail: String(err?.message ?? err),
+          ...(consumeRoleLease ? { code: "CLAIM_BIND_FAILED", authorityReceipt: authorityResult("CLAIM_BIND_FAILED", "bind_failed", activeLease, parsed) } : {}),
         },
       };
     }
@@ -496,6 +648,23 @@ export async function dispenseWorkRequest(
   }
   if (roleLeaseSummary) {
     responseBody.roleLease = roleLeaseSummary;
+  }
+  if (consumeRoleLease) {
+    const before = balance(activeLease);
+    const after = balance({ ...activeLease, consumed_units: roleLeaseSummary?.consumed, status: roleLeaseSummary?.exhausted ? "RELEASED" : activeLease?.status ?? "ACTIVE" });
+    responseBody.authorityReceipt = { ...authorityResult("DISPENSED", "dispensed", activeLease, parsed), before, after };
+  }
+  if (transactional) {
+    await client.query("COMMIT");
+    client.release();
+  }
+  if (consumeRoleLease && idempotencyKey) {
+    dispenseIdempotencyCache.set(idempotencyKey, { fingerprint, body: JSON.parse(JSON.stringify(responseBody)) });
+    while (dispenseIdempotencyCache.size > DISPENSE_IDEMPOTENCY_MAX) {
+      const oldest = dispenseIdempotencyCache.keys().next().value;
+      if (oldest === undefined) break;
+      dispenseIdempotencyCache.delete(oldest);
+    }
   }
   return { status: 200, body: responseBody };
 }
