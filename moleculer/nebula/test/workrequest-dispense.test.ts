@@ -3,6 +3,8 @@ import {
   claimIdPrefixOf,
   recommendedWorktreeFor,
 } from "../src/workrequest-dispense";
+import { readFileSync } from "fs";
+import { join } from "path";
 
 const REQUEST_ID = "11111111-1111-4111-8111-111111111111";
 const CLAIM_ID = "abcdef12-3456-4789-8abc-def012345678";
@@ -20,6 +22,12 @@ const claimRow = {
   prior_business_status: "APPROVED",
   lease_expires_at: "2026-12-29T22:00:00.000Z",
 };
+
+test("dispense implementation is byte-identical to nebula-srv", () => {
+  expect(readFileSync(join(__dirname, "../src/workrequest-dispense.ts"))).toEqual(
+    readFileSync(join(__dirname, "../../../typescript/nebula-srv/src/workrequest-dispense.ts"))
+  );
+});
 
 test("returns HTTP 200 dispensed=false queue_empty when queue has no eligible work", async () => {
   const query = jest.fn().mockResolvedValue({ rows: [] });
