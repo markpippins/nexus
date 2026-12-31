@@ -81,11 +81,11 @@ jobs:
 
   live-drift:
     name: "projection drift (live: database render sha)"
-    # `X64` is what keeps this on titanium: vanadium is the only other
-    # self-hosted runner and it is ARM64. Not a required context on `main` on
-    # purpose: it is the only gate that needs titanium awake and tackle-srv
-    # up, so blocking on it would trade a stale doc for a frozen repo.
-    runs-on: [self-hosted, Linux, X64]
+    # Runs on any LAN self-hosted runner (vanadium ARM64 or titanium X64) and
+    # queries the fleet tackle-srv on cesium (192.168.1.252:3410). Not a
+    # required context on `main` on purpose so a LAN/service outage cannot
+    # freeze merges.
+    runs-on: [self-hosted, Linux]
     timeout-minutes: 10
     # issues: write is only for the drift report (nightly and post-merge);
     # contents stays read.
@@ -106,12 +106,12 @@ jobs:
       # traceback from inside `drift`, so a down service is not read as drift.
       - name: tackle-srv must be reachable
         env:
-          TACKLE_SRV_URL: http://localhost:3410
+          TACKLE_SRV_URL: ${{ vars.TACKLE_SRV_URL || 'http://192.168.1.252:3410' }}
         run: curl -fsS --max-time 10 "${TACKLE_SRV_URL}/projections" > /dev/null
       - name: Checked-out docs must match the database render sha
         id: drift
         env:
-          TACKLE_SRV_URL: http://localhost:3410
+          TACKLE_SRV_URL: ${{ vars.TACKLE_SRV_URL || 'http://192.168.1.252:3410' }}
         run: |
           set -uo pipefail
           # tackle-srv stores absolute target paths rooted at its own checkout,
@@ -167,11 +167,11 @@ jobs:
           # the same issue; only the sentence naming the run differs.
           run_url = os.environ["RUN_URL"]
           if os.environ.get("TRIGGER") == "schedule":
-              when = "nightly live projection-drift check on titanium"
+              when = "nightly live projection-drift check against fleet tackle-srv"
               footer = f"Nightly run: {run_url}"
           else:
               ref = os.environ.get("REF_NAME") or "main"
-              when = f"live projection-drift check on titanium after the merge to `{ref}`"
+              when = f"live projection-drift check against fleet tackle-srv after the merge to `{ref}`"
               footer = f"Post-merge run: {run_url}"
 
           body = f"""The {when} found that a governed doc no longer matches the `last_sha256` tackle-srv recorded at its last render.
