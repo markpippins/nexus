@@ -184,6 +184,7 @@ class ReplayVerification:
     first: OR01SuiteReport
     second: OR01SuiteReport
     reason: str = ""
+    measured_nx03_receipt: Optional[ProofReceipt] = None
 
 
 @dataclass(frozen=True)
@@ -559,8 +560,10 @@ def _build_nx03_receipt(
     frame: ProofFrame,
     population: PopulationWitness,
     key_differences: Sequence[str],
-    replay_matches: int,
+    replay_matches: Optional[int],
     frozen_inputs: Dict[str, Any],
+    *,
+    source_or01_receipt: Optional[ProofReceipt] = None,
 ) -> ProofReceipt:
     nx_frame = ProofFrame(
         spec_key=SPEC_NX03,
@@ -574,6 +577,11 @@ def _build_nx03_receipt(
         source_ids=frame.source_ids,
         representation_ids=frame.representation_ids,
     )
+    nx_frozen = dict(frozen_inputs)
+    nx_frozen["replay_matches"] = replay_matches
+    if source_or01_receipt is not None:
+        nx_frozen["source_or01_digest"] = source_or01_receipt.read_set_digest
+        nx_frozen["source_or01_verdict"] = source_or01_receipt.verdict.value
     nx_attrs = {
         "subjectCount": 1 if population.included_count > 0 or population.total_observed > 0 else 0,
         "assertions": 1,
@@ -594,7 +602,7 @@ def _build_nx03_receipt(
         nx_prop,
         nx_frame,
         population=PopulationWitness(1, (nx_frame.subject_id,), (), (), True),
-        frozen_inputs=frozen_inputs,
+        frozen_inputs=nx_frozen,
     )
 
 
@@ -603,7 +611,7 @@ def evaluate_or01_followups(
     frame: ProofFrame,
     *,
     authorized_obligation: Optional[AuthorizedObligation] = None,
-    replay_matches: int = 1,
+    replay_matches: Optional[int] = None,
 ) -> OR01SuiteReport:
     """Run read-only dual-path OR-01 follow-up accounting and NX-03 proof check."""
     frozen = {
@@ -787,7 +795,14 @@ def evaluate_or01_followups(
         contrary_evidence=(duty_reason,) if duty_verdict in (Verdict.REFUTED, Verdict.CONFLICTING) else (),
         frozen_inputs=frozen,
     )
-    nx03_receipt = _build_nx03_receipt(frame, population, differences, replay_matches, frozen)
+    nx03_receipt = _build_nx03_receipt(
+        frame,
+        population,
+        differences,
+        replay_matches,
+        frozen,
+        source_or01_receipt=or01_receipt,
+    )
 
     return OR01SuiteReport(
         verdict=suite_verdict,
@@ -811,39 +826,85 @@ def evaluate_or01_followups(
 
 
 def replay_frozen_receipt(receipt: ProofReceipt) -> ReplayVerification:
-    """Reconstruct frozen snapshot, frame, and obligation from receipt and run twice."""
+    """Reconstruct frozen snapshot, frame, and obligation from receipt and run twice.
+
+    Supports OR-01 receipts, OR-01:duty receipts, and NX-03 operational-proof receipts.
+    Produces an independently measured `measured_nx03_receipt` linked to the source
+    OR-01 receipt digest.
+    """
     frozen = receipt.frozen_inputs or {}
     frame = _frame_from_dict(frozen["frame"])
     snapshot = _snapshot_from_dict(frozen["snapshot"])
     obligation = _obligation_from_dict(frozen.get("authorized_obligation"))
-    first = evaluate_or01_followups(snapshot, frame, authorized_obligation=obligation)
-    second = evaluate_or01_followups(snapshot, frame, authorized_obligation=obligation)
+    recorded_replay_matches = frozen.get("replay_matches") if receipt.spec_key == SPEC_NX03 else None
+
+    first = evaluate_or01_followups(
+        snapshot, frame, authorized_obligation=obligation, replay_matches=recorded_replay_matches
+    )
+    second = evaluate_or01_followups(
+        snapshot, frame, authorized_obligation=obligation, replay_matches=recorded_replay_matches
+    )
     witness_keys_first = tuple(a.witness_key for a in first.audits)
     witness_keys_second = tuple(a.witness_key for a in second.audits)
 
-    is_duty_receipt = receipt.spec_key == f"{SPEC_OR01}:duty"
-    expected_digest_ok = (
-        first.duty_receipt is not None
-        and second.duty_receipt is not None
-        and first.duty_receipt.read_set_digest == second.duty_receipt.read_set_digest == receipt.read_set_digest
-        and first.duty_verdict == receipt.verdict
-    ) if is_duty_receipt else (
-        first.or01_receipt.read_set_digest == second.or01_receipt.read_set_digest == receipt.read_set_digest
-        and first.verdict == receipt.verdict
-    )
-
-    matches = (
+    core_replay_ok = (
         first.verdict == second.verdict
         and first.duty_verdict == second.duty_verdict
         and first.duty_reason == second.duty_reason
-        and expected_digest_ok
+        and first.or01_receipt.read_set_digest == second.or01_receipt.read_set_digest
         and first.population == second.population
         and witness_keys_first == witness_keys_second
         and not first.key_differences
         and not second.key_differences
     )
+
+    if receipt.spec_key == f"{SPEC_OR01}:duty":
+        expected_digest_ok = (
+            first.duty_receipt is not None
+            and second.duty_receipt is not None
+            and first.duty_receipt.read_set_digest == second.duty_receipt.read_set_digest == receipt.read_set_digest
+            and first.duty_verdict == receipt.verdict
+        )
+    elif receipt.spec_key == SPEC_NX03:
+        source_digest = frozen.get("source_or01_digest")
+        source_verdict = frozen.get("source_or01_verdict")
+        source_link_ok = (
+            (source_digest is None or first.or01_receipt.read_set_digest == source_digest)
+            and (source_verdict is None or first.verdict.value == source_verdict)
+        )
+        expected_digest_ok = (
+            source_link_ok
+            and first.nx03_receipt.read_set_digest == second.nx03_receipt.read_set_digest == receipt.read_set_digest
+            and first.nx03_receipt.verdict == receipt.verdict
+            and (receipt.verdict != Verdict.SUPPORTED or (recorded_replay_matches == 1 and core_replay_ok))
+        )
+    else:
+        expected_digest_ok = (
+            first.or01_receipt.read_set_digest == second.or01_receipt.read_set_digest == receipt.read_set_digest
+            and first.verdict == receipt.verdict
+        )
+
+    matches = core_replay_ok and expected_digest_ok
+    measured_nx03 = _build_nx03_receipt(
+        frame,
+        first.population,
+        first.key_differences,
+        1 if matches else 0,
+        {
+            "frame": frozen["frame"],
+            "snapshot": frozen["snapshot"],
+            "authorized_obligation": frozen.get("authorized_obligation"),
+        },
+        source_or01_receipt=first.or01_receipt,
+    )
     reason = "deterministic_double_replay_matched" if matches else "replay_mismatch"
-    return ReplayVerification(matches=matches, first=first, second=second, reason=reason)
+    return ReplayVerification(
+        matches=matches,
+        first=first,
+        second=second,
+        reason=reason,
+        measured_nx03_receipt=measured_nx03,
+    )
 
 
 def perturb_single_witness(
@@ -1020,6 +1081,9 @@ def _format_cli_output(report: OR01SuiteReport, replay: Optional[ReplayVerificat
     if replay is not None:
         payload["replay_matches"] = replay.matches
         payload["replay_reason"] = replay.reason
+        if replay.measured_nx03_receipt is not None:
+            payload["nx03_verdict"] = replay.measured_nx03_receipt.verdict.value
+            payload["nx03_read_set_digest"] = replay.measured_nx03_receipt.read_set_digest
     return payload
 
 

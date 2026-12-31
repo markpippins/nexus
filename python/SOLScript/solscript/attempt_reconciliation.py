@@ -333,6 +333,7 @@ def _evaluate_attempt_projection(
     routing_gap: Optional[str],
     replacement_id: Optional[str],
     has_later_retry: bool,
+    eligible_roles_for_request: Sequence[str] = (),
 ) -> Tuple[Dict[str, Any], str, bool, Tuple[str, ...]]:
     """Compute NX-02 predicate attributes, bucket classification, and conflicts."""
     conflicts: List[str] = []
@@ -347,6 +348,16 @@ def _evaluate_attempt_projection(
     if job is not None and job.state in ("timed_out", "cancelled", "failed") and outcome_count > 0:
         if any(o.outcome_type == OUTCOME_COMPLETED for o in claim_outcomes):
             conflicts.append(f"late_completed_outcome_for_{job.state}_job:{claim.id}:{job.id}")
+
+    # Enforce standalone role alignment between claim, outcome, and eligible roles (Architect 76eeb88c)
+    eligible_set = set(eligible_roles_for_request)
+    if eligible_set and claim.role and claim.role not in eligible_set:
+        conflicts.append(f"ineligible_claim_role:{claim.id}:{claim.role}")
+    for outcome in claim_outcomes:
+        if claim.role and outcome.role != claim.role:
+            conflicts.append(f"outcome_role_mismatch:{claim.id}:{claim.role}!={outcome.role}")
+        elif eligible_set and outcome.role not in eligible_set:
+            conflicts.append(f"ineligible_outcome_role:{claim.id}:{outcome.role}")
 
     terminal_witnesses = outcome_count + reason_witness
 
@@ -553,6 +564,7 @@ def evaluate_nx02_attempts(snapshot: AttemptSnapshot, frame: ProofFrame) -> NX02
             routing_gap=routing_gap,
             replacement_id=replacement_id,
             has_later_retry=has_retry,
+            eligible_roles_for_request=eligible_by_request.get(claim.request_id, ()),
         )
 
         refs = [SourceRecordRef("resolution.work_request_claim", claim.id, claim.claimed_at, stable_digest(asdict(claim)))]
