@@ -551,8 +551,9 @@ jobs:
             --include=src/capacity-admission.ts \
             --include=src/ladder.ts \
             --include=src/admission.ts \
+            --include=src/procedure-index.ts \
             bash -e -c '
-              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission opencode-cli ladder admission; do
+              for suite in child-process codex-cli agy-cli terminal tester-attestation capacity-admission opencode-cli ladder admission procedure-index; do
                 ./node_modules/.bin/tsx "tests/$suite.test.ts"
               done
             '

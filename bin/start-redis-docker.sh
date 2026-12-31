@@ -39,7 +39,14 @@ echo "[redis] Starting Redis container..."
 #
 # If this container ever needs a durable volume, that is an infra change to make deliberately
 # with the disk headroom in mind -- not a flag smuggled in via a launcher script.
-if docker run --name ${CONTAINER_NAME} -p ${REDIS_PORT}:6379 -d redis:latest; then
+#
+# Bounded memory + no RDB forks (plan 8261684): the keyspace is ~2 MB, but an
+# unbounded Redis shares the host with primary PostgreSQL, so cap it and evict
+# LRU. RDB snapshots are disabled for the same false-durability reason as AOF
+# above -- /data is the overlay FS and is destroyed by `docker rm`.
+REDIS_MAXMEMORY="${REDIS_MAXMEMORY:-256mb}"
+if docker run --name ${CONTAINER_NAME} -p ${REDIS_PORT}:6379 -d redis:latest \
+    redis-server --maxmemory "${REDIS_MAXMEMORY}" --maxmemory-policy allkeys-lru --save ""; then
     echo "[redis] Container started."
 else
     echo "[redis] ERROR: Failed to start Redis container." >&2

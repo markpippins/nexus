@@ -577,13 +577,36 @@ export default class HarnessWorker extends Service {
 
     const row = taskResult.rows[0];
 
-    // Procedure index from Redis
+    // Procedure index: Redis first, PG read-through + best-effort re-warm on
+    // miss (plan 8261684) so D-009 R4 invalidation never empties the prompt.
     const key = `mem:idx:${row.role}`;
     let procedureIndex: any[] = [];
     try {
       const raw = await redis.get(key);
-      if (raw) procedureIndex = JSON.parse(raw);
-    } catch { /* empty */ }
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) procedureIndex = parsed;
+    } catch { /* fall through to PG */ }
+    if (procedureIndex.length === 0) {
+      try {
+        const pgIndex = await pool.query(
+          `SELECT DISTINCT ON (m.slug) m.slug, m.summary, m.tags
+             FROM tackle.role_memory rm
+             JOIN tackle.memory m ON m.id = rm.memory_id
+            WHERE rm.role = $1
+              AND rm.expiration_dt IS NULL
+            ORDER BY m.slug, rm.as_of_dt DESC`,
+          [row.role],
+        );
+        procedureIndex = pgIndex.rows.map((r: any) => ({
+          slug: String(r.slug),
+          summary: String(r.summary),
+          tags: Array.isArray(r.tags) ? r.tags : [],
+        }));
+        if (procedureIndex.length > 0) {
+          await redis.set(key, JSON.stringify(procedureIndex)).catch(() => undefined);
+        }
+      } catch { /* degrade to empty index */ }
+    }
     const procedureIndexText = procedureIndex.length === 0
       ? "(no procedure cards available for this role)"
       : procedureIndex.map((c: any) => `- **${c.slug}**: ${c.summary}`).join("\n");

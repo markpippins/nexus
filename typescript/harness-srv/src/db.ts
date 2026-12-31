@@ -3,13 +3,14 @@
  *
  * Resolves the full context chain:
  *   wind.tasks → tackle.tasks → tackle.prompts + tackle.roles
- *   Redis mem:idx:{role} → procedure card index
+ *   Redis mem:idx:{role} → procedure card index (PG read-through on miss)
  */
 
 import { Pool } from "pg";
 import Redis from "ioredis";
 import { opencodeProviderFromConfig, resolveBundleModelId } from "./model";
 import { decideConfigAdmission, decideRoleGovernance, type ConfigAdmission, type RoleGovernanceAdmission } from "./admission";
+import { loadProcedureIndex, type ProcedureCard } from "./procedure-index";
 
 const pool = new Pool({
   host: process.env.PG_HOST || "localhost",
@@ -36,11 +37,7 @@ export interface RoleContext {
   tool_acl: ToolAclEntry[];
 }
 
-export interface ProcedureCard {
-  slug: string;
-  summary: string;
-  tags: string[];
-}
+export type { ProcedureCard };
 
 export interface ToolAclEntry {
   mcp_id: string;
@@ -433,17 +430,16 @@ export async function checkConfigAdmission(role: string): Promise<ConfigAdmissio
 }
 
 /**
- * Get procedure card index for a role from Redis.
+ * Get procedure card index for a role: Redis first, PG read-through on miss
+ * (plan 8261684). See procedure-index.ts.
  */
 async function getProcedureIndex(role: string): Promise<ProcedureCard[]> {
-  const key = `mem:idx:${role}`;
-  const raw = await redis.get(key);
-  if (!raw) return [];
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return [];
-  }
+  return loadProcedureIndex(role, {
+    redisGet: (key) => redis.get(key),
+    redisSet: (key, value) => redis.set(key, value),
+    pgQuery: (sql, params) => pool.query(sql, params),
+    warn: (message, ...args) => console.warn(message, ...args),
+  });
 }
 
 /**
