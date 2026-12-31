@@ -52,6 +52,16 @@ from .events import (
     build_transition_event,
     stable_digest,
 )
+from .evidence_gate import (
+    ComponentResult,
+    PopulationWitness,
+    ProofFrame,
+    ProofReceipt,
+    SourceRecordRef,
+    Verdict,
+    build_conjunction_proposition,
+    evaluate_evidence_gate,
+)
 from .expression_compiler import ExpressionCompiler
 from .inference_engine import InferenceEngine, KnowledgeBase
 from .interpreter import ResolutionInterpreter
@@ -130,6 +140,14 @@ __all__ = [
     "build_evaluation_event",
     "build_transition_event",
     "stable_digest",
+    "Verdict",
+    "ProofFrame",
+    "SourceRecordRef",
+    "PopulationWitness",
+    "ComponentResult",
+    "ProofReceipt",
+    "build_conjunction_proposition",
+    "evaluate_evidence_gate",
     # Models
     "Concept",
     "ConceptAttribute",
