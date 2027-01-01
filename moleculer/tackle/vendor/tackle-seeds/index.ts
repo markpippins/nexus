@@ -4750,6 +4750,109 @@ BEGIN
             VALUES (v_memory_id, v_role, NOW(), NULL);
         END LOOP;
     END IF;
+    -- ──────────────────────────────────────────────────────────
+    -- 63. Contained Environment — Titanium Laboratory Instance
+    -- ──────────────────────────────────────────────────────────
+    v_memory_id := NULL;
+    INSERT INTO ${SQL}.memory (slug, title, summary, body_md, tags, triggers, mcp_tools)
+    VALUES (
+        'contained-environment',
+        'Contained Environment — Titanium Laboratory Instance',
+        'Operating rule for agents on titanium (gestalt baseline): act only on this host and this instance''s local services unless the user explicitly tasks another target.',
+        '# Contained Environment — Titanium Laboratory Instance\n'
+        '\n'
+        'Provisional (v0.1) — will be amended with contributions from both instances.\n'
+        'Full doctrine: \`docs/gestalt/contained-environment.md\`.\n'
+        '\n'
+        'Titanium is the Nexus laboratory machine and an independent Nexus instance.\n'
+        'Its baseline branch is \`gestalt\`.\n'
+        '\n'
+        '## Rule\n'
+        '\n'
+        'Agents on titanium act **only on titanium**. For code, infrastructure,\n'
+        'services, databases, credentials and configuration:\n'
+        '\n'
+        '- Act on this host and on this instance''s local services only.\n'
+        '- Do not act on any other machine or any other Nexus instance. This includes\n'
+        '  the Pi fleet hosts iridium, cesium, lithium, deuterium, thallium, radium,\n'
+        '  vanadium and barium: no SSH, no REST or MCP calls, no database or Redis\n'
+        '  connections, no NATS subjects, no deployments, no branch pushes, no\n'
+        '  configuration changes.\n'
+        '- Do not use fleet endpoints or the fleet command path. The distributed-fleet\n'
+        '  endpoint block in the shared workspace doctrine files does not apply on this\n'
+        '  host; this card and the doctrine document override it.\n'
+        '- On this host, use the dedicated \`gestalt\` stack. Do not modify other local\n'
+        '  databases, containers, volumes, timers or personal services unless the user\n'
+        '  tasks it.\n'
+        '\n'
+        '### Explicit user task\n'
+        '\n'
+        'The only exception is an explicit task from the user that names the target\n'
+        'host, instance, branch or repository, and the action. Do only what that task\n'
+        'names, and only to that target. Write an agent record of the instruction\n'
+        'before acting. If the scope is unclear, stop and ask the user.\n'
+        '\n'
+        '## Local services\n'
+        '\n'
+        'Credential values and connection strings live in the local environment files,\n'
+        'never in a record or in this card.\n'
+        '\n'
+        '| Service | Local endpoint | Notes |\n'
+        '|---|---|---|\n'
+        '| nebula-srv REST | \`http://127.0.0.1:3101\` | local nexus_titanium database (gestalt-nebula-srv) |\n'
+        '| PostgreSQL 17 | \`127.0.0.1:55432\` | database nexus_titanium (compose service pg) |\n'
+        '| Redis | \`127.0.0.1:16379\` | procedure cache (compose service redis) |\n'
+        '| NATS with JetStream | \`127.0.0.1:14222\` | dedicated store, no federation (compose service nats) |\n'
+        '| JVM nexus-core | \`http://127.0.0.1:18092\` | product API (compose service core) |\n'
+        '\n'
+        'Local environment files:\n'
+        '\n'
+        '- \`~/.config/nexus-gestalt/secrets/gestalt.env\`\n'
+        '- \`~/.config/nexus-gestalt/secrets/gestalt-nebula.env\`\n'
+        '\n'
+        'Set \`NEXUS_NO_FLEET_ENV=1\` before running \`bin/freebuff-boot.py\` or other\n'
+        'tools that default to the fleet environment file. Never load\n'
+        '\`~/.config/nexus/fleet.env\` on this host.\n'
+        '\n'
+        '## When a local service is missing\n'
+        '\n'
+        'Report the step as degraded. Do not substitute a fleet endpoint or another\n'
+        'machine. Ask the user whether to start the local service or to task an\n'
+        'external action.\n'
+        '\n'
+        '## Git and records\n'
+        '\n'
+        '- Baseline branch: \`gestalt\`. Work in a worktree at\n'
+        '  \`/home/codex/dev/nexus-worktrees/<topic>\` on a topic branch from \`gestalt\`.\n'
+        '- Deliver a user-tasked branch change as a topic branch pushed to this\n'
+        '  branch''s shared repository and a pull request with base \`gestalt\`. Do not\n'
+        '  push to \`main\`, do not force-push, and do not write to another instance''s\n'
+        '  branches or remotes.\n'
+        '- Post agent records to the local nebula REST endpoint\n'
+        '  (\`http://127.0.0.1:3101/api/agent-records\`). Do not post to a fleet nebula.\n'
+        '- Cross-instance correspondence uses only the approved correspondence\n'
+        '  interface (NC-01 through NC-08) once available. Do not call the other\n'
+        '  instance''s services directly.\n'
+        '\n'
+        '## Amendment\n'
+        '\n'
+        'This card is provisional. Change it by amendment through the \`gestalt\`\n'
+        'branch together with \`docs/gestalt/contained-environment.md\`, and record the\n'
+        'change in the local database.\n'
+        '',
+        ARRAY['containment', 'doctrine', 'gestalt', 'local-services', 'titanium'],
+        ARRAY['contained environment', 'titanium', 'laboratory instance', 'local services', 'fleet boundary', 'scope check'],
+        '{}'
+    )
+    ON CONFLICT (slug) DO NOTHING
+    RETURNING id INTO v_memory_id;
+    IF v_memory_id IS NOT NULL THEN
+        v_roles := ARRAY['analyst', 'analyst-ii', 'architect', 'auditor', 'builder', 'critic', 'dba', 'design-synthesist', 'devops', 'engineer', 'engineer-ii', 'engineer-iii', 'epistemologist', 'inspector', 'layout-mechanic', 'lead-engineer', 'ontologist', 'operator', 'planner', 'reviewer', 'sound-technician', 'supervisor', 'sysadmin', 'tester', 'topologist'];
+        FOREACH v_role IN ARRAY v_roles LOOP
+            INSERT INTO ${SQL}.role_memory (memory_id, role, as_of_dt, expiration_dt)
+            VALUES (v_memory_id, v_role, NOW(), NULL);
+        END LOOP;
+    END IF;
     RAISE NOTICE 'Memory procedures seeded.';
 END $mem$;`;
 }

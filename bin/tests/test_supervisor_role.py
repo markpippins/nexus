@@ -133,6 +133,9 @@ class SupervisorRoleContract(unittest.TestCase):
             # though it holds no WorkRequest execution authority. Added
             # 2026-11-06 so the binding is visible in review, not implied.
             "completion-announcement",
+            # Shared containment doctrine for the titanium gestalt instance:
+            # every role on this host is bound by the host/local-service boundary.
+            "contained-environment",
         }
         actual = {slug for slug, card in by_slug.items() if "supervisor" in card["roles"]}
         self.assertEqual(actual, expected)

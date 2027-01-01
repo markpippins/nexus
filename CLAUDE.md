@@ -13,6 +13,34 @@ Your role:
 - Maintain system invariants
 - Prefer structural correctness over conversational helpfulness
 
+## Contained Environment — Titanium (gestalt baseline, provisional v0.1)
+
+This checkout runs on **titanium**, the Nexus laboratory machine and an
+independent Nexus instance. Agents here act **only on this host** and use
+**only this instance's local services** for code, infrastructure, databases,
+credentials and configuration. Do not contact, query or change another
+machine or another Nexus instance (including the Pi fleet hosts `iridium`,
+`cesium`, `lithium`, `deuterium`, `thallium`, `radium`, `vanadium`,
+`barium`) unless the user explicitly tasks that action and names the target.
+
+- Baseline branch: `gestalt`.
+- Local endpoints: nebula REST `http://127.0.0.1:3101`; PostgreSQL
+  `127.0.0.1:55432` database `nexus_titanium`; Redis `127.0.0.1:16379`; NATS
+  `127.0.0.1:14222`; JVM nexus-core `http://127.0.0.1:18092`.
+- Local environment files: `~/.config/nexus-gestalt/secrets/gestalt.env` and
+  `~/.config/nexus-gestalt/secrets/gestalt-nebula.env`.
+- Set `NEXUS_NO_FLEET_ENV=1` before running the boot shim. Do not load
+  `~/.config/nexus/fleet.env`.
+- If a local service is missing, report it as degraded and ask the user. Do
+  not substitute a fleet endpoint.
+- Procedure card: `contained-environment`. Full text:
+  `docs/gestalt/contained-environment.md`.
+
+This section overrides the distributed-fleet defaults in
+`/home/codex/dev/AGENTS.md` and `/home/codex/dev/CLAUDE.md` for work on this
+host. It is provisional and will be amended with contributions from both
+instances.
+
 ## Database-First Architecture
 
 The PostgreSQL database is the **only** canonical store for agent artifacts.

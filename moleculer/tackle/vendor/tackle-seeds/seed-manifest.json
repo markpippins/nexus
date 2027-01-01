@@ -1,5 +1,5 @@
 {
-  "card_count": 62,
+  "card_count": 63,
   "cards": [
     {
       "body_md": "## Agent Config Role Definition\n\nEach agent role .md file (in `.opencode/agents/`) declares the role it activates\nas a YAML **comment**, never as a frontmatter key:\n\n```yaml\n---\n# assumes_role: <role>\ndescription: |\n  <what this role does>\nmode: primary\n---\n```\n\n### Why a comment\n\nopencode forwards unknown agent-frontmatter keys to the model provider as\noptions, and `openai-responses` transports reject any option they cannot\nrepresent:\n\n```\nError: assumes_role: cannot be represented by openai-responses\n```\n\nA live `assumes_role:` key therefore makes the agent unlaunchable on those\nmodels \u2014 it fails before the first token. Lenient transports accept the\nunknown option silently, so the same file works on some models and dies on\nothers. As a YAML comment the declaration is invisible to every parser (so it\nis never forwarded) while staying greppable for the persona-parity tests in\n`bin/tests/test_persona_bridge_parity.py` (P2/P3, with guard P4 against\nreverting to a live key).\n\nKeep frontmatter to keys opencode itself defines: `description`, `mode`,\n`model`, `temperature`, `tools`, `permission`, `options`, `disable`, `hidden`,\n`color`, `prompt`. Any other key carries the same rejection risk.\n\n### Fields\n- `# assumes_role`: the role this agent config activates (engineer, architect,\n  planner, ...). It must match the persona the file requests via\n  `.../opencode-persona`.\n- Inbox behaviour (`inbox_query` tag filters, `record_types`, `auto_present`,\n  `enrich_context`) is **not** declared in frontmatter. It comes from the\n  role's procedure cards and the R17 inbox tooling (`bin/check-inbox.sh`,\n  `nebula_get_inbox`). Do not add a `message:` block \u2014 as an unknown\n  frontmatter key it is forwarded to the provider and rejected exactly like a\n  live `assumes_role`.\n\n### Valid record_type values\nreport, analysis, assessment, inspection, prompt, response, engineering_log, architecture_note, decision",
@@ -250,6 +250,56 @@
         "what tools",
         "conduit-mcp",
         "MCP reference"
+      ]
+    },
+    {
+      "body_md": "# Contained Environment \u2014 Titanium Laboratory Instance\n\nProvisional (v0.1) \u2014 will be amended with contributions from both instances.\nFull doctrine: `docs/gestalt/contained-environment.md`.\n\nTitanium is the Nexus laboratory machine and an independent Nexus instance.\nIts baseline branch is `gestalt`.\n\n## Rule\n\nAgents on titanium act **only on titanium**. For code, infrastructure,\nservices, databases, credentials and configuration:\n\n- Act on this host and on this instance's local services only.\n- Do not act on any other machine or any other Nexus instance. This includes\n  the Pi fleet hosts iridium, cesium, lithium, deuterium, thallium, radium,\n  vanadium and barium: no SSH, no REST or MCP calls, no database or Redis\n  connections, no NATS subjects, no deployments, no branch pushes, no\n  configuration changes.\n- Do not use fleet endpoints or the fleet command path. The distributed-fleet\n  endpoint block in the shared workspace doctrine files does not apply on this\n  host; this card and the doctrine document override it.\n- On this host, use the dedicated `gestalt` stack. Do not modify other local\n  databases, containers, volumes, timers or personal services unless the user\n  tasks it.\n\n### Explicit user task\n\nThe only exception is an explicit task from the user that names the target\nhost, instance, branch or repository, and the action. Do only what that task\nnames, and only to that target. Write an agent record of the instruction\nbefore acting. If the scope is unclear, stop and ask the user.\n\n## Local services\n\nCredential values and connection strings live in the local environment files,\nnever in a record or in this card.\n\n| Service | Local endpoint | Notes |\n|---|---|---|\n| nebula-srv REST | `http://127.0.0.1:3101` | local nexus_titanium database (gestalt-nebula-srv) |\n| PostgreSQL 17 | `127.0.0.1:55432` | database nexus_titanium (compose service pg) |\n| Redis | `127.0.0.1:16379` | procedure cache (compose service redis) |\n| NATS with JetStream | `127.0.0.1:14222` | dedicated store, no federation (compose service nats) |\n| JVM nexus-core | `http://127.0.0.1:18092` | product API (compose service core) |\n\nLocal environment files:\n\n- `~/.config/nexus-gestalt/secrets/gestalt.env`\n- `~/.config/nexus-gestalt/secrets/gestalt-nebula.env`\n\nSet `NEXUS_NO_FLEET_ENV=1` before running `bin/freebuff-boot.py` or other\ntools that default to the fleet environment file. Never load\n`~/.config/nexus/fleet.env` on this host.\n\n## When a local service is missing\n\nReport the step as degraded. Do not substitute a fleet endpoint or another\nmachine. Ask the user whether to start the local service or to task an\nexternal action.\n\n## Git and records\n\n- Baseline branch: `gestalt`. Work in a worktree at\n  `/home/codex/dev/nexus-worktrees/<topic>` on a topic branch from `gestalt`.\n- Deliver a user-tasked branch change as a topic branch pushed to this\n  branch's shared repository and a pull request with base `gestalt`. Do not\n  push to `main`, do not force-push, and do not write to another instance's\n  branches or remotes.\n- Post agent records to the local nebula REST endpoint\n  (`http://127.0.0.1:3101/api/agent-records`). Do not post to a fleet nebula.\n- Cross-instance correspondence uses only the approved correspondence\n  interface (NC-01 through NC-08) once available. Do not call the other\n  instance's services directly.\n\n## Amendment\n\nThis card is provisional. Change it by amendment through the `gestalt`\nbranch together with `docs/gestalt/contained-environment.md`, and record the\nchange in the local database.\n",
+      "mcp_tools": [],
+      "roles": [
+        "analyst",
+        "analyst-ii",
+        "architect",
+        "auditor",
+        "builder",
+        "critic",
+        "dba",
+        "design-synthesist",
+        "devops",
+        "engineer",
+        "engineer-ii",
+        "engineer-iii",
+        "epistemologist",
+        "inspector",
+        "layout-mechanic",
+        "lead-engineer",
+        "ontologist",
+        "operator",
+        "planner",
+        "reviewer",
+        "sound-technician",
+        "supervisor",
+        "sysadmin",
+        "tester",
+        "topologist"
+      ],
+      "sha256": "912d36865a6f3ce57cf0b807c3b139ad25ec522e2f6ea2bbcb4df68d7f486b35",
+      "slug": "contained-environment",
+      "summary": "Operating rule for agents on titanium (gestalt baseline): act only on this host and this instance's local services unless the user explicitly tasks another target.",
+      "tags": [
+        "containment",
+        "doctrine",
+        "gestalt",
+        "local-services",
+        "titanium"
+      ],
+      "title": "Contained Environment \u2014 Titanium Laboratory Instance",
+      "triggers": [
+        "contained environment",
+        "titanium",
+        "laboratory instance",
+        "local services",
+        "fleet boundary",
+        "scope check"
       ]
     },
     {
@@ -2282,6 +2332,6 @@
       ]
     }
   ],
-  "role_count": 621,
+  "role_count": 646,
   "schema": "tackle"
 }
