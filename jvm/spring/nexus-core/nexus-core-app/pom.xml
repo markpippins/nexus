@@ -47,6 +47,14 @@
             <groupId>org.nexus.core</groupId>
             <artifactId>nexus-core-shrapnel</artifactId>
         </dependency>
+        <dependency>
+            <groupId>org.nexus.core</groupId>
+            <artifactId>nexus-core-nebula</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.nexus.core</groupId>
+            <artifactId>nexus-core-boot</artifactId>
+        </dependency>
         <!-- peb-kernel integration: the PEB admission kernel as an in-process
              module of the monolith. peb-api brings peb-core → peb-store/domain.
              The AdmissionControllerFacade REST surface is unchanged. -->

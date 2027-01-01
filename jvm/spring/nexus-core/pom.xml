@@ -51,6 +51,8 @@
         <module>nexus-core-wrp</module>
         <module>nexus-core-aegis</module>
         <module>nexus-core-shrapnel</module>
+        <module>nexus-core-nebula</module>
+        <module>nexus-core-boot</module>
         <module>nexus-core-app</module>
     </modules>
 
@@ -82,6 +84,16 @@
             <dependency>
                 <groupId>org.nexus.core</groupId>
                 <artifactId>nexus-core-correspondence</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.nexus.core</groupId>
+                <artifactId>nexus-core-nebula</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.nexus.core</groupId>
+                <artifactId>nexus-core-boot</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
