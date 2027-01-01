@@ -66,6 +66,25 @@ class TestV247ScopedMultiPlannerSql(unittest.TestCase):
             re.compile(r"INSERT\s+INTO\s+(?:tackle|nebula)\.", re.IGNORECASE),
         )
 
+    def test_every_tackle_bootstrap_uses_the_same_scoped_lease_ddl(self) -> None:
+        source = (REPO_ROOT / "typescript/tackle-seeds/canonical-shape.ts").read_text()
+        vendor = REPO_ROOT / "moleculer/tackle/vendor/tackle-seeds/canonical-shape.ts"
+        self.assertEqual(source, vendor.read_text())
+        ddl = source.split("export const ROLE_LEASE_STARTUP_SQL = ", 1)[1]
+        self.assertIn("ON tackle.role_leases (role, channel, scope) WHERE status = 'ACTIVE'", ddl)
+        self.assertIn("ON tackle.role_leases (role, channel) WHERE status = 'ACTIVE'", ddl)
+        self.assertIn("i.indisunique AND i.indisvalid AND i.indisready", ddl)
+        self.assertLess(ddl.index("RAISE EXCEPTION"), ddl.index("DROP INDEX"))
+        for adapter in (
+            "typescript/tackle-srv/src/db.ts",
+            "typescript/tackle-mcp/src/db.ts",
+            "moleculer/tackle/services/db.ts",
+        ):
+            with self.subTest(adapter=adapter):
+                body = (REPO_ROOT / adapter).read_text()
+                self.assertEqual(body.count("await exec(ROLE_LEASE_STARTUP_SQL)"), 1)
+                self.assertNotIn("idx_role_leases_active_per_role", body)
+
     def test_role_leases_scope_session_index_and_workrequest_channel(self) -> None:
         self.assertRegex(
             self.sql,

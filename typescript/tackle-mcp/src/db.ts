@@ -2,6 +2,7 @@ import { Pool, PoolClient, types } from "pg";
 import {
   seedMemoryProcedures,
   loadCanonicalRoleMemoryShape,
+  ROLE_LEASE_STARTUP_SQL,
   createModelsTableDdl,
   normalizeModelRow,
   buildModelsListQuery,
@@ -274,40 +275,7 @@ async function createSchema(
   // tackle-seeds — DO NOT restate the DDL inline (parity test enforces).
   await exec(loadCanonicalRoleMemoryShape(TACKLE_SCHEMA));
 
-  // role_leases — session-level role leases (RoleLeases / plan 1286):
-  // a bounded window + budget under which a role on a given channel may
-  // consume work. Mirrors execution.leases (per-request) but scoped to a
-  // role/session. One ACTIVE lease per role at a time.
-  await exec(`
-    CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.role_leases (
-      id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      role            TEXT NOT NULL,
-      channel         TEXT NOT NULL DEFAULT 'interactive'
-                      CHECK (channel IN ('interactive','opencode','ollama','unknown')),
-      model           TEXT,
-      window_start    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      window_end      TIMESTAMPTZ NOT NULL,
-      budget_units    INTEGER,
-      consumed_units  INTEGER NOT NULL DEFAULT 0,
-      status          TEXT NOT NULL DEFAULT 'ACTIVE'
-                      CHECK (status IN ('ACTIVE','EXPIRED','RELEASED')),
-      acquired_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at      TIMESTAMPTZ NOT NULL,
-      released_at     TIMESTAMPTZ,
-      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-
-  await exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_role_leases_active_per_role
-      ON ${TACKLE_SCHEMA}.role_leases (role)
-      WHERE status = 'ACTIVE'
-  `);
-  await exec(`
-    CREATE INDEX IF NOT EXISTS idx_role_leases_status
-      ON ${TACKLE_SCHEMA}.role_leases (status, expires_at)
-  `);
+  await exec(ROLE_LEASE_STARTUP_SQL);
 
   // ── Add FK constraints to roles(name) (idempotent for existing tables) ──
   await exec(`
