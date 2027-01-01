@@ -105,6 +105,19 @@ and loaded 48 cards. The separate end-of-turn coordination checkpoint
 (blackboard advance) failed because `nebula.roles` lacked an Engineer entry.
 Report that gap separately. Boot success does not authorize catalog changes.
 
+### Codex harness permissions
+
+Titanium enables Codex full access through
+[`90-codex-full-access.conf`](../../systemd-user/gestalt-harness-srv.service.d/90-codex-full-access.conf).
+Install the drop-in for the existing `gestalt-harness-srv.service` user unit
+by placing it in `~/.config/systemd/user/gestalt-harness-srv.service.d/`.
+When the harness has no active jobs, run `systemctl --user daemon-reload`
+and `systemctl --user restart gestalt-harness-srv.service`. Verify
+`GET http://127.0.0.1:3420/health` and confirm that new Codex invocations pass
+`--sandbox danger-full-access`. This mode gives those jobs the full filesystem
+and network access of the service account. The Titanium containment rules
+still govern their work.
+
 ## Git and records
 
 - Baseline branch: `gestalt`. Do the work in a worktree at
