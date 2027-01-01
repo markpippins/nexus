@@ -102,6 +102,16 @@ Working paths (byte-identical on both): `/health`, `/api/health`,
 `/api/observations/files/by-id/:observationId`, `/api/observations/files/:id`,
 `/api/stats`.
 
+## Storage profile and cutover note
+
+The prod-config NATS metrics measurement is recorded in
+`moleculer/benchmarks/2027-01-01-voyager-storage-profile.md`. The twin's prod
+config emits a Moleculer NATS transport heartbeat (~46 B per 10 s, 0 NATS
+messages per request, metrics in memory only with the default reporter off).
+The incumbent registry heartbeat (`startHeartbeat`, `serviceId: 114`, port
+`:8085`) is deliberately excluded and recorded on the `voyager` row in
+`moleculer/cutover-preconditions.yaml`.
+
 ## Trap worth knowing before porting another service
 
 moleculer-web matches `whitelist` masks with a **path** matcher, where `*` does

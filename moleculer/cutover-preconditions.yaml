@@ -98,8 +98,10 @@ twins:
   - name: voyager
     incumbent: typescript/voyager-srv
     state: canary-only
-    excluded: []
-    notes: Read-only service; canary-diffed.
+    excluded:
+      - item: registry startHeartbeat (:8085, serviceId 114)
+        owner: engineer
+    notes: Read-only service; canary-diffed. Twin prod config emits a Moleculer NATS transport heartbeat (~46 B per 10 s; see benchmarks/2027-01-01-voyager-storage-profile.md); incumbent registry heartbeat re-registration is a cutover step.
   - name: substance
     incumbent: typescript/substance-srv
     state: canary-only

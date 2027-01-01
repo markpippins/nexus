@@ -152,6 +152,20 @@ class TestFollowupDocsAndLedgers(unittest.TestCase):
         self.assertIn("deferred", status.lower())
         self.assertIn("42da3426-2d83-433d-a0ba-b8f598c3cd1f", status)
 
+    def test_voyager_heartbeat_exclusion_and_storage_profile(self):
+        data = yaml.safe_load((MOL / "cutover-preconditions.yaml").read_text())
+        voyager = next(e for e in data["twins"] if e["name"] == "voyager")
+        excluded = voyager.get("excluded", [])
+        self.assertTrue(
+            any("heartbeat" in item.get("item", "").lower() and "114" in item.get("item", "") for item in excluded),
+            f"voyager must exclude the incumbent registry heartbeat: {excluded}",
+        )
+        for item in excluded:
+            self.assertTrue(item.get("owner"), item)
+        profile = (MOL / "benchmarks" / "2027-01-01-voyager-storage-profile.md").read_text()
+        for token in ("12 messages / 7,106 bytes", "46 B", "0 events to NATS or storage", "584 B"):
+            self.assertIn(token, profile, f"storage profile missing measured figure: {token}")
+
     def test_codeql_ledger_backfills_recorded(self):
         entries = yaml.safe_load((MOL / "codeql-backfill-ledger.yaml").read_text())["entries"]
         by_service = {e["service"]: e for e in entries}
