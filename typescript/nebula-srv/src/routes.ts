@@ -48,6 +48,13 @@ import {
 } from './workrequest-lane';
 import { dispenseWorkRequest } from './workrequest-dispense';
 import { CorrespondenceService, FileCorrespondenceStore, type AdapterKind } from './correspondence/correspondence-service';
+import {
+  PeerDiscoveryRegistry,
+  SlashInquiryCompiler,
+  SpecPackageExchange,
+  CompatibilityAssessor,
+  GestaltReferralProjector,
+} from './correspondence/protocol-service';
 
 export {
   camelCaseRow,
@@ -10684,20 +10691,31 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   // GET /api/fleet/drain-status — server-side read-only drain check (active harness jobs, attempts, leases)
   router.get('/fleet/drain-status', fleetReleaseLimiter, fleet.getDrainStatus);
 
-  // ── Nexus Correspondence Intake (NC-01, NC-02, NC-03; Plan #8261698) ──
+  // ── Nexus Correspondence Intake & Protocol (NC-01..NC-08; Plan #8261698) ──
   const correspondenceStorePath = process.env.NEXUS_CORRESPONDENCE_STORE;
+  const allowedOriginsEnv = (process.env.NEXUS_CORRESPONDENCE_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const correspondenceService = new CorrespondenceService({
     localInstanceId: process.env.NEXUS_INSTANCE_ID || 'nexus-local',
+    allowedOrigins: allowedOriginsEnv.length > 0 ? allowedOriginsEnv : undefined,
     store: correspondenceStorePath ? new FileCorrespondenceStore(correspondenceStorePath) : undefined,
   });
+  const peerDiscovery = new PeerDiscoveryRegistry();
+  const slashCompiler = new SlashInquiryCompiler();
+  const specExchange = new SpecPackageExchange(
+    allowedOriginsEnv.length > 0 ? allowedOriginsEnv : ['iridium', 'titanium'],
+  );
+  const compatibilityAssessor = new CompatibilityAssessor();
+  const gestaltProjector = new GestaltReferralProjector(process.env.NEXUS_GESTALT_REFERRALS_STORE);
 
   // POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects)
+  // Principal is derived strictly from authenticated header (never from untrusted payload fields).
   router.post('/correspondence/reports', (req: Request, res: Response) => {
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
-      ? req.headers['x-correspondence-origin']
-      : (typeof req.body?.originId === 'string' && req.headers['x-correspondence-adapter'] === 'mcp'
-        ? req.body.originId
-        : undefined);
+      ? req.headers['x-correspondence-origin'].trim() || undefined
+      : undefined;
     const adapterRaw = typeof req.headers['x-correspondence-adapter'] === 'string'
       ? req.headers['x-correspondence-adapter']
       : 'rest';
@@ -10709,10 +10727,73 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   // GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval
   router.get('/correspondence/receipts/:receiptId', (req: Request, res: Response) => {
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
-      ? req.headers['x-correspondence-origin']
+      ? req.headers['x-correspondence-origin'].trim() || undefined
       : undefined;
     const result = correspondenceService.getReceipt(String(req.params.receiptId), callerOrigin);
     res.status(result.status).json(result.body);
+  });
+
+  // GET /api/correspondence/discovery — NC-04 peer-scoped capability discovery within local disclosure policy
+  router.get('/correspondence/discovery', (req: Request, res: Response) => {
+    const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
+      ? req.headers['x-correspondence-origin'].trim()
+      : '';
+    const audience = typeof req.query.audience === 'string' ? req.query.audience : '';
+    const revisions = typeof req.query.revisions === 'string'
+      ? req.query.revisions.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['1.0'];
+    const result = peerDiscovery.discover({
+      authenticatedPeerId: callerOrigin,
+      audience,
+      requestedRevisions: revisions,
+    });
+    res.status(result.status).json(result.ok ? result.response : { error: result.error, code: result.code });
+  });
+
+  // POST /api/correspondence/inquiries/compile — NC-05 local slash command compiler (read-only, zero mutations)
+  router.post('/correspondence/inquiries/compile', (req: Request, res: Response) => {
+    const result = slashCompiler.compile({
+      input: String(req.body?.input ?? ''),
+      audience: typeof req.body?.audience === 'string' ? req.body.audience : undefined,
+      policyVersion: typeof req.body?.policyVersion === 'string' ? req.body.policyVersion : undefined,
+      nowIso: typeof req.body?.nowIso === 'string' ? req.body.nowIso : undefined,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error, code: result.code });
+    }
+    res.status(200).json(result.inquiry);
+  });
+
+  // POST /api/correspondence/packages — NC-06 specification + as-of governing decisions package intake
+  router.post('/correspondence/packages', (req: Request, res: Response) => {
+    const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
+      ? req.headers['x-correspondence-origin'].trim()
+      : '';
+    const result = specExchange.ingest(req.body, callerOrigin);
+    res.status(result.status).json(result.receipt ?? { error: result.error, code: result.code });
+  });
+
+  // POST /api/correspondence/compatibility/assess — NC-07 semantic compatibility vs implementation conformance
+  router.post('/correspondence/compatibility/assess', (req: Request, res: Response) => {
+    if (!req.body?.peerA || !req.body?.peerB || !Array.isArray(req.body?.expectedCaseIds)) {
+      return res.status(400).json({ error: 'peerA, peerB, and expectedCaseIds are required', code: 'INVALID_INPUT' });
+    }
+    const result = compatibilityAssessor.assess({
+      peerA: req.body.peerA,
+      peerB: req.body.peerB,
+      expectedCaseIds: req.body.expectedCaseIds,
+      asOfCutoff: typeof req.body.asOfCutoff === 'string' ? req.body.asOfCutoff : new Date().toISOString(),
+    });
+    res.status(200).json(result);
+  });
+
+  // POST /api/correspondence/referrals — NC-08 non-commissioning Gestalt discrepancy referral
+  router.post('/correspondence/referrals', (req: Request, res: Response) => {
+    if (!req.body?.normalizedObligation || !req.body?.affectedSubject || !req.body?.sourceMessageId) {
+      return res.status(400).json({ error: 'normalizedObligation, affectedSubject, and sourceMessageId are required', code: 'INVALID_INPUT' });
+    }
+    const result = gestaltProjector.refer(req.body);
+    res.status(result.status).json({ ...result.finding, loopSuppressed: result.loopSuppressed });
   });
 
   return router;

@@ -3,8 +3,11 @@ import "@typespec/http";
 using TypeSpec.Http;
 
 /**
- * Nexus-to-Nexus Correspondence Contract v1 (NC-01, NC-02, NC-03).
- * Protocol-neutral envelope, external observation intake, and epistemic separation.
+ * Nexus-to-Nexus Correspondence Contract v1 (NC-01 through NC-08).
+ * Protocol-neutral envelope, external observation intake, epistemic separation,
+ * peer disclosure discovery, local slash-command inquiry compilation,
+ * specification+decisions package exchange, semantic/conformance assessment,
+ * and non-commissioning Gestalt discrepancy referral.
  */
 @service(#{ title: "Nexus Correspondence Service" })
 namespace Nexus.Correspondence.V1;
@@ -21,6 +24,8 @@ enum EnvelopeKind {
   retraction,
   inquiry,
   inquiry_response,
+  spec_package,
+  discrepancy_referral,
 }
 
 enum ReceiptState {
@@ -69,7 +74,89 @@ model CorrespondenceReceipt {
   receiptOnly: boolean;
   replayed: boolean;
   deliveryCount: int32;
+  lineageChain: string[];
+  directDotsAdvertised: boolean;
   recordedAt: string;
+}
+
+model PublishedContractSummary {
+  contractName: string;
+  version: string;
+  approvedFields: string[];
+  maxPageSize: int32;
+  verificationState: "locally_verified" | "unverified_claim";
+}
+
+model PeerDiscoveryResponse {
+  peerInstanceId: string;
+  audience: string;
+  policyVersion: string;
+  negotiatedRevision: string;
+  contracts: PublishedContractSummary[];
+  claimsAutoTrusted: boolean;
+  directDotsAdvertised: boolean;
+}
+
+model CompiledPeerInquiry {
+  inquiryId: string;
+  expectedRespondent: string;
+  intendedAudience: string;
+  contract: string;
+  schemaVersion: string;
+  args: Record<unknown>;
+  projection: string[];
+  policyVersion: string;
+  expiresAt: string;
+  maxBytes: int32;
+  maxPages: int32;
+  maxHops: int32;
+  requestDigest: string;
+  rawDispatches: int32;
+  mutations: int32;
+}
+
+model SpecPackageReceipt {
+  packageId: string;
+  sourceInstance: string;
+  packageDigest: string;
+  sourceDigest: string;
+  requiredItems: int32;
+  verifiedItems: int32;
+  unresolvedRequired: int32;
+  state: "received" | "integrity_checked" | "understood" | "quarantined" | "incomplete";
+  localAdoptionStatus: "pending" | "accepted" | "declined";
+  automaticAdoptions: int32;
+  executionEffects: int32;
+}
+
+model CompatibilityAssessmentResult {
+  comparisonId: string;
+  contentMatched: boolean;
+  governingContextMatched: boolean;
+  mappingAccepted: boolean;
+  conformanceStatus: "CONFORMING" | "SEMANTIC_DISCREPANCY" | "BEHAVIOR_MISMATCH" | "IMPLEMENTATION_UNVERIFIED" | "INCOMPLETE_EVIDENCE";
+  firstIncompatibleObligation?: string;
+  independentStores: int32;
+  expectedCases: int32;
+  comparedCases: int32;
+  unresolvedCases: int32;
+  behaviorDifferences: int32;
+  independentEvidence: boolean;
+  asOfCutoff: string;
+}
+
+model GestaltReferralFinding {
+  findingId: string;
+  findingKey: string;
+  classification: "path_observation" | "host_unavailability" | "incomplete_evidence" | "contract_violation";
+  status: "open" | "closed";
+  occurrenceCount: int32;
+  sourceLineageKept: boolean;
+  automaticJobs: int32;
+  automaticWork: int32;
+  grantChanges: int32;
+  echoAmplification: int32;
+  unsupportedClosures: int32;
 }
 
 @route("/api/correspondence")
@@ -94,6 +181,54 @@ interface CorrespondenceApi {
     @path receiptId: string,
   ): CorrespondenceReceipt | {
     @statusCode statusCode: 401 | 403 | 404;
+    @body error: { error: string; code: string };
+  };
+
+  @get
+  @route("/discovery")
+  discoverCapabilities(
+    @header("x-correspondence-origin") callerOrigin: string,
+    @query audience: string,
+    @query revisions?: string,
+  ): PeerDiscoveryResponse | {
+    @statusCode statusCode: 401 | 403 | 409;
+    @body error: { error: string; code: string };
+  };
+
+  @post
+  @route("/inquiries/compile")
+  compileSlashInquiry(
+    @body payload: { input: string; policyVersion?: string; asOf?: string },
+  ): CompiledPeerInquiry | {
+    @statusCode statusCode: 400 | 403;
+    @body error: { error: string; code: string };
+  };
+
+  @post
+  @route("/packages")
+  ingestSpecPackage(
+    @header("x-correspondence-origin") callerOrigin: string,
+    @body pkg: Record<unknown>,
+  ): SpecPackageReceipt | {
+    @statusCode statusCode: 400 | 401 | 403 | 409;
+    @body error: { error: string; code: string };
+  };
+
+  @post
+  @route("/compatibility/assess")
+  assessCompatibility(
+    @body payload: Record<unknown>,
+  ): CompatibilityAssessmentResult | {
+    @statusCode statusCode: 400;
+    @body error: { error: string; code: string };
+  };
+
+  @post
+  @route("/referrals")
+  referDiscrepancy(
+    @body payload: Record<unknown>,
+  ): GestaltReferralFinding | {
+    @statusCode statusCode: 400 | 409 | 429;
     @body error: { error: string; code: string };
   };
 }

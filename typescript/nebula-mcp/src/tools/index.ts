@@ -2214,6 +2214,71 @@ export function registerTools(server: McpServer) {
     }
   );
 
+  server.tool(
+    "compile_correspondence_inquiry",
+    "Compile a local /nexus slash command (e.g. '/nexus specification --peer titanium --key GS-05') into a bounded, read-only typed peer inquiry (NC-05).",
+    {
+      input: z.string().min(1).describe("Local /nexus slash command string"),
+      audience: z.string().optional().describe("Optional intended audience override"),
+      policyVersion: z.string().optional().describe("Optional local policy version"),
+    },
+    async (args) => {
+      const result = await NebulaClient.compileCorrespondenceInquiry(args);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "discover_peer_capabilities",
+    "Query purpose-limited publishable inquiry contracts for an enrolled peer identity under local disclosure policy (NC-04).",
+    {
+      callerOrigin: z.string().min(1).describe("Authenticated stable peer instance identity"),
+      audience: z.string().min(1).describe("Intended audience"),
+      revisions: z.string().default("1.0").describe("Comma-separated supported contract revisions"),
+    },
+    async (args) => {
+      const result = await NebulaClient.discoverPeerCapabilities(args.callerOrigin, args.audience, args.revisions);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "ingest_spec_package",
+    "Ingest and integrity-check a versioned Specification + as-of governing decisions package without automatic adoption (NC-06).",
+    {
+      callerOrigin: z.string().min(1).describe("Authenticated source instance identity"),
+      pkg: z.record(z.string(), z.unknown()).describe("Versioned SpecExchangePackage payload"),
+    },
+    async (args) => {
+      const result = await NebulaClient.ingestSpecPackage(args.callerOrigin, args.pkg);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "assess_peer_compatibility",
+    "Assess peer-by-peer semantic compatibility separately from implementation conformance across independent stores (NC-07).",
+    {
+      payload: z.record(z.string(), z.unknown()).describe("peerA, peerB, expectedCaseIds, and asOfCutoff"),
+    },
+    async (args) => {
+      const result = await NebulaClient.assessPeerCompatibility(args.payload);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "refer_gestalt_discrepancy",
+    "Project a locally assessed material discrepancy into a reviewable, non-commissioning Gestalt finding (NC-08).",
+    {
+      payload: z.record(z.string(), z.unknown()).describe("DiscrepancyReferralInput payload"),
+    },
+    async (args) => {
+      const result = await NebulaClient.referGestaltDiscrepancy(args.payload);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
   // ════════════════════════════════════════════════════════════════
   //  HEALTH
   // ════════════════════════════════════════════════════════════════

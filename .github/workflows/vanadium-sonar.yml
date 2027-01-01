@@ -614,6 +614,8 @@ jobs:
             src/__tests__/inbox-pointer-durability.test.ts \
             src/__tests__/scoped-role-leases.test.ts \
             src/__tests__/workrequest-dispense.test.ts \
+            src/correspondence/__tests__/correspondence.test.ts \
+            src/correspondence/__tests__/protocol.test.ts \
             --coverage.enabled --coverage.provider=v8 \
             --coverage.reportsDirectory=../../coverage/nebula-raw \
             --coverage.include=src/attestation-idempotency.ts \
@@ -625,6 +627,8 @@ jobs:
             --coverage.include=src/limiter.ts \
             --coverage.include=src/fleet-release.ts \
             --coverage.include=src/workrequest-dispense.ts \
+            --coverage.include=src/correspondence/correspondence-service.ts \
+            --coverage.include=src/correspondence/protocol-service.ts \
             --coverage.reporter=lcovonly
           cd ../..
           if [ ! -s coverage/nebula-raw/lcov.info ]; then
