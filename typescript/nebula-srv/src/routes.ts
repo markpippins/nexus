@@ -47,6 +47,7 @@ import {
   recordWorkRequestOutcome,
 } from './workrequest-lane';
 import { dispenseWorkRequest } from './workrequest-dispense';
+import { CorrespondenceService, FileCorrespondenceStore, type AdapterKind } from './correspondence/correspondence-service';
 
 export {
   camelCaseRow,
@@ -10682,6 +10683,37 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   router.get('/fleet/release-status', fleetReleaseLimiter, fleet.getReleaseStatus);
   // GET /api/fleet/drain-status — server-side read-only drain check (active harness jobs, attempts, leases)
   router.get('/fleet/drain-status', fleetReleaseLimiter, fleet.getDrainStatus);
+
+  // ── Nexus Correspondence Intake (NC-01, NC-02, NC-03; Plan #8261698) ──
+  const correspondenceStorePath = process.env.NEXUS_CORRESPONDENCE_STORE;
+  const correspondenceService = new CorrespondenceService({
+    localInstanceId: process.env.NEXUS_INSTANCE_ID || 'nexus-local',
+    store: correspondenceStorePath ? new FileCorrespondenceStore(correspondenceStorePath) : undefined,
+  });
+
+  // POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects)
+  router.post('/correspondence/reports', (req: Request, res: Response) => {
+    const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
+      ? req.headers['x-correspondence-origin']
+      : (typeof req.body?.originId === 'string' && req.headers['x-correspondence-adapter'] === 'mcp'
+        ? req.body.originId
+        : undefined);
+    const adapterRaw = typeof req.headers['x-correspondence-adapter'] === 'string'
+      ? req.headers['x-correspondence-adapter']
+      : 'rest';
+    const adapter: AdapterKind = adapterRaw === 'mcp' || adapterRaw === 'file' ? adapterRaw : 'rest';
+    const result = correspondenceService.submitObservationReport(req.body, adapter, callerOrigin);
+    res.status(result.status).json(result.body);
+  });
+
+  // GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval
+  router.get('/correspondence/receipts/:receiptId', (req: Request, res: Response) => {
+    const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
+      ? req.headers['x-correspondence-origin']
+      : undefined;
+    const result = correspondenceService.getReceipt(String(req.params.receiptId), callerOrigin);
+    res.status(result.status).json(result.body);
+  });
 
   return router;
 }

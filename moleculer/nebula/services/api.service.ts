@@ -180,6 +180,8 @@ export default class ApiService extends Service {
               "GET /api/inbox-pointer/:role": "nebula.dispatch",
               "PUT /api/inbox-pointer/:role": "nebula.dispatch",
               "GET /api/inbox-pointers": "nebula.dispatch",
+              "POST /api/correspondence/reports": "nebula.dispatch",
+              "GET /api/correspondence/receipts/:receiptId": "nebula.dispatch",
               "GET /api/inventory": "nebula.dispatch",
               "GET /api/knowledge/cross-references": "nebula.dispatch",
               "GET /api/knowledge/edges": "nebula.dispatch",

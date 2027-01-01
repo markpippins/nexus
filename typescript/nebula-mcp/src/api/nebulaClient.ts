@@ -26,13 +26,21 @@ function httpGet(path: string): Promise<any> {
 
 const BASE_URL = new URL(NEBULA_SRV_URL);
 
-function httpRequest(method: string, path: string, body?: any): Promise<any> {
+function httpRequest(
+  method: string,
+  path: string,
+  body?: any,
+  extraHeaders?: Record<string, string>,
+): Promise<any> {
   return new Promise((resolve, reject) => {
     const bodyStr = body ? JSON.stringify(body) : undefined;
     const headers: Record<string, string> = {};
     if (bodyStr) {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = Buffer.byteLength(bodyStr).toString();
+    }
+    if (extraHeaders) {
+      Object.assign(headers, extraHeaders);
     }
     const options: http.RequestOptions = {
       hostname: BASE_URL.hostname,
@@ -703,4 +711,26 @@ export const NebulaClient = {
     consumeRoleLease?: boolean;
     scope?: string;
   }) => httpRequest("POST", "/api/work-requests/dispense", body),
+
+  // ════════════════════════════════════════════════════════════════
+  //  CORRESPONDENCE INTAKE (NC-01, NC-02; Plan #8261698)
+  // ════════════════════════════════════════════════════════════════
+
+  /** POST /api/correspondence/reports — bounded external observation intake via MCP adapter */
+  submitObservationReport: (body: {
+    envelopeVersion: string;
+    originId: string;
+    messageId: string;
+    targetInstance: string;
+    sentAt: string;
+    kind: string;
+    classification?: string;
+    quotesMessageId?: string;
+    supersedesMessageId?: string;
+    retractsMessageId?: string;
+    body: Record<string, unknown>;
+  }) => httpRequest("POST", "/api/correspondence/reports", body, {
+    "x-correspondence-origin": body.originId,
+    "x-correspondence-adapter": "mcp",
+  }),
 };
