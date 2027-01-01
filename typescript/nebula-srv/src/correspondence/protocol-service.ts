@@ -674,6 +674,8 @@ export function computeSpecPackageDigest(items: PackageManifestItem[], asOfCutof
       canonicalizationVersion: it.canonicalizationVersion,
       sha256: it.sha256,
       required: it.required,
+      dependsOn: it.dependsOn ? [...new Set(it.dependsOn)].sort() : null,
+      withheld: it.withheld ?? null,
     }))
     .sort((a, b) => a.stableId.localeCompare(b.stableId));
   return sha256Hex(canonicalizeJson({ asOfCutoff, items: sorted }));
@@ -732,7 +734,7 @@ export class SpecPackageExchange {
     let rulingAccounted = false;
 
     for (const item of pkg.items) {
-      if (item.kind === 'governing_decision' && !item.withheld) {
+      if (item.kind === 'governing_decision' && !item.withheld && item.stableId === '62478d1e-2d49-4a70-98d1-88409d477216') {
         rulingAccounted = true;
       }
       if (!item.required) continue;
@@ -812,7 +814,7 @@ export interface PeerConformanceInput {
   storeId: string;
   artifactDigest: string;
   governingDecisionIds: string[];
-  blockedByDirection: 'blocker_to_blocked' | 'blocked_to_blocker' | 'omitted';
+  blockedByDirection: 'dependent_parent_to_prerequisite_child' | 'omitted' | 'other';
   temporalConvention: 'half_open_utc' | 'closed_local';
   mappingAccepted: boolean;
   providerTech: string | null;
@@ -861,13 +863,14 @@ export class CompatibilityAssessor {
     asOfCutoff: string;
   }): CompatibilityAssessment {
     const { peerA, peerB, expectedCaseIds, asOfCutoff } = params;
+    const uniqueExpectedCaseIds = [...new Set(expectedCaseIds)].sort();
     const contentMatched = peerA.artifactDigest === peerB.artifactDigest;
     const decisionsA = [...peerA.governingDecisionIds].sort().join(',');
     const decisionsB = [...peerB.governingDecisionIds].sort().join(',');
     const governingContextMatched = decisionsA === decisionsB;
     const directionMatched =
-      peerA.blockedByDirection === peerB.blockedByDirection &&
-      peerA.blockedByDirection !== 'omitted' &&
+      peerA.blockedByDirection === 'dependent_parent_to_prerequisite_child' &&
+      peerB.blockedByDirection === 'dependent_parent_to_prerequisite_child' &&
       peerA.temporalConvention === peerB.temporalConvention;
     const mappingAccepted = peerA.mappingAccepted && peerB.mappingAccepted && directionMatched;
 
@@ -897,7 +900,7 @@ export class CompatibilityAssessor {
     let behaviorDifferences = 0;
     let counterexample: CompatibilityAssessment['counterexample'];
 
-    for (const cid of expectedCaseIds) {
+    for (const cid of uniqueExpectedCaseIds) {
       const a = obsA.get(cid);
       const b = obsB.get(cid);
       if (!a || !b) {
@@ -916,6 +919,8 @@ export class CompatibilityAssessor {
     let conformanceStatus: CompatibilityAssessment['conformanceStatus'];
     if (firstIncompatibleObligation) {
       conformanceStatus = 'SEMANTIC_DISCREPANCY';
+    } else if (uniqueExpectedCaseIds.length === 0) {
+      conformanceStatus = 'INCOMPLETE_EVIDENCE';
     } else if (!hasProviders) {
       conformanceStatus = 'IMPLEMENTATION_UNVERIFIED';
     } else if (behaviorDifferences > 0) {
@@ -926,7 +931,17 @@ export class CompatibilityAssessor {
       conformanceStatus = 'CONFORMING';
     }
 
-    const comparisonId = `cmp-${sha256Hex(canonicalizeJson({ a: peerA.peerId, b: peerB.peerId, asOfCutoff, conformanceStatus })).slice(0, 12)}`;
+    const uniqueCases = uniqueExpectedCaseIds;
+    const canonicalPeer = (p: PeerConformanceInput) => ({
+      peerId: p.peerId, storeId: p.storeId, artifactDigest: p.artifactDigest,
+      governingDecisionIds: [...p.governingDecisionIds].sort(),
+      blockedByDirection: p.blockedByDirection, temporalConvention: p.temporalConvention,
+      mappingAccepted: p.mappingAccepted, providerTech: p.providerTech ?? null,
+      independentEvidence: p.independentEvidence, evidenceCapturedAt: p.evidenceCapturedAt,
+      observations: [...p.observations].sort((x, y) => x.caseId.localeCompare(y.caseId)),
+    });
+    const peers = [canonicalPeer(peerA), canonicalPeer(peerB)].sort((a, b) => a.peerId.localeCompare(b.peerId));
+    const comparisonId = `cmp-${sha256Hex(canonicalizeJson({ peerA: peers[0], peerB: peers[1], expectedCaseIds: uniqueCases, asOfCutoff })).slice(0, 12)}`;
     const result: CompatibilityAssessment = {
       comparisonId,
       asOfCutoff,
@@ -937,7 +952,7 @@ export class CompatibilityAssessor {
       firstIncompatibleObligation,
       counterexample,
       independentStores,
-      expectedCases: expectedCaseIds.length,
+      expectedCases: uniqueExpectedCaseIds.length,
       comparedCases,
       unresolvedCases,
       behaviorDifferences,

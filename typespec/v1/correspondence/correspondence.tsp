@@ -115,6 +115,70 @@ model CompiledPeerInquiry {
   mutations: int32;
 }
 
+model PackageManifestItem {
+  sourceInstance: string;
+  stableId: string;
+  kind: "specification" | "governing_decision" | "doctrine" | "predicate" | "supersession" | "evidence_ref";
+  revision: int32;
+  canonicalizationVersion: string;
+  sha256: string;
+  required: boolean;
+  dependsOn?: string[];
+  withheld?: boolean;
+  payload?: Record<unknown>;
+}
+
+model SpecPackageIntakeRequest {
+  packageId: string;
+  sourceInstance: string;
+  asOfCutoff: string;
+  canonicalizationVersion: string;
+  sourceDigest: string;
+  items: PackageManifestItem[];
+}
+
+model ContractVectorObservation {
+  caseId: string;
+  veto: boolean;
+  reasonCode: string;
+  evidenceRef?: string;
+}
+
+model PeerConformanceInput {
+  peerId: string;
+  storeId: string;
+  artifactDigest: string;
+  governingDecisionIds: string[];
+  blockedByDirection: "dependent_parent_to_prerequisite_child" | "omitted" | "other";
+  temporalConvention: "half_open_utc" | "closed_local";
+  mappingAccepted: boolean;
+  providerTech?: string;
+  independentEvidence: boolean;
+  evidenceCapturedAt: string;
+  observations: ContractVectorObservation[];
+}
+
+model CompatibilityAssessmentRequest {
+  peerA: PeerConformanceInput;
+  peerB: PeerConformanceInput;
+  expectedCaseIds: string[];
+  asOfCutoff: string;
+}
+
+model DiscrepancyReferralRequest {
+  normalizedObligation: string;
+  affectedSubject: string;
+  comparisonFrame: string;
+  policyVersion: string;
+  classification: "path_observation" | "host_unavailability" | "incomplete_evidence" | "contract_violation";
+  sourceMessageId: string;
+  sourcePeerPath: string;
+  sourceRootOriginId: string;
+  summary: string;
+  embeddedActionDemand?: string;
+  retransmittedFromOrigin?: boolean;
+}
+
 model SpecPackageReceipt {
   packageId: string;
   sourceInstance: string;
@@ -127,6 +191,7 @@ model SpecPackageReceipt {
   localAdoptionStatus: "pending" | "accepted" | "declined";
   automaticAdoptions: int32;
   executionEffects: int32;
+  rulingAccounted: boolean;
 }
 
 model CompatibilityAssessmentResult {
@@ -208,7 +273,7 @@ interface CorrespondenceApi {
   @route("/packages")
   ingestSpecPackage(
     @header("x-correspondence-origin") callerOrigin: string,
-    @body pkg: Record<unknown>,
+    @body pkg: SpecPackageIntakeRequest,
   ): SpecPackageReceipt | {
     @statusCode statusCode: 400 | 401 | 403 | 409;
     @body error: { error: string; code: string };
@@ -217,7 +282,7 @@ interface CorrespondenceApi {
   @post
   @route("/compatibility/assess")
   assessCompatibility(
-    @body payload: Record<unknown>,
+    @body payload: CompatibilityAssessmentRequest,
   ): CompatibilityAssessmentResult | {
     @statusCode statusCode: 400;
     @body error: { error: string; code: string };
@@ -226,7 +291,7 @@ interface CorrespondenceApi {
   @post
   @route("/referrals")
   referDiscrepancy(
-    @body payload: Record<unknown>,
+    @body payload: DiscrepancyReferralRequest,
   ): GestaltReferralFinding | {
     @statusCode statusCode: 400 | 409 | 429;
     @body error: { error: string; code: string };

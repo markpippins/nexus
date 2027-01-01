@@ -244,7 +244,7 @@ describe('NC-06: Specification + as-of governing decisions package exchange', ()
   it('verifies digests, handles repeat/quarantine/withheld/untrusted, and requires explicit local adoption', () => {
     const ex = new SpecPackageExchange(['iridium']);
     const specPayload = { key: 'GS-05', title: 'Dispatch eligibility' };
-    const rulingPayload = { id: '62478d1e', direction: 'blocker_to_blocked' };
+    const rulingPayload = { id: '62478d1e-2d49-4a70-98d1-88409d477216', direction: 'dependent_parent_to_prerequisite_child' };
     const items: SpecExchangePackage['items'] = [
       {
         sourceInstance: 'iridium',
@@ -356,7 +356,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       storeId: 'pg-iridium',
       artifactDigest: 'sha-gs05',
       governingDecisionIds: ['62478d1e'],
-      blockedByDirection: 'blocker_to_blocked',
+      blockedByDirection: 'dependent_parent_to_prerequisite_child',
       temporalConvention: 'half_open_utc',
       mappingAccepted: true,
       providerTech: 'spring-jvm',
@@ -386,7 +386,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
     // 2. Reversed blocked_by direction with same content -> SEMANTIC_DISCREPANCY, withholds conformance
     const reversed = assessor.assess({
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
-      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', blockedByDirection: 'blocked_to_blocker' }),
+      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', blockedByDirection: 'other' }),
       expectedCaseIds: cases,
       asOfCutoff: cutoff1,
     });
@@ -621,7 +621,7 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
         storeId: 'pg-iridium',
         artifactDigest: 'sha-1',
         governingDecisionIds: ['62478d1e'],
-        blockedByDirection: 'blocker_to_blocked',
+        blockedByDirection: 'dependent_parent_to_prerequisite_child',
         temporalConvention: 'half_open_utc',
         mappingAccepted: true,
         providerTech: 'spring-jvm',
