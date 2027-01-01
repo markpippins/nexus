@@ -56,8 +56,8 @@ canary:
     description: "the agent-record backbone: agent_records, harvests, plans, agendas, systems, attestations, role-leases; Redis inbox-pointer + block-segmentation cache tier; segment-set evidence reads proxied READ-ONLY to substance (SUBSTANCE_BASE_URL — point at the substance twin :4115 for the full canary chain or at incumbent :3115); contract pinned to incumbent `openapi.yaml` (231 endpoints / 182 paths), Paged envelopes pass through verbatim; twin ships a day-one global rate limiter (incumbent carries only the narrow attestations limiter) and deliberately excludes runMigrations (the twin NEVER mutates the schema — fail-closed migrate gate stays incumbent-owned) and the 10-min sweepRoleLeases self-call (state mutation; incumbent enforces lease expiry regardless of which process serves reads)"
     readme_status: "port complete, dispatch-through-Express (verbatim 9.5k-line routes.ts under CommonJS, as the incumbent compiles); canary is churn-stable reads + proven-safe validation negatives only — the POST negatives reject BEFORE any DB work by the incumbent's own validation order; not cut over (migrate gate + lease sweep stay incumbent-owned)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, churn-stable reads + proven-safe validation negatives canary ONLY, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the pattern (+1000 translation band; submitted with the nebula port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 translation band; submitted with the nebula port PR))"
   - port: 4104
     name: "conduit"
     namespace: "conduit"
@@ -66,8 +66,8 @@ canary:
     description: "WorkRequest pipeline REST: workflows, ticket detection/lineage, tokens, config, SSE session logs, governance replay/events, vision requests/receipts, projection drift; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, dispatch-through-Express; canary is reads + validation negatives only because four routes mutate shared pipeline state; not cut over"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express with reads/validation-negative canary only, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the 4114/4100/4106/4170 ratification pattern (conduit, submitted with the conduit port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the 4114/4100/4106/4170 ratification pattern (conduit, submitted with the conduit port PR))"
   - port: 4106
     name: "cascade"
     namespace: "cascade"
@@ -86,8 +86,8 @@ canary:
     description: "the deliberation/social layer over nebula domain objects: forums, threads, comments, feed, work-requests, plans, agendas, decisions, users, counts/search/refresh-stats; nebula-domain reads proxied to nebula-srv (NEBULA_SRV_BASE_URL :3101 — the nebula twin :4101 serves the same contract for the full canary chain) and segment-set evidence proxied READ-ONLY to substance (SUBSTANCE_BASE_URL :3115 — the substance twin :4115 likewise; substance owns nebula.segment_sets AND its Redis read-through cache); contract pinned to incumbent `openapi.yaml` (88 endpoints / 73 paths); the custom zlib gzip middleware and AppError envelopes pass through verbatim; twin ships a day-one global rate limiter (incumbent carries none) and deliberately excludes runMigration (the twin NEVER mutates the schema) and startHeartbeat (registry :8085, serviceId 110)"
     readme_status: "port complete, dispatch-through-Express (verbatim plain-JS ESM route stack under the peb-lineage CommonJS compile with a documented import.meta patch — dead migration code); canary is reads + validation negatives only — forums write negatives reject BEFORE any DB work by the incumbent's own validation order; not cut over"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the pattern (+1000 translation band; submitted with the assembly port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 translation band; submitted with the assembly port PR))"
   - port: 4109
     name: "knowledge"
     namespace: "knowledge"
@@ -96,8 +96,8 @@ canary:
     description: "knowledge graph REST; sole caller knowledge-mcp REST proxy; no auth gate on incumbent — CORS only; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, canary-diffed 28/28, not cut over (no auth gate on incumbent — CORS only; registry heartbeat deliberately not ported)"
     map_registry_status: "CANARY — PR #480, canary-diffed byte-identical, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the same pattern (PR #480), submitted for ratification in the same pass"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the same pattern (PR #480), submitted for ratification in the same pass)"
   - port: 4110
     name: "execution"
     namespace: "execution"
@@ -106,8 +106,8 @@ canary:
     description: "Execution Observability: read-only REST over the `execution` schema — paginated request/lease/attempt/receipt catalogs, lifecycle state, lease integrity, cross-table integrity scan, fleet views, witnessed-run projections + diagnostics, pipeline-origin lineage; no auth gate on incumbent; contract pinned to incumbent `openapi.yaml`. Note: the moleculer broker tier (:4080 `worker.execution`) already mirrors a SUBSET for the UI — this twin mirrors the FULL legacy REST surface"
     readme_status: "port complete, dispatch-through-Express; incumbent is read-only so the canary exercises every endpoint live; not cut over (moleculer broker tier already carries a partial `worker.execution` subset on :4080 — this twin mirrors the FULL legacy REST surface)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, full-surface read-only canary, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the pattern (+1000 band, submitted with the execution port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 band, submitted with the execution port PR))"
   - port: 4111
     name: "peb"
     namespace: "peb"
@@ -158,8 +158,8 @@ canary:
     description: "segment-set resolution over nebula.segment_sets (TS port of the Python FastAPI service): CRUD, members add/remove, domain links (candidates | requirements), from-segments strict-atomic transcript ingest, Redis-cached resolve with TTL-bound staleness; contract pinned to incumbent `openapi.yaml`; FastAPI-shaped envelopes ({detail}, 422 validation) pass through verbatim; twin ships a day-one global rate limiter (incumbent carries none) and deliberately excludes the registry heartbeat (:8085, id 117) and the segment_expired pg-notify cache invalidation listener — process subsystems, not HTTP contract; the Redis TTL remains the staleness safety net"
     readme_status: "port complete, dispatch-through-Express (verbatim TS route stack); canary is reads + validation negatives only — writes mutate nebula.segment_sets and invalidate Redis cache entries; not cut over (heartbeat + pg-notify listener stay incumbent-owned)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows the pattern (4115 fills the free slot in the ratified 41xx band between 4114 and 4116; submitted with the substance port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (4115 fills the free slot in the ratified 41xx band between 4114 and 4116; submitted with the substance port PR))"
   - port: 4116
     name: "aegis"
     namespace: "aegis"
@@ -178,8 +178,8 @@ canary:
     description: "Role Memory Procedure Registry: PG→Redis sync + cache reads; callers tackle-srv memory.ts, harness-srv, operator-svc, mesh-register; no auth gate on incumbent; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, canary-diffed 30/30, not cut over (shared Redis/PG parity — refresh converges the same cache; no auth gate on incumbent)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), canary-diffed byte-identical, **not cut over / not deployed**; 4150 row submitted for Ruling 4 ratification"
-    ratified: null
-    ratification: "ratified with its merge (PR for the port)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: ratified with its merge (PR for the port))"
   - port: 4160
     name: "semantics"
     namespace: "semantics"
@@ -188,8 +188,8 @@ canary:
     description: "Semantics Topology Legend: REST over `semantics.*` — table-driven CRUD via stored procs, T02 asset identity spine, evidence filters, drift lifecycle; caller `semantics-ui`; no auth gate on incumbent — CORS only; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, canary-diffed 12/12 + live-data envelopes, not cut over (table-driven CRUD via stored procs + T02 asset spine; no auth gate on incumbent — CORS only)"
     map_registry_status: "CANARY — merged (PR #509), canary-diffed byte-identical (12/12 read/negative + 6/6 live-data envelope routes), **not cut over / not deployed**"
-    ratified: null
-    ratification: "ratified with its merge (PR for the port)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: ratified with its merge (PR for the port))"
   - port: 4170
     name: "draft"
     namespace: "draft"
@@ -209,8 +209,8 @@ canary:
     description: "scheduling/DAG orchestration: workflows, nodes + requirements resolver, edges, instances (advance/execute/pause/resume/run/stop), execution-requests + attempts + dispatch + receipts, events + event-types, tickets, offices, titles, v-roles, provider-contracts, tasks, outcomes, validate; contract pinned to incumbent `openapi.yaml`; twin ships a day-one global rate limiter (incumbent rate-limits only 3 write surfaces) and deliberately excludes the incumbent's background subsystems (rover scheduler, events processor, NATS/pg-notify listeners) so a canary cannot double-publish harvest.created or double-poll wind.events"
     readme_status: "port complete, dispatch-through-Express (verbatim plain-JS route stack under allowJs); canary is reads + validation negatives only — instance lifecycle and dispatch routes drive execution state; not cut over (rover scheduler / events processor / listeners stay incumbent-owned)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY, **not cut over / not deployed**; re-banded 4300→4118 pre-merge (port collision with nebula-operations-ui on :4300, deviation in port_derivation)"
-    ratified: null
-    ratification: "follows the reserved twin band (4100–4199); initial +1000 derivation (3300+1000=4300) deviated pre-merge — :4300 is occupied by nebula-operations-ui, deviation recorded in port_derivation; submitted with the wind port PR"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the reserved twin band (4100–4199); initial +1000 derivation (3300+1000=4300) deviated pre-merge — :4300 is occupied by nebula-operations-ui, deviation recorded in port_derivation; submitted with the wind port PR)"
   - port: 4119
     name: "shrapnel"
     namespace: "shrapnel"
@@ -230,8 +230,8 @@ canary:
     description: "READ-ONLY registry-driven surface over the canonical resolution.* schema: /api/meta, GET /api/{table} + GET /api/{table}/{id} for all 48 tables registered in src/tables.ts, uniform 405 read_only guard on every non-GET (per-table write exposure requires an authorization decision, To Do 6b3ca700); contract of record is the UNION of the compiled TypeSpec contract (typespec/v1/resolution-srv/generated/schema/openapi.yaml — sdk-drift-guarded) and the tables.ts enumeration, per Decision 32 Option 3; the twin generates one LITERAL alias per table (no :table param route — surface stays enumerable, no shadowing) and carries a verbatim tables.ts copy pinned by the registry-closure test; governance-canonical rows are never mutated — the canary write family is the 405 boundary itself (Decision 32 Ruling 3)"
     readme_status: "port complete, dispatch-through-Express (verbatim TS route stack incl. the incumbent's own global limiter); canary is reads + unknown-table/unknown-id negatives + POST-must-405 probes only; not cut over (env-gated heartbeat stays incumbent-owned)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + boundary negatives canary ONLY, **not cut over / not deployed**"
-    ratified: null
-    ratification: "PENDING — ratified with this port PR per Decision 32 Ruling 5 (Ruling-4 clause convention; 4171 confirmed by Decision 32 Ruling 2)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: PENDING — ratified with this port PR per Decision 32 Ruling 5 (Ruling-4 clause convention; 4171 confirmed by Decision 32 Ruling 2))"
 
   - port: 4172
     name: "lilac"
@@ -251,8 +251,8 @@ canary:
     description: "roundtable read/write backbone: AI config, roles, prompts, tasks, scheduler, memory registry, projections, sessions, logs, audit; dispatch-through-Express — verbatim incumbent app behind `tackle.dispatch`, 86 aliases; callers tackle-ui proxy chain + role-memory twin; real writes (sessions kill, projections render, config mutations) stay incumbent-owned; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, canary-diffed 54/54, not cut over (dispatch-through-Express: verbatim incumbent app behind one `tackle.dispatch` action, 86 aliases; real writes stay incumbent-owned)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), canary-diffed byte-identical (54/54 read/negative + SSE header parity), **not cut over / not deployed**"
-    ratified: null
-    ratification: "extends the same scheme (+1000 band, submitted with the tackle PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: extends the same scheme (+1000 band, submitted with the tackle PR))"
   - port: 4420
     name: "harness"
     namespace: "harness"
@@ -261,8 +261,8 @@ canary:
     description: "Generic agent execution harness: POST /run + /run-direct spawn opencode/ollama with failover ladders + runaway watchdog, /resolve-context dry-run, async job registry with replayable SSE; 8 routes; contract pinned to incumbent `openapi.yaml`. Note: nexus-broker `worker.harness` on :4080 mirrors a subset — same pattern as execution/worker.execution"
     readme_status: "port complete, dispatch-through-Express (verbatim app/db/model/admission/governance); canary is reads + validation negatives only — execute routes spawn agents and write receipts/events; not cut over (nexus-broker `worker.harness` relationship mirrors the execution/:4080 pattern)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), dispatch-through-Express, reads + validation negatives canary ONLY (execute routes spawn agents/mutate state), **not cut over / not deployed**"
-    ratified: null
-    ratification: "follows that pattern (harness, submitted with the harness port PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows that pattern (harness, submitted with the harness port PR))"
   - port: 4501
     name: "prompt-sync"
     namespace: "prompt-sync"
@@ -271,5 +271,5 @@ canary:
     description: "Prompt Registry: PG→Redis sync — tackle.prompts/tackle.tasks → prompt:proc/idx, task:idx, prompt:meta; callers tackle-prompt-bridge, tackle-cli; no auth gate on incumbent; contract pinned to incumbent `openapi.yaml`"
     readme_status: "port complete, canary-diffed 44/44, not cut over (Prompt Registry PG→Redis sync — role-memory twin pattern, shared-cache convergence; no auth gate on incumbent)"
     map_registry_status: "CANARY — submitted with this row (PR for the port), canary-diffed byte-identical (44/44 incl. POST /refresh convergence), **not cut over / not deployed**"
-    ratified: null
-    ratification: "extends the same scheme (+1000 band, submitted with the prompt-sync PR)"
+    ratified: 2027-01-01
+    ratification: "RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: extends the same scheme (+1000 band, submitted with the prompt-sync PR))"
