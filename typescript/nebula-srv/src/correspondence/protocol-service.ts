@@ -854,7 +854,7 @@ export class SpecPackageExchange {
       if (item.kind === 'governing_decision' && valid) rulingAccounted = true;
       if (item.required) valid ? verifiedItems++ : unresolvedRequired++;
     }
-    const updated = { ...pkg, requiredItems: all.filter((i) => i.required).length, verifiedItems, unresolvedRequired,
+    const updated: StoredSpecPackage = { ...pkg, requiredItems: all.filter((i) => i.required).length, verifiedItems, unresolvedRequired,
       rulingAccounted, state: unresolvedRequired === 0 && rulingAccounted ? 'understood' : 'incomplete',
       localAdoptionStatus: 'pending' as const, manifestItems: all };
     this.packages.set(packageId, updated); this.persist(); return { ...updated };
