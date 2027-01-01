@@ -80,6 +80,51 @@ class ExpressionPipelineTests(unittest.TestCase):
             extract_explicit_observations(self.transcript),
         )
 
+    def test_discourse_kinds_and_modality_extraction(self):
+        from expression.pipeline import detect_modality, validate_observations
+        from expression.taxonomy import ACTIVE_PREDICATES, EXPLICIT_KINDS, VALID_MODALITIES
+
+        self.assertEqual(detect_modality("Is this ratified?"), "questioned")
+        self.assertEqual(detect_modality("We must not merge without tests."), "negated")
+        self.assertEqual(detect_modality("If CI passes, merge it."), "conditional")
+        self.assertEqual(detect_modality("This might improve latency."), "hypothetical")
+        self.assertEqual(detect_modality("The gate must enforce parity."), "asserted")
+        self.assertEqual(detect_modality("The peer reported a timeout."), "reported")
+
+        rich = {
+            "transcript_id": "t-discourse-1",
+            "turns": [
+                {
+                    "role": "assistant",
+                    "content": (
+                        "We claim Plan #8261682 depends on decision 62478d1e on titanium. "
+                        "If term:latent_condition is disputed, it might contradict iridium."
+                    ),
+                }
+            ],
+        }
+        obs = extract_explicit_observations(rich, include_discourse_kinds=True)
+        kinds = {o["kind"] for o in obs}
+        for k in (
+            "claim_mention",
+            "entity_mention",
+            "relation_mention",
+            "decision_mention",
+            "contradiction",
+            "ontology_term_candidate",
+        ):
+            self.assertIn(k, kinds)
+            self.assertIn(k, EXPLICIT_KINDS)
+        self.assertEqual(validate_observations(obs), [])
+        self.assertTrue(all(o["modality"] in VALID_MODALITIES for o in obs))
+
+        props = build_proposition_candidates(obs)
+        preds = {p["predicate"] for p in props}
+        self.assertTrue(preds.issubset(ACTIVE_PREDICATES))
+        self.assertIn("mentions_claim", preds)
+        self.assertIn("contradicts", preds)
+        self.assertIn("mentions_ontology_term_candidate", preds)
+
 
 if __name__ == "__main__":
     unittest.main()

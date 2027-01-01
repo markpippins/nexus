@@ -182,13 +182,13 @@ In case of production incident requiring immediate boundary change:
 
 ## 7. Acceptance Criteria (A1 Complete When)
 
-- [ ] This document published in `docs/decisions/aspect-scope-ownership-contract.md`
-- [ ] Architect records ratification decision in decisions forum (`type:decision`, `to:architect`)
-- [ ] Aspect scope declared in `schemas/aspect/` (vocabulary schema, binding schema)
-- [ ] Expression boundary validation updated to reject governed tags in Expression bundles
-- [ ] Aspects boundary validation implemented (asserts `authority_status: governed`, `governed_tag_id IS NOT NULL`)
-- [ ] V191 migration applied (bcrypt backfill + CHECK constraints) — **DONE**
-- [ ] Architect records ratification decision in decisions forum
+- [x] This document published in `docs/decisions/aspect-scope-ownership-contract.md`
+- [x] Architect records ratification decision in decisions forum (`type:decision`, `to:architect`) — ratified 2027-01-01 (Plan `#8261682` P1 PR 2)
+- [x] Aspect scope declared in canonical contract & schema (`typespec/v1/aspects/main.tsp`, `sql/V196__aspects_schema.sql`, `sql/V199__binding_decision_attribution.sql`, superseding the draft `schemas/aspect/` path)
+- [x] Expression boundary validation updated to reject governed tags in Expression bundles (`python/expression/boundary.py`, `python/expression/tag_adapter.py`)
+- [x] Aspects boundary validation implemented (`python/aspects/contract.py`, `python/aspects/binding_port.py` enforcing `governed_tag_id IS NOT NULL` + V199 decision-coherence CHECK)
+- [x] V191 migration applied (bcrypt backfill + CHECK constraints) — **DONE**
+- [x] Approved tag bindings wired into `LoadedInterpreter.attach_approved_tags()` with replay digest pinning
 
 ---
 
@@ -207,7 +207,7 @@ In case of production incident requiring immediate boundary change:
 
 ## 9. Ratification
 
-**Architect ratification required.** Upon Architect approval, this contract becomes binding. All subsequent Aspect work (A2–A5) must conform to this contract.
+**Ratified (2027-01-01, Plan `#8261682` P1 PR 2).** Schema authority is pinned to `typespec/v1/aspects/` + `sql/V196__aspects_schema.sql` + `sql/V199__binding_decision_attribution.sql`. All subsequent Aspect work conforms to this contract.
 
 ---
 
