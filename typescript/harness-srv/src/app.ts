@@ -95,6 +95,7 @@ import {
   safeRecordJobStart,
 } from "./job-registry";
 import { bindWorkRequestClaim } from "./workrequest-claims";
+import { reserveScoped, validLaunch } from "./gs09";
 import { checkCapacityAdmission } from "./capacity-admission";
 
 const execFileAsync = promisify(execFile);
@@ -1220,7 +1221,7 @@ app.post("/resolve-context", async (req, res) => {
  *   { job_id, state: "accepted", role, model, harness_id, events }
  */
 app.post("/run-direct", async (req, res) => {
-  const jobId = uuidv4();
+  let jobId = uuidv4();
   const startTime = Date.now();
   let reserved = false;
 
@@ -1234,6 +1235,7 @@ app.post("/run-direct", async (req, res) => {
       timeout_ms: raw_timeout_ms = 600_000,
       channel = "duality",
       async: asyncMode = false,
+      gs09,
       work_request_claim_id,
     } = req.body;
     // Clamp the user-controlled duration into [1s, 2h] before it reaches any
@@ -1313,6 +1315,12 @@ app.post("/run-direct", async (req, res) => {
     }
     const effectiveModel = modelOverride || modelConfig.opencode_model_id;
     const invocationMode = modelConfig.invocation_mode;
+    const scoped = gs09 !== undefined;
+    if (scoped && (modelOverride || agent || work_request_claim_id || asyncMode !== true ||
+        invocationMode !== "CLI" || !validLaunch(gs09, role, effectiveModel, harnessId))) {
+      return res.status(400).json({ error: "invalid_gs09_launch" });
+    }
+    const fallbacks = scoped ? [] : modelConfig.fallback_models;
 
     // ── P1 item 8 — role-memory readiness is part of admission ─────
     // Probe the role-memory cache; a stale/empty cache or a missing role
@@ -1335,7 +1343,7 @@ app.post("/run-direct", async (req, res) => {
         model: effectiveModel,
         harness_id: harnessId,
         invocation_mode: invocationMode,
-        fallbacks: modelConfig.fallback_models.map((f: any) => ({
+        fallbacks: fallbacks.map((f: any) => ({
           priority: f.priority,
           model: f.model_identifier,
           provider: f.provider_id,
@@ -1354,7 +1362,7 @@ app.post("/run-direct", async (req, res) => {
       model: effectiveModel,
       harness_id: harnessId,
       invocation_mode: invocationMode,
-      fallback_policy: modelConfig.fallback_models.map((f: any) => ({
+      fallback_policy: fallbacks.map((f: any) => ({
         priority: f.priority,
         model: f.model_identifier,
         provider_type: f.provider_type,
@@ -1402,15 +1410,20 @@ app.post("/run-direct", async (req, res) => {
       work_request_claim_id !== null &&
       String(work_request_claim_id).trim() !== ""
     ) ? String(work_request_claim_id).trim() : null;
-    const capacityAdmission = await checkCapacityAdmission({
+    const candidateId = scoped ? String(gs09.job_id) : jobId;
+    const admissionParams = {
       role,
       providerModel: effectiveModel ?? null,
       claimId: subjectClaimId,
       // A lane claim already occupies its slot. Other launches need one now.
       ...(!subjectClaimId && {
-        reservation: { jobId, harnessId, promptFile: join(PROMPT_DIR, jobId + ".md") },
+        reservation: { jobId: candidateId, harnessId, promptFile: join(PROMPT_DIR, candidateId + ".md") },
       }),
-    });
+    };
+    const capacityAdmission = scoped
+      ? await reserveScoped(pool, gs09, admissionParams)
+      : await checkCapacityAdmission(admissionParams);
+    if (!capacityAdmission) return res.status(409).json({ error: "gs09_lease_refused" });
     if (!capacityAdmission.ok) {
       await log(
         "warn",
@@ -1446,7 +1459,11 @@ app.post("/run-direct", async (req, res) => {
       });
     }
 
+    // Only take ownership of the submitted ID after a successful, unique
+    // reservation. A conflicting caller cannot cancel a prior job.
+    jobId = candidateId;
     reserved = !subjectClaimId;
+    const expires = "expires" in capacityAdmission ? Number(capacityAdmission.expires) : undefined;
     const resolvedWorkDir = resolve(effectiveWorkDir);
     const effectiveAgent = agent || role;
 
@@ -1519,6 +1536,7 @@ app.post("/run-direct", async (req, res) => {
     });
 
     const execParams: HarnessExecParams = {
+      scopedExpiry: expires,
       harness_id: harnessId,
       prompt_file: promptFile,
       work_dir: resolvedWorkDir,
@@ -1560,7 +1578,7 @@ app.post("/run-direct", async (req, res) => {
         harness_id: harnessId,
         source: "primary",
       },
-      ...modelConfig.fallback_models.map((f) => ({
+      ...fallbacks.map((f) => ({
         model: f.opencode_model_id,
         model_identifier: f.model_identifier,
         harness_id: f.harness_id,
@@ -1571,7 +1589,7 @@ app.post("/run-direct", async (req, res) => {
 
     // Same widening as /run: configured rungs preserve their explicit database
     // priority order, and opencode catalog rungs append after them.
-    const attempts = mergeLadder(
+    const attempts = scoped ? configuredAttempts.slice(0, 1) : mergeLadder(
       configuredAttempts,
       LADDER_CATALOG,
       (model) => ({
@@ -1625,7 +1643,7 @@ app.post("/run-direct", async (req, res) => {
       // than by an attempt's verdict — the two are different statements and
       // the terminal envelope must say which one happened.
       let budgetExhausted = false;
-      const runDeadline = runDeadlineMs(Date.now(), timeoutMs);
+      const runDeadline = Math.min(runDeadlineMs(Date.now(), timeoutMs), expires ?? Infinity);
 
       try {
         for (const attempt of orderedAttempts) {
@@ -2076,7 +2094,7 @@ app.get("/health", async (_req, res) => {
   try {
     await pool.query("SELECT 1");
     await redis.ping();
-    res.json({ status: "ok", port: PORT, uptime: process.uptime() });
+    res.json({ status: "ok", port: PORT, uptime: process.uptime(), gs09: "scoped-v1" });
   } catch (error: any) {
     res.status(503).json({ status: "error", error: error.message });
   }
@@ -2097,6 +2115,7 @@ app.get("/sessions", (_req, res) => {
 // ── Harness execution ───────────────────────────────────────────────
 
 interface HarnessExecParams {
+  scopedExpiry?: number;
   harness_id: string;
   prompt_file: string;
   work_dir: string;
@@ -2164,6 +2183,10 @@ async function executeHarness(params: HarnessExecParams): Promise<HarnessExecRes
       : result.rows[0].invocation_semantics;
 
   const binary = config.binary;
+  if (params.scopedExpiry !== undefined &&
+      (binary !== "codex" || Date.now() >= params.scopedExpiry)) {
+    throw new Error("GS-09 launch expired, interrupted or changed harness");
+  }
 
   // Route to the right executor. The resolved model (from tackle
   // config_bundle) is honored on both paths — opencode via --model, and
@@ -2449,6 +2472,10 @@ async function executeCodex(
 
   let refusal: RefusalWatch | null = null;
 
+  if (params.scopedExpiry !== undefined &&
+      (Date.now() >= params.scopedExpiry || jobs.get(jobId)?.interrupted)) {
+    throw new Error("GS-09 launch expired or interrupted before spawn");
+  }
   const run = await runSupervisedChild({
     bin: codexBin,
     args: cmdArgs,
@@ -2512,7 +2539,7 @@ async function executeCodex(
     exitCode = 1;
     stderr = refusalAbandonMessage(refusal, Date.now());
   }
-  if (exitCode === 0) {
+  if (exitCode === 0 && params.scopedExpiry === undefined) {
     incrementConsumedUnits(role).catch(() => {});
   }
   return { exitCode, stdout: run.stdout, stderr };

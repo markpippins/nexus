@@ -14,7 +14,7 @@ vi.mock("../db", () => ({
     fallback_models: [],
   })),
   emitEvent: vi.fn(async () => undefined),
-  pool: { query: vi.fn() },
+  pool: { query: vi.fn(), connect: vi.fn() },
   redis: {},
   checkConfigAdmission: vi.fn(async () => ({ valid: true })),
   incrementConsumedUnits: vi.fn(async () => undefined),
@@ -37,7 +37,7 @@ vi.mock("../job-registry", () => ({
 }));
 
 import app from "../app";
-import { resolveContext } from "../db";
+import { pool, resolveContext, resolveRoleModel } from "../db";
 import { checkCapacityAdmission } from "../capacity-admission";
 import { bindWorkRequestClaim } from "../workrequest-claims";
 import { safeRecordJobStart } from "../job-registry";
@@ -144,4 +144,42 @@ it("denies Wind execution before any spawn or lifecycle receipt", async () => {
   expect(capacityMock).toHaveBeenCalledWith(expect.objectContaining({
     role: "architect", reservation: expect.objectContaining({ jobId: result.body.job_id }),
   }));
+});
+
+describe("GS09 direct route", () => {
+  const gs09 = {
+    job_id: "14970786-7a4a-44cc-9855-ecb64cf61ea5",
+    lease_id: "7b41d116-47d2-478b-b39c-eb5c4fd99824",
+    holder_session_id: "4782f128-a6aa-4a28-8963-03f5673b2cb3",
+    model: "provider/model", scope: "gs09-test", consumed_before: 0,
+  };
+  const body = { role: "planner", async: true, prompt: "synthetic", gs09 };
+  beforeEach(() => {
+    vi.mocked(resolveRoleModel).mockResolvedValueOnce({
+      invocation_mode: "CLI", harness_id: "harn-codex-cli",
+      opencode_model_id: "provider/model", fallback_models: [],
+    } as unknown as Awaited<ReturnType<typeof resolveRoleModel>>);
+  });
+  it.each([{ model: "provider/model" }, { agent: "reviewer" }, { async: false },
+           { work_request_claim_id: CLAIM_ID }, { gs09: null }])(
+    "refuses unsafe options %o before ordinary admission", async (change) => {
+      const response = await request(app).post("/run-direct").send({ ...body, ...change });
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe("invalid_gs09_launch");
+      expect(capacityMock).not.toHaveBeenCalled();
+      expect(recordStartMock).not.toHaveBeenCalled();
+    });
+  it("requires a successful charge before registering the supplied job id", async () => {
+    capacityMock.mockResolvedValue({ok:true});
+    const query = vi.fn(async () => ({ rows: [] }));
+    vi.mocked(pool.connect).mockImplementationOnce(async () => ({query, release: vi.fn()}));
+    const response = await request(app).post("/run-direct").send(body);
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("gs09_lease_refused");
+    expect(capacityMock).toHaveBeenCalledWith(expect.objectContaining({
+      role: "planner", reservation: expect.objectContaining({ jobId: gs09.job_id }),
+    }), expect.any(Function));
+    expect(query).toHaveBeenLastCalledWith("ROLLBACK");
+    expect(recordStartMock).not.toHaveBeenCalled();
+  });
 });
