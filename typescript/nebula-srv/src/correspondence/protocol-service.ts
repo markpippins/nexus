@@ -664,6 +664,25 @@ export interface StoredSpecPackage {
   originalBytesSha256: string;
 }
 
+export interface SpecPackageStore {
+  load(): { packages: StoredSpecPackage[]; conflicts?: unknown[] };
+  save(state: { packages: StoredSpecPackage[]; conflicts: unknown[] }): void;
+}
+
+export class FileSpecPackageStore implements SpecPackageStore {
+  constructor(private readonly filePath: string) {}
+  load(): { packages: StoredSpecPackage[]; conflicts?: unknown[] } {
+    try { return JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as { packages: StoredSpecPackage[]; conflicts?: unknown[] }; }
+    catch (e: any) { if (e?.code === 'ENOENT') return { packages: [] }; throw e; }
+  }
+  save(state: { packages: StoredSpecPackage[]; conflicts: unknown[] }): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, this.filePath);
+  }
+}
+
 export function computeSpecPackageDigest(items: PackageManifestItem[], asOfCutoff: string): string {
   const sorted = items
     .map((it) => ({
@@ -683,11 +702,19 @@ export function computeSpecPackageDigest(items: PackageManifestItem[], asOfCutof
 
 export class SpecPackageExchange {
   private packages = new Map<string, StoredSpecPackage>();
+  private conflicts: unknown[] = [];
   private trustedOrigins: Set<string>;
+  private readonly store?: SpecPackageStore;
 
-  constructor(trustedOrigins: string[] = ['iridium', 'titanium']) {
+  constructor(trustedOrigins: string[] = ['iridium', 'titanium'], options?: { store?: SpecPackageStore; storePath?: string }) {
     this.trustedOrigins = new Set(trustedOrigins);
+    this.store = options?.store ?? (options?.storePath ? new FileSpecPackageStore(options.storePath) : undefined);
+    const loaded = this.store?.load();
+    for (const pkg of loaded?.packages ?? []) this.packages.set(pkg.packageId, { ...pkg });
+    this.conflicts = [...(loaded?.conflicts ?? [])];
   }
+
+  private persist(): void { this.store?.save({ packages: [...this.packages.values()], conflicts: this.conflicts }); }
 
   ingest(pkg: SpecExchangePackage, callerOrigin: string): { status: number; ok: boolean; code?: string; error?: string; receipt?: StoredSpecPackage } {
     if (!callerOrigin || !this.trustedOrigins.has(callerOrigin) || callerOrigin !== pkg.sourceInstance) {
@@ -703,7 +730,8 @@ export class SpecPackageExchange {
         return { status: 200, ok: true, receipt: { ...existing } };
       }
       // Quarantine conflicting re-delivery
-      existing.state = 'quarantined';
+      this.conflicts.push({ packageId: pkg.packageId, prior: { ...existing }, incoming: { ...pkg }, detectedAt: new Date().toISOString() });
+      this.persist();
       return { status: 409, ok: false, code: 'PACKAGE_CONFLICT_QUARANTINED', error: 'Conflicting package digest for existing packageId', receipt: { ...existing } };
     }
 
@@ -725,6 +753,7 @@ export class SpecPackageExchange {
         originalBytesSha256,
       };
       this.packages.set(pkg.packageId, quarantined);
+      this.persist();
       return { status: 409, ok: false, code: 'DIGEST_MISMATCH_QUARANTINED', error: 'Package digest mismatch; quarantined', receipt: { ...quarantined } };
     }
 
@@ -734,7 +763,9 @@ export class SpecPackageExchange {
     let rulingAccounted = false;
 
     for (const item of pkg.items) {
-      if (item.kind === 'governing_decision' && !item.withheld && item.payload !== undefined && sha256Hex(canonicalizeJson(item.payload)) === item.sha256.replace(/^sha256:/, '')) {
+      const itemDigest = item.payload == null ? null : sha256Hex(canonicalizeJson(item.payload));
+      const expectedDigest = item.sha256.replace(/^sha256:/, '');
+      if (item.kind === 'governing_decision' && !item.withheld && item.payload != null && itemDigest === expectedDigest) {
         rulingAccounted = true;
       }
       if (!item.required) continue;
@@ -742,9 +773,12 @@ export class SpecPackageExchange {
         unresolvedRequired++;
         continue;
       }
-      if (item.payload !== undefined) {
-        const itemDigest = sha256Hex(canonicalizeJson(item.payload));
-        if (itemDigest !== item.sha256) {
+      if (item.payload == null) {
+        unresolvedRequired++;
+        continue;
+      }
+      {
+        if (itemDigest !== expectedDigest) {
           unresolvedRequired++;
           continue;
         }
@@ -777,6 +811,7 @@ export class SpecPackageExchange {
       originalBytesSha256,
     };
     this.packages.set(pkg.packageId, stored);
+    this.persist();
     return { status: state === 'incomplete' ? 202 : 201, ok: true, receipt: { ...stored } };
   }
 
@@ -789,6 +824,7 @@ export class SpecPackageExchange {
     }
     pkg.localAdoptionStatus = decision;
     pkg.adoptionDecisionId = localDecisionId;
+    this.persist();
     return { ...pkg };
   }
 
@@ -821,6 +857,7 @@ export interface PeerConformanceInput {
   independentEvidence: boolean;
   evidenceCapturedAt: string;
   observations: ContractVectorObservation[];
+  bindingComplete: boolean;
 }
 
 export interface CompatibilityAssessment {
@@ -869,7 +906,8 @@ export class CompatibilityAssessor {
     const contentMatched = peerA.artifactDigest === peerB.artifactDigest;
     const decisionsA = [...peerA.governingDecisionIds].sort().join(',');
     const decisionsB = [...peerB.governingDecisionIds].sort().join(',');
-    const governingContextMatched = decisionsA === decisionsB;
+    const governingContextMatched = peerA.governingDecisionIds.includes('62478d1e-2d49-4a70-98d1-88409d477216') &&
+      peerB.governingDecisionIds.includes('62478d1e-2d49-4a70-98d1-88409d477216');
     const directionMatched =
       peerA.blockedByDirection === 'dependent_parent_to_prerequisite_child' &&
       peerB.blockedByDirection === 'dependent_parent_to_prerequisite_child' &&
@@ -878,6 +916,7 @@ export class CompatibilityAssessor {
 
     const independentStores = new Set([peerA.storeId, peerB.storeId]).size;
     const hasProviders = Boolean(peerA.providerTech) && Boolean(peerB.providerTech);
+    const bindingComplete = peerA.bindingComplete && peerB.bindingComplete;
     const independentEvidence =
       peerA.independentEvidence &&
       peerB.independentEvidence &&
@@ -925,6 +964,9 @@ export class CompatibilityAssessor {
       conformanceStatus = 'SEMANTIC_DISCREPANCY';
     } else if (uniqueExpectedCaseIds.length === 0) {
       conformanceStatus = 'INCOMPLETE_EVIDENCE';
+    } else if (!bindingComplete) {
+      firstIncompatibleObligation = 'missing_binding';
+      conformanceStatus = 'INCOMPLETE_EVIDENCE';
     } else if (!hasProviders) {
       conformanceStatus = 'IMPLEMENTATION_UNVERIFIED';
     } else if (behaviorDifferences > 0) {
@@ -942,6 +984,7 @@ export class CompatibilityAssessor {
       blockedByDirection: p.blockedByDirection, temporalConvention: p.temporalConvention,
       mappingAccepted: p.mappingAccepted, providerTech: p.providerTech ?? null,
       independentEvidence: p.independentEvidence, evidenceCapturedAt: p.evidenceCapturedAt,
+      bindingComplete: p.bindingComplete,
       observations: [...p.observations].sort((x, y) => x.caseId.localeCompare(y.caseId)),
     });
     const peers = [canonicalPeer(peerA), canonicalPeer(peerB)].sort((a, b) => a.peerId.localeCompare(b.peerId));

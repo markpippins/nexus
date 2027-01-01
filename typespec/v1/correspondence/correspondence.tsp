@@ -156,6 +156,7 @@ model PeerConformanceInput {
   independentEvidence: boolean;
   evidenceCapturedAt: string;
   observations: ContractVectorObservation[];
+  bindingComplete: boolean;
 }
 
 model CompatibilityAssessmentRequest {

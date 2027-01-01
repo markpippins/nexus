@@ -17,7 +17,9 @@ public final class CorrespondenceModels {
                           String contentDigest, String rawDigest, State state, boolean receiptOnly,
                           boolean replayed, int deliveryCount, List<String> lineageChain, Instant recordedAt) {}
     public record Delivery(String attemptId, String adapter, String callerOrigin, Instant receivedAt) {}
-    public record Evidence(String rootOrigin, boolean supports, boolean readable, String scope, String proposition) {}
+    public record Evidence(String rootOrigin, boolean supports, boolean readable, String scope, String proposition, String subject, String vantage, String frame, double authorityWeight) {
+        public Evidence(String rootOrigin, boolean supports, boolean readable, String scope, String proposition) { this(rootOrigin,supports,readable,scope,proposition,null,null,null,1.0); }
+    }
     public record Assessment(String assessmentId, String claimId, String proposition, Disposition verdict,
                              int independentSupporting, int independentContrary, int echoesIgnored,
                              int outOfFrame, int unreadable, List<String> reasons) {}
@@ -33,7 +35,15 @@ public final class CorrespondenceModels {
     public record Peer(String peerId, String storeId, String artifactDigest, List<String> governingDecisionIds,
                        String blockedByDirection, String temporalConvention, boolean mappingAccepted,
                        String providerTech, boolean independentEvidence, String evidenceCapturedAt,
-                       List<Observation> observations) {}
+                       List<Observation> observations, boolean bindingComplete) {
+        public Peer(String peerId, String storeId, String artifactDigest, List<String> governingDecisionIds,
+                    String blockedByDirection, String temporalConvention, boolean mappingAccepted,
+                    String providerTech, boolean independentEvidence, String evidenceCapturedAt,
+                    List<Observation> observations) {
+            this(peerId, storeId, artifactDigest, governingDecisionIds, blockedByDirection, temporalConvention,
+                    mappingAccepted, providerTech, independentEvidence, evidenceCapturedAt, observations, true);
+        }
+    }
     public record CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds,
                                        List<Observation> expectedObservations, String asOfCutoff) {
         public CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds, String asOfCutoff) {

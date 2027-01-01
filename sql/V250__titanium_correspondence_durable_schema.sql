@@ -5,7 +5,7 @@
 --   commission work, or modify any existing receipt/evidence stream.
 -- * Every protocol artifact is append-only. Corrections, retries, reassessments,
 --   adoptions, and closures are represented by new rows.
--- * SHA-256 values are persisted with the repository convention `sha256:<hex>`.
+-- * SHA-256 values use the ruled c14n-v1 convention: bare lowercase 64-hex.
 -- * The canonical/raw pair is retained everywhere an ingress or package digest
 --   is relevant; a canonical digest alone is never sufficient for quarantine.
 -- * Apply only after explicit operator approval. No production database was
@@ -37,8 +37,8 @@ CREATE TABLE IF NOT EXISTS correspondence.messages (
          'spec_package','discrepancy_referral')),
     classification             text,
     canonicalization_version   text NOT NULL,
-    canonical_digest            text NOT NULL CHECK (canonical_digest ~ '^sha256:[0-9a-f]{64}$'),
-    raw_digest                  text NOT NULL CHECK (raw_digest ~ '^sha256:[0-9a-f]{64}$'),
+    canonical_digest            text NOT NULL CHECK (canonical_digest ~ '^[0-9a-f]{64}$'),
+    raw_digest                  text NOT NULL CHECK (raw_digest ~ '^[0-9a-f]{64}$'),
     body                       jsonb NOT NULL,
     state                      text NOT NULL DEFAULT 'stored' CHECK (state IN
         ('stored','replayed','quarantined_collision','unresolved_predecessor')),
@@ -73,8 +73,8 @@ CREATE TABLE IF NOT EXISTS correspondence.receipts (
     message_id            uuid NOT NULL REFERENCES correspondence.messages(id) ON DELETE RESTRICT,
     origin_id             text NOT NULL,
     external_message_id   text NOT NULL,
-    canonical_digest      text NOT NULL CHECK (canonical_digest ~ '^sha256:[0-9a-f]{64}$'),
-    raw_digest             text NOT NULL CHECK (raw_digest ~ '^sha256:[0-9a-f]{64}$'),
+    canonical_digest      text NOT NULL CHECK (canonical_digest ~ '^[0-9a-f]{64}$'),
+    raw_digest             text NOT NULL CHECK (raw_digest ~ '^[0-9a-f]{64}$'),
     state                 text NOT NULL CHECK (state IN
         ('stored','replayed','quarantined_collision','unresolved_predecessor')),
     replayed              boolean NOT NULL DEFAULT false,
@@ -94,10 +94,10 @@ CREATE TABLE IF NOT EXISTS correspondence.collision_quarantine (
     origin_id             text NOT NULL,
     external_message_id   text NOT NULL,
     existing_message_id   uuid REFERENCES correspondence.messages(id) ON DELETE RESTRICT,
-    existing_canonical_digest text NOT NULL CHECK (existing_canonical_digest ~ '^sha256:[0-9a-f]{64}$'),
-    existing_raw_digest      text NOT NULL CHECK (existing_raw_digest ~ '^sha256:[0-9a-f]{64}$'),
-    incoming_canonical_digest text NOT NULL CHECK (incoming_canonical_digest ~ '^sha256:[0-9a-f]{64}$'),
-    incoming_raw_digest      text NOT NULL CHECK (incoming_raw_digest ~ '^sha256:[0-9a-f]{64}$'),
+    existing_canonical_digest text NOT NULL CHECK (existing_canonical_digest ~ '^[0-9a-f]{64}$'),
+    existing_raw_digest      text NOT NULL CHECK (existing_raw_digest ~ '^[0-9a-f]{64}$'),
+    incoming_canonical_digest text NOT NULL CHECK (incoming_canonical_digest ~ '^[0-9a-f]{64}$'),
+    incoming_raw_digest      text NOT NULL CHECK (incoming_raw_digest ~ '^[0-9a-f]{64}$'),
     adapter               text NOT NULL CHECK (adapter IN ('rest','mcp','file')),
     incoming_body         jsonb NOT NULL,
     detected_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS correspondence.independent_evidence (
     effective_at          timestamptz NOT NULL,
     recorded_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
     readable              boolean NOT NULL DEFAULT true,
-    witness_digest        text NOT NULL CHECK (witness_digest ~ '^sha256:[0-9a-f]{64}$'),
+    witness_digest        text NOT NULL CHECK (witness_digest ~ '^[0-9a-f]{64}$'),
     UNIQUE (witness_root_origin_id, proposition_key, witness_digest)
 );
 CREATE INDEX IF NOT EXISTS idx_correspondence_evidence_proposition
@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS correspondence.framed_assessments (
     unreadable_count           integer NOT NULL DEFAULT 0 CHECK (unreadable_count >= 0),
     reasons                    jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(reasons) = 'array'),
     operational_effects        integer NOT NULL DEFAULT 0 CHECK (operational_effects = 0),
-    assessment_digest          text NOT NULL CHECK (assessment_digest ~ '^sha256:[0-9a-f]{64}$'),
+    assessment_digest          text NOT NULL CHECK (assessment_digest ~ '^[0-9a-f]{64}$'),
     recorded_at                timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -182,8 +182,8 @@ CREATE TABLE IF NOT EXISTS correspondence.specification_packages (
     source_instance       text NOT NULL,
     as_of_cutoff          timestamptz NOT NULL,
     canonicalization_version text NOT NULL,
-    source_digest         text NOT NULL CHECK (source_digest ~ '^sha256:[0-9a-f]{64}$'),
-    original_bytes_digest text NOT NULL CHECK (original_bytes_digest ~ '^sha256:[0-9a-f]{64}$'),
+    source_digest         text NOT NULL CHECK (source_digest ~ '^[0-9a-f]{64}$'),
+    original_bytes_digest text NOT NULL CHECK (original_bytes_digest ~ '^[0-9a-f]{64}$'),
     recorded_at           timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS correspondence.package_versions (
     id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     package_id            uuid NOT NULL REFERENCES correspondence.specification_packages(id) ON DELETE RESTRICT,
     revision              integer NOT NULL CHECK (revision > 0),
-    package_digest        text NOT NULL CHECK (package_digest ~ '^sha256:[0-9a-f]{64}$'),
+    package_digest        text NOT NULL CHECK (package_digest ~ '^[0-9a-f]{64}$'),
     canonicalization_version text NOT NULL,
     state                 text NOT NULL CHECK (state IN ('received','integrity_checked','understood','quarantined','incomplete')),
     required_items        integer NOT NULL CHECK (required_items >= 0),
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS correspondence.package_items (
     kind                  text NOT NULL CHECK (kind IN ('specification','governing_decision','doctrine','predicate','supersession','evidence_ref')),
     revision              integer NOT NULL CHECK (revision > 0),
     canonicalization_version text NOT NULL,
-    item_digest           text NOT NULL CHECK (item_digest ~ '^sha256:[0-9a-f]{64}$'),
+    item_digest           text NOT NULL CHECK (item_digest ~ '^[0-9a-f]{64}$'),
     required              boolean NOT NULL,
     depends_on            jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(depends_on) = 'array'),
     withheld              boolean NOT NULL DEFAULT false,
@@ -239,15 +239,15 @@ CREATE TABLE IF NOT EXISTS correspondence.compatibility_inputs (
     input_id              text NOT NULL UNIQUE,
     peer_id               text NOT NULL,
     store_id              text NOT NULL,
-    artifact_digest       text NOT NULL CHECK (artifact_digest ~ '^sha256:[0-9a-f]{64}$'),
+    artifact_digest       text NOT NULL CHECK (artifact_digest ~ '^[0-9a-f]{64}$'),
     governing_decision_ids jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(governing_decision_ids) = 'array'),
-    blocked_by_direction  text NOT NULL CHECK (blocked_by_direction IN ('blocker_to_blocked','blocked_to_blocker','omitted')),
+    blocked_by_direction  text NOT NULL CHECK (blocked_by_direction IN ('dependent_parent_to_prerequisite_child','omitted','other')),
     temporal_convention   text NOT NULL CHECK (temporal_convention IN ('half_open_utc','closed_local')),
     mapping_accepted      boolean NOT NULL,
     provider_tech         text,
     independent_evidence boolean NOT NULL,
     evidence_captured_at  timestamptz NOT NULL,
-    input_digest          text NOT NULL CHECK (input_digest ~ '^sha256:[0-9a-f]{64}$'),
+    input_digest          text NOT NULL CHECK (input_digest ~ '^[0-9a-f]{64}$'),
     recorded_at           timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -270,7 +270,7 @@ CREATE TABLE IF NOT EXISTS correspondence.compatibility_comparisons (
     behavior_differences  integer NOT NULL CHECK (behavior_differences >= 0),
     independent_evidence boolean NOT NULL,
     axes                  jsonb NOT NULL,
-    comparison_digest     text NOT NULL CHECK (comparison_digest ~ '^sha256:[0-9a-f]{64}$'),
+    comparison_digest     text NOT NULL CHECK (comparison_digest ~ '^[0-9a-f]{64}$'),
     recorded_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
     CHECK (input_a_id <> input_b_id)
 );
