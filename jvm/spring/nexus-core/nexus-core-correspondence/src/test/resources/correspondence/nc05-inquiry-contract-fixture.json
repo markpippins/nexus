@@ -1,0 +1,76 @@
+{
+  "description": "Independent controlled NC-05 inquiry fixtures for the shared Titanium 1.0 read contract",
+  "cases": [
+    {
+      "name": "specification-default",
+      "input": "/nexus specification --peer titanium --key GS-05",
+      "nowIso": "2027-01-01T18:00:00Z",
+      "expected": {
+        "inquiryId": "inq-0975efa4a6446230",
+        "expectedRespondent": "titanium",
+        "intendedAudience": "titanium",
+        "contract": "specification.read",
+        "schemaVersion": "1.0",
+        "args": { "key": "GS-05" },
+        "projection": ["key", "revision", "sha256", "title"],
+        "timeFrame": {},
+        "policyVersion": "policy-v1",
+        "expiresAt": "2027-01-01T18:05:00.000Z",
+        "maxBytes": 65536,
+        "maxPages": 5,
+        "maxHops": 1,
+        "requestDigest": "0975efa4a64462305af8c0b8590793035cbe21250d25d2df815d60333bcb7b7e",
+        "rawDispatches": 0,
+        "mutations": 0
+      }
+    },
+    {
+      "name": "decision-default",
+      "input": "/nexus decision --peer titanium --key GS-05",
+      "nowIso": "2027-01-01T18:00:00Z",
+      "expected": {
+        "inquiryId": "inq-d98d05081bfed8df",
+        "expectedRespondent": "titanium",
+        "intendedAudience": "titanium",
+        "contract": "decision.read",
+        "schemaVersion": "1.0",
+        "args": { "key": "GS-05" },
+        "projection": ["id", "title"],
+        "timeFrame": {},
+        "policyVersion": "policy-v1",
+        "expiresAt": "2027-01-01T18:05:00.000Z",
+        "maxBytes": 65536,
+        "maxPages": 5,
+        "maxHops": 1,
+        "requestDigest": "d98d05081bfed8df31ca01062ab0b2032902b18b0ae0297453e258905811fd81",
+        "rawDispatches": 0,
+        "mutations": 0
+      }
+    },
+    {
+      "name": "specification-asof-audience-budgets",
+      "input": "/nexus spec -p titanium --key GS-05 --revision 1.0 --as-of 2026-12-31T00:00:00Z --max-pages 7 --max-hops 2",
+      "audience": "audit",
+      "policyVersion": "policy-v2",
+      "nowIso": "2027-01-01T18:00:00Z",
+      "expected": {
+        "inquiryId": "inq-1ca5b8604eb6e764",
+        "expectedRespondent": "titanium",
+        "intendedAudience": "audit",
+        "contract": "specification.read",
+        "schemaVersion": "1.0",
+        "args": { "key": "GS-05", "revision": "1.0" },
+        "projection": ["key", "revision", "sha256", "title"],
+        "timeFrame": { "asOf": "2026-12-31T00:00:00Z" },
+        "policyVersion": "policy-v2",
+        "expiresAt": "2027-01-01T18:05:00.000Z",
+        "maxBytes": 65536,
+        "maxPages": 7,
+        "maxHops": 2,
+        "requestDigest": "1ca5b8604eb6e764963dce53eb069356ee2a02e5fe3d7a665882e3b5c38bce01",
+        "rawDispatches": 0,
+        "mutations": 0
+      }
+    }
+  ]
+}

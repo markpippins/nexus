@@ -25,11 +25,16 @@ public class CorrespondenceController {
    return capabilities.discover(origin,audience,revisions==null?"v1":revisions);
  }
  @PostMapping("/inquiries/compile") public Inquiry compile(@RequestBody Map<String,Object> body){
-   return compiler.compile(Objects.toString(body.get("input"),""),Objects.toString(body.getOrDefault("peer",""),""));
+   Map<String,Object> fields = body == null ? Map.of() : body;
+   String input = Objects.toString(fields.get("input"), "");
+   String audience = fields.get("audience") instanceof String s ? s : null;
+   String policyVersion = fields.get("policyVersion") instanceof String s ? s : null;
+   String nowIso = fields.get("nowIso") instanceof String s ? s : null;
+   return compiler.compile(input, audience, policyVersion, nowIso);
  }
  @ExceptionHandler(CorrespondenceService.Rejected.class)
  public ResponseEntity<Map<String,String>> rejected(CorrespondenceService.Rejected ex){
-   String code=ex.getMessage(); int status=switch(code){case "INVALID_ORIGIN_OR_TARGET","MALFORMED_ENVELOPE","INVALID_PACKAGE","INVALID_EXPECTED_CASES","UNDECLARED_OR_MUTATING_INQUIRY","UNTYPED_INQUIRY","INVALID_TYPED_ARGUMENT"->400;case "NOT_FOUND"->404;case "INVALID_ORIGIN"->401;case "DISCLOSURE_REFUSED","FORBIDDEN_ROUTING_FIELD","ADOPTION_NOT_PERMITTED"->403;case "COLLISION_QUARANTINED","PACKAGE_CONFLICT_QUARANTINED"->409;case "PAYLOAD_TOO_LARGE"->413;case "CORRESPONDENCE_DURABILITY_FAILURE"->503;default->400;};
+   String code=ex.getMessage(); int status=switch(code){case "INVALID_ORIGIN_OR_TARGET","MALFORMED_ENVELOPE","INVALID_PACKAGE","INVALID_EXPECTED_CASES","UNDECLARED_OR_MUTATING_INQUIRY","UNTYPED_INQUIRY","INVALID_TYPED_ARGUMENT"->400;case "MUTATION_OR_EXEC_FORBIDDEN"->403;case "NOT_FOUND"->404;case "INVALID_ORIGIN"->401;case "DISCLOSURE_REFUSED","FORBIDDEN_ROUTING_FIELD","ADOPTION_NOT_PERMITTED"->403;case "COLLISION_QUARANTINED","PACKAGE_CONFLICT_QUARANTINED"->409;case "PAYLOAD_TOO_LARGE"->413;case "CORRESPONDENCE_DURABILITY_FAILURE"->503;default->400;};
    return ResponseEntity.status(status).body(Map.of("error","request rejected","code",code));
  }
 }

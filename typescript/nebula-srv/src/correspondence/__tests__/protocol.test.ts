@@ -240,6 +240,69 @@ describe('NC-05: Local slash command compiler & bounded peer inquiry', () => {
     });
     expect(partial.ok && partial.reply.incomplete && partial.reply.unaccountedPages === 2).toBe(true);
   });
+
+  it('matches shared 1.0 fixture defaults/digests and rejects duplicate flags', () => {
+    const compiler = new SlashInquiryCompiler();
+    const now = '2027-01-01T18:00:00Z';
+
+    const spec = compiler.compile({ input: '/nexus specification --peer titanium --key GS-05', nowIso: now });
+    expect(spec.ok).toBe(true);
+    if (!spec.ok) return;
+    expect(spec.inquiry.inquiryId).toBe('inq-0975efa4a6446230');
+    expect(spec.inquiry.requestDigest).toBe('0975efa4a64462305af8c0b8590793035cbe21250d25d2df815d60333bcb7b7e');
+    expect(spec.inquiry.projection).toEqual(['key', 'revision', 'sha256', 'title']);
+    expect(spec.inquiry.schemaVersion).toBe('1.0');
+    expect(spec.inquiry.policyVersion).toBe('policy-v1');
+    expect(spec.inquiry.expiresAt).toBe('2027-01-01T18:05:00.000Z');
+    expect(spec.inquiry.maxBytes).toBe(65536);
+    expect(spec.inquiry.maxPages).toBe(5);
+    expect(spec.inquiry.maxHops).toBe(1);
+
+    const decision = compiler.compile({ input: '/nexus decision --peer titanium --key GS-05', nowIso: now });
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.inquiry.contract).toBe('decision.read');
+    expect(decision.inquiry.projection).toEqual(['id', 'title']);
+    expect(decision.inquiry.inquiryId).toBe('inq-d98d05081bfed8df');
+    expect(decision.inquiry.requestDigest).toBe('d98d05081bfed8df31ca01062ab0b2032902b18b0ae0297453e258905811fd81');
+
+    const asof = compiler.compile({
+      input: '/nexus spec -k GS-05 -p titanium --revision 1.0 --as-of 2026-12-31T00:00:00Z --max-pages 7 --max-hops 2',
+      audience: 'audit',
+      policyVersion: 'policy-v2',
+      nowIso: now,
+    });
+    expect(asof.ok).toBe(true);
+    if (!asof.ok) return;
+    expect(asof.inquiry.inquiryId).toBe('inq-1ca5b8604eb6e764');
+    expect(asof.inquiry.requestDigest).toBe('1ca5b8604eb6e764963dce53eb069356ee2a02e5fe3d7a665882e3b5c38bce01');
+    expect(asof.inquiry.intendedAudience).toBe('audit');
+    expect(asof.inquiry.timeFrame).toEqual({ asOf: '2026-12-31T00:00:00Z' });
+    expect(asof.inquiry.projection).toEqual(['key', 'revision', 'sha256', 'title']);
+
+    const capability = compiler.compile({ input: '/nexus capability --peer titanium --namespace gestalt', nowIso: now });
+    expect(capability.ok).toBe(true);
+    if (capability.ok) {
+      expect(capability.inquiry.projection).toEqual(['namespace']);
+    }
+
+    const duplicates = [
+      '/nexus specification --peer titanium -p titanium --key GS-05',
+      '/nexus specification --peer titanium --key GS-05 -k GS-06',
+      '/nexus specification --peer titanium --key GS-05 --key GS-06',
+      '/nexus specification --peer titanium --key GS-05 --as-of 2026-12-31T00:00:00Z --as-of 2027-01-01T00:00:00Z',
+      '/nexus specification --peer titanium --key GS-05 --max-pages 5 --max-pages 6',
+      '/nexus specification --peer titanium --key GS-05 --max-hops 1 --max-hops 2',
+    ];
+    for (const input of duplicates) {
+      const result = compiler.compile({ input, nowIso: now });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.status).toBe(400);
+        expect(result.code).toBe('DUPLICATE_ARGUMENT');
+      }
+    }
+  });
 });
 
 describe('NC-06: Specification + as-of governing decisions package exchange', () => {

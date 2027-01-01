@@ -368,6 +368,12 @@ const ALLOWED_ARGS_BY_CONTRACT: Record<CompiledInquiry['contract'], Set<string>>
   'capability.read': new Set(['namespace']),
 };
 
+const DEFAULT_PROJECTION_BY_CONTRACT: Record<CompiledInquiry['contract'], string[]> = {
+  'specification.read': ['key', 'revision', 'sha256', 'title'],
+  'decision.read': ['id', 'title'],
+  'capability.read': ['namespace'],
+};
+
 export class SlashInquiryCompiler {
   private acceptedReplies = new Map<string, PeerInquiryReply>();
 
@@ -427,6 +433,13 @@ export class SlashInquiryCompiler {
     let maxHops = params.maxHops ?? 1;
     const args: Record<string, string> = {};
     const allowedArgs = ALLOWED_ARGS_BY_CONTRACT[contract];
+    const seenFlags = new Set<string>();
+    const duplicate = (name: string): { ok: false; status: number; code: string; error: string } => ({
+      ok: false,
+      status: 400,
+      code: 'DUPLICATE_ARGUMENT',
+      error: `Flag or argument "${name}" appears more than once`,
+    });
 
     for (let i = 2; i < tokens.length; i++) {
       const flag = tokens[i];
@@ -439,16 +452,24 @@ export class SlashInquiryCompiler {
       }
       i++;
       if (flag === '--peer' || flag === '-p') {
+        if (seenFlags.has('peer')) return duplicate(flag);
+        seenFlags.add('peer');
         peer = val;
       } else if (flag === '--as-of') {
+        if (seenFlags.has('as-of')) return duplicate(flag);
+        seenFlags.add('as-of');
         asOf = val;
       } else if (flag === '--max-pages') {
+        if (seenFlags.has('max-pages')) return duplicate(flag);
+        seenFlags.add('max-pages');
         const n = Number(val);
         if (!Number.isInteger(n) || n < 1 || n > 20) {
           return { ok: false, status: 400, code: 'BUDGET_EXCEEDED', error: 'max-pages must be an integer between 1 and 20' };
         }
         maxPages = n;
       } else if (flag === '--max-hops') {
+        if (seenFlags.has('max-hops')) return duplicate(flag);
+        seenFlags.add('max-hops');
         const n = Number(val);
         if (!Number.isInteger(n) || n < 1 || n > 2) {
           return { ok: false, status: 400, code: 'HOP_LIMIT_EXCEEDED', error: 'max-hops must be between 1 and 2' };
@@ -459,6 +480,8 @@ export class SlashInquiryCompiler {
         if (!allowedArgs.has(argName)) {
           return { ok: false, status: 400, code: 'UNDECLARED_ARGUMENT', error: `Argument "${argName}" is not declared for ${contract}` };
         }
+        if (seenFlags.has(`arg:${argName}`)) return duplicate(flag);
+        seenFlags.add(`arg:${argName}`);
         if (!/^[A-Za-z0-9._:-]{1,128}$/.test(val)) {
           return { ok: false, status: 400, code: 'INVALID_ARGUMENT_VALUE', error: `Argument "${argName}" contains disallowed characters` };
         }
@@ -477,7 +500,7 @@ export class SlashInquiryCompiler {
     const expiresAt = new Date(nowMs + (params.ttlSeconds ?? 300) * 1000).toISOString();
     const policyVersion = params.policyVersion ?? 'policy-v1';
     const schemaVersion = '1.0';
-    const projection = (params.projection ?? ['key', 'title', 'revision', 'sha256']).slice().sort();
+    const projection = (params.projection ?? DEFAULT_PROJECTION_BY_CONTRACT[contract]).slice().sort();
     const maxBytes = Math.min(params.maxBytes ?? 65536, 262144);
     const audience = params.audience ?? peer;
 

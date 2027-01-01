@@ -26,7 +26,59 @@ class CorrespondenceControllerTest {
         mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"input\":\"/nexus specification --peer titanium --key GS-05\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.contract").value("specification.read"))
-                .andExpect(jsonPath("$.maxBytes").value(262144));
+                .andExpect(jsonPath("$.schemaVersion").value("1.0"))
+                .andExpect(jsonPath("$.expectedRespondent").value("titanium"))
+                .andExpect(jsonPath("$.intendedAudience").value("titanium"))
+                .andExpect(jsonPath("$.projection[0]").value("key"))
+                .andExpect(jsonPath("$.projection[1]").value("revision"))
+                .andExpect(jsonPath("$.projection[2]").value("sha256"))
+                .andExpect(jsonPath("$.projection[3]").value("title"))
+                .andExpect(jsonPath("$.policyVersion").value("policy-v1"))
+                .andExpect(jsonPath("$.maxBytes").value(65536))
+                .andExpect(jsonPath("$.maxPages").value(5))
+                .andExpect(jsonPath("$.maxHops").value(1))
+                .andExpect(jsonPath("$.inquiryId").value("inq-0975efa4a6446230"))
+                .andExpect(jsonPath("$.requestDigest").value("0975efa4a64462305af8c0b8590793035cbe21250d25d2df815d60333bcb7b7e"));
+    }
+
+    @Test void compilesDecisionAndHonorsHttpCompileOptions() throws Exception {
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus decision --peer titanium --key GS-05\",\"nowIso\":\"2027-01-01T18:00:00Z\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.contract").value("decision.read"))
+                .andExpect(jsonPath("$.projection[0]").value("id"))
+                .andExpect(jsonPath("$.projection[1]").value("title"))
+                .andExpect(jsonPath("$.expiresAt").value("2027-01-01T18:05:00.000Z"))
+                .andExpect(jsonPath("$.requestDigest").value("d98d05081bfed8df31ca01062ab0b2032902b18b0ae0297453e258905811fd81"));
+
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus spec -p titanium --key GS-05 --revision 1.0 --as-of 2026-12-31T00:00:00Z --max-pages 7 --max-hops 2\",\"audience\":\"audit\",\"policyVersion\":\"policy-v2\",\"nowIso\":\"2027-01-01T18:00:00Z\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intendedAudience").value("audit"))
+                .andExpect(jsonPath("$.policyVersion").value("policy-v2"))
+                .andExpect(jsonPath("$.timeFrame.asOf").value("2026-12-31T00:00:00Z"))
+                .andExpect(jsonPath("$.maxPages").value(7))
+                .andExpect(jsonPath("$.maxHops").value(2))
+                .andExpect(jsonPath("$.requestDigest").value("1ca5b8604eb6e764963dce53eb069356ee2a02e5fe3d7a665882e3b5c38bce01"));
+    }
+
+    @Test void boundedCompileRejectionsAndBodyPeerIsNotUsed() throws Exception {
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus specification --key GS-05\",\"peer\":\"titanium\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MISSING_PEER"));
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus specification --peer titanium --peer iridium --key GS-05\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_ARGUMENT"));
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus command_execute --peer titanium --key GS-05\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("MUTATION_OR_EXEC_FORBIDDEN"));
+        mvc.perform(post("/api/correspondence/inquiries/compile").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"/nexus specification --peer titanium --key GS-05\",\"nowIso\":\"not-a-timestamp\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_TIMESTAMP"));
     }
 
     @Test void mapsCollisionToBoundedConflictError() throws Exception {
