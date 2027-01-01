@@ -561,6 +561,7 @@ function localJsonRequest(
 describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
   it('wires all 7 /api/correspondence routes with strict header-only principal derivation', async () => {
     const app = express();
+    app.disable('x-powered-by');
     app.use(express.json());
     app.use('/api', createRoutes({ query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release: () => undefined }) } as any));
     const server = await new Promise<http.Server>((resolve) => {
