@@ -45,6 +45,22 @@ public class CorrespondenceConfiguration {
     return reg;
   }
 
+  private static List<String> strings(Object value) {
+    if (value == null) return List.of();
+    if (!(value instanceof List<?> entries)) throw new IllegalArgumentException("expected a policy list");
+    var result = new ArrayList<String>();
+    for (Object item : entries) {
+      if (!(item instanceof String text) || text.isBlank()) throw new IllegalArgumentException("invalid policy entry");
+      result.add(text);
+    }
+    return List.copyOf(result);
+  }
+
+  private static String required(Map<String, Object> item, String key) {
+    if (item.get(key) instanceof String text && !text.isBlank()) return text;
+    throw new IllegalArgumentException("missing or invalid correspondence property " + key);
+  }
+
   @SuppressWarnings("unchecked")
   public static int loadPeersConfig(String peersConfigPath, CapabilityRegistry reg) {
     if (peersConfigPath == null || peersConfigPath.isBlank()) {
@@ -59,43 +75,35 @@ public class CorrespondenceConfiguration {
       int count = 0;
       List<Map<String, Object>> peers = (List<Map<String, Object>>) root.getOrDefault("peers", List.of());
       for (Map<String, Object> peer : peers) {
-        String id = Objects.toString(peer.get("peerInstanceId"), "");
-        String audience = Objects.toString(peer.get("audience"), "");
+        String id = required(peer, "peerInstanceId");
+        String audience = required(peer, "audience");
         Map<String, List<String>> approved = new LinkedHashMap<>();
-        Object rawApproved = peer.get("approvedFields");
-        if (rawApproved instanceof Map<?, ?> m) {
-          for (var e : m.entrySet()) {
-            approved.put(String.valueOf(e.getKey()), ((List<?>) e.getValue()).stream().map(String::valueOf).toList());
-          }
+        if (peer.get("approvedFields") instanceof Map<?, ?> fields) {
+          fields.forEach((contract, names) -> approved.put((String) contract, strings(names)));
         }
-        Set<String> allowedContracts = new LinkedHashSet<>(approved.keySet());
-        Set<String> revisions = new LinkedHashSet<>();
-        for (Object r : (List<?>) peer.getOrDefault("supportedRevisions", List.of("1.0"))) {
-          revisions.add(String.valueOf(r));
-        }
-        boolean revoked = Boolean.TRUE.equals(peer.get("revoked"));
-        Instant validFrom = peer.get("validFrom") != null ? Instant.parse(String.valueOf(peer.get("validFrom"))) : Instant.MIN;
-        Instant validUntil = peer.get("validUntil") != null ? Instant.parse(String.valueOf(peer.get("validUntil"))) : Instant.MAX;
-        long freshnessMs = peer.get("evidenceFreshnessMaxAgeMs") instanceof Number n ? n.longValue() : Long.MAX_VALUE;
-        int ceiling = switch (Objects.toString(peer.get("classificationCeiling"), "confidential")) {
-          case "public" -> 0;
-          case "internal" -> 1;
-          case "restricted" -> 2;
-          default -> 3;
-        };
-        reg.bind(new CapabilityRegistry.Binding(id, audience, allowedContracts, revisions, revoked, validFrom, validUntil, Instant.now(), freshnessMs, ceiling, approved));
+        Instant validFrom = Instant.parse(required(peer,"validFrom"));
+        Instant validUntil = Instant.parse(required(peer,"validUntil"));
+        long freshnessMs = peer.get("evidenceFreshnessMaxAgeMs") instanceof Number n ? n.longValue() : -1;
+        int ceiling = CapabilityRegistry.classification(required(peer,"classificationCeiling"));
+        reg.bind(new CapabilityRegistry.Binding(id, audience, Set.copyOf(approved.keySet()),
+            Set.copyOf(strings(peer.get("supportedRevisions"))), !Boolean.FALSE.equals(peer.get("revoked")),
+            validFrom, validUntil, Instant.now(), freshnessMs, ceiling, Map.copyOf(approved),
+            Set.copyOf(strings(peer.get("allowedOperations"))), Set.copyOf(strings(peer.get("artifactNamespaces")))));
         count++;
       }
       List<Map<String, Object>> caps = (List<Map<String, Object>>) root.getOrDefault("capabilities", List.of());
       for (Map<String, Object> cap : caps) {
-        String name = Objects.toString(cap.get("contractName"), "");
-        String version = Objects.toString(cap.get("version"), "1.0");
-        List<String> fields = ((List<?>) cap.getOrDefault("availableFields", List.of())).stream().map(String::valueOf).toList();
+        String name = required(cap, "contractName");
+        String version = required(cap, "version");
+        List<String> fields = strings(cap.get("availableFields"));
         int maxPage = cap.get("maxPageSize") instanceof Number n ? n.intValue() : 25;
-        boolean verified = Boolean.TRUE.equals(cap.get("locallyVerified"));
-        String classification = Objects.toString(cap.get("classification"), "internal");
-        boolean disclosable = !Boolean.FALSE.equals(cap.get("disclosable"));
-        reg.publish(new CapabilityRegistry.Capability(name, version, fields, maxPage, verified, classification, disclosable));
+        String classification = required(cap, "classification");
+        CapabilityRegistry.classification(classification);
+        reg.publish(new CapabilityRegistry.Capability(name, version, fields, maxPage,
+                Boolean.TRUE.equals(cap.get("locallyVerified")), classification,
+                Boolean.TRUE.equals(cap.get("disclosable"))),
+            required(cap,"operation"), required(cap,"artifactNamespace"),
+            cap.get("verifiedAt") == null ? null : Instant.parse(required(cap,"verifiedAt")));
         count++;
       }
       return count;

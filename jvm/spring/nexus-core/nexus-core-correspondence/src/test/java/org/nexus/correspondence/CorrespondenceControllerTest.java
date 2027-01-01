@@ -43,22 +43,28 @@ class CorrespondenceControllerTest {
         assertEquals(0, CorrespondenceConfiguration.loadPeersConfig(tmpDir.resolve("missing.json").toString(), empty));
 
         Path cfg = tmpDir.resolve("peers.json");
+        var now = java.time.Instant.now();
         Files.writeString(cfg, """
             {
               "peers": [{
                 "peerInstanceId": "nexus-iridium",
                 "audience": "nexus-titanium",
+                "allowedOperations": ["read_spec"],
+                "artifactNamespaces": ["gestalt"],
                 "approvedFields": { "specification.read": ["key", "title"] },
                 "classificationCeiling": "internal",
                 "supportedRevisions": ["1.0"],
-                "validFrom": "2026-01-01T00:00:00Z",
-                "validUntil": "2028-01-01T00:00:00Z",
+                "validFrom": "%s",
+                "validUntil": "%s",
                 "revoked": false,
                 "evidenceFreshnessMaxAgeMs": 86400000
               }],
               "capabilities": [{
                 "contractName": "specification.read",
                 "version": "1.0",
+                "operation": "read_spec",
+                "artifactNamespace": "gestalt",
+                "verifiedAt": "%s",
                 "availableFields": ["key", "title", "internalNotes"],
                 "maxPageSize": 25,
                 "locallyVerified": true,
@@ -66,7 +72,7 @@ class CorrespondenceControllerTest {
                 "disclosable": true
               }]
             }
-            """);
+            """.formatted(now.minusSeconds(3600), now.plusSeconds(3600), now));
         CapabilityRegistry reg = new CorrespondenceConfiguration().capabilityRegistry(cfg.toString());
         MockMvc configuredMvc = MockMvcBuilders.standaloneSetup(new CorrespondenceController(new CorrespondenceService(), reg)).build();
         configuredMvc.perform(get("/api/correspondence/discovery")
