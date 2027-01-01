@@ -1,6 +1,7 @@
+import { readRoleIndex } from "./role-index";
 import express from "express";
 import { initDb } from "./db";
-import { initRedis, closeRedis, getRedis, countKeys, KEY_PREFIX, META_UPDATED_KEY, PROC_KEY, IDX_KEY } from "./redis";
+import { initRedis, closeRedis, getRedis, countKeys, KEY_PREFIX, META_UPDATED_KEY, PROC_KEY } from "./redis";
 import { syncAll } from "./sync";
 
 const PORT = parseInt(process.env.MEMORY_SRV_PORT || "3500", 10);
@@ -72,18 +73,7 @@ app.get("/health", async (_req, res) => {
 // ── Redis reads (direct cache access for MCP tools) ────────────────
 
 /** GET /procedures/:role — return the role's procedure index */
-app.get("/procedures/:role", async (req, res) => {
-  try {
-    const redis = getRedis();
-    const data = await redis.get(IDX_KEY(req.params.role));
-    if (!data) {
-      return res.json([]);
-    }
-    res.json(JSON.parse(data));
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
+app.get("/procedures/:role", readRoleIndex);
 
 /** GET /procedure/:slug — return full procedure card */
 app.get("/procedure/:slug", async (req, res) => {
