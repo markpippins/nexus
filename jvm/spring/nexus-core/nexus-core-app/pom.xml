@@ -29,6 +29,10 @@
         </dependency>
         <dependency>
             <groupId>org.nexus.core</groupId>
+            <artifactId>nexus-core-correspondence</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.nexus.core</groupId>
             <artifactId>nexus-core-writequeue</artifactId>
         </dependency>
         <dependency>

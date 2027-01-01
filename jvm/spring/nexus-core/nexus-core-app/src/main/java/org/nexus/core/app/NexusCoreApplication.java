@@ -25,6 +25,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 @ComponentScan(basePackages = {
         "org.nexus.core",
         "org.nexus.solscript",
+        "org.nexus.correspondence",
         "org.nexus.writequeue",
         "org.nexus.peb",
 })

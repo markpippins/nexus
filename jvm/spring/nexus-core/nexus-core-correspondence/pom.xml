@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.nexus.core</groupId><artifactId>nexus-core</artifactId><version>1.0.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>nexus-core-correspondence</artifactId>
+  <name>nexus-core-correspondence</name>
+  <description>Protocol-neutral, fail-closed Nexus correspondence realization NC-01..NC-08</description>
+  <dependencies>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
+    <dependency><groupId>org.nexus.core</groupId><artifactId>nexus-core-solscript</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+  </dependencies>
+</project>

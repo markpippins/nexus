@@ -1,0 +1,12 @@
+{
+  "version": "c14n-v1",
+  "vectors": [
+    {
+      "name": "recursive-object-sort-and-array-order",
+      "input": {"z": 1, "a": {"b": 2, "a": 1}, "array": [2, 1]},
+      "canonical": "{\"a\":{\"a\":1,\"b\":2},\"array\":[2,1],\"z\":1}",
+      "sha256": "1a7bc6879b20268d344549f696efbf45c4cf78e8b99e3313ba84954fdd4d7a4c"
+    },
+    {"name": "explicit-null", "input": {"a": null}, "canonical": "{\"a\":null}", "sha256": "d091f9c83c091f79652fe8786375b3fe4ce0861a56f5bfbafedbe431877ff0e8"}
+  ]
+}
