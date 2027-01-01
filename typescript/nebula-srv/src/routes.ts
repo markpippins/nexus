@@ -50,6 +50,7 @@ import { dispenseWorkRequest } from './workrequest-dispense';
 import { CorrespondenceService, FileCorrespondenceStore, type AdapterKind } from './correspondence/correspondence-service';
 import {
   PeerDiscoveryRegistry,
+  loadCorrespondencePeersConfig,
   SlashInquiryCompiler,
   SpecPackageExchange,
   CompatibilityAssessor,
@@ -10703,6 +10704,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
     store: correspondenceStorePath ? new FileCorrespondenceStore(correspondenceStorePath) : undefined,
   });
   const peerDiscovery = new PeerDiscoveryRegistry();
+  loadCorrespondencePeersConfig(process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG, peerDiscovery);
   const slashCompiler = new SlashInquiryCompiler();
   const specExchange = new SpecPackageExchange(
     allowedOriginsEnv.length > 0 ? allowedOriginsEnv : ['iridium', 'titanium'],

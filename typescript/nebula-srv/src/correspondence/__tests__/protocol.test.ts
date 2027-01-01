@@ -8,6 +8,7 @@ import { createRoutes } from '../../routes';
 import { canonicalJson as canonicalizeJson, sha256Hex } from '../correspondence-service';
 import {
   PeerDiscoveryRegistry,
+  loadCorrespondencePeersConfig,
   SlashInquiryCompiler,
   SpecPackageExchange,
   computeSpecPackageDigest,
@@ -656,6 +657,91 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
       expect(okRef.body.automaticWork).toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('loads enrolled peers and capabilities from NEXUS_CORRESPONDENCE_PEERS_CONFIG and fails closed when missing', async () => {
+    const emptyReg = new PeerDiscoveryRegistry();
+    expect(loadCorrespondencePeersConfig('/nonexistent/peers.json', emptyReg)).toEqual({ peersLoaded: 0, capabilitiesLoaded: 0 });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc04-cfg-'));
+    const cfgPath = path.join(tmpDir, 'peers.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        peers: [
+          {
+            peerInstanceId: 'nexus-titanium',
+            audience: 'nexus-iridium',
+            allowedOperations: ['read_spec'],
+            artifactNamespaces: ['gestalt'],
+            approvedFields: { 'specification.read': ['key', 'title'] },
+            classificationCeiling: 'internal',
+            supportedRevisions: ['1.0'],
+            validFrom: '2026-01-01T00:00:00Z',
+            validUntil: '2028-01-01T00:00:00Z',
+            quotaPerHour: 100,
+            revoked: false,
+            policyVersion: 'pol-live-1',
+            evidenceFreshnessMaxAgeMs: 86400_000,
+            exportPolicy: 'allow_offline_package',
+          },
+        ],
+        capabilities: [
+          {
+            contractName: 'specification.read',
+            version: '1.0',
+            operation: 'read_spec',
+            artifactNamespace: 'gestalt',
+            classification: 'internal',
+            availableFields: ['key', 'title', 'internalNotes'],
+            maxPageSize: 25,
+            locallyVerified: true,
+            verifiedAt: new Date().toISOString(),
+            disclosable: true,
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+
+    const prevCfg = process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG;
+    process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG = cfgPath;
+    const app = express();
+    app.disable('x-powered-by');
+    app.use(express.json());
+    app.use('/api', createRoutes({ query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release: () => undefined }) } as any));
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const okDisc = await localJsonRequest(
+        port,
+        'GET',
+        '/api/correspondence/discovery?audience=nexus-iridium&revisions=1.0',
+        { 'x-correspondence-origin': 'nexus-titanium' },
+      );
+      expect(okDisc.status).toBe(200);
+      expect(okDisc.body.peerInstanceId).toBe('nexus-titanium');
+      expect((okDisc.body.contracts as Array<{ approvedFields: string[] }>)[0].approvedFields).toEqual(['key', 'title']);
+
+      const denied = await localJsonRequest(
+        port,
+        'GET',
+        '/api/correspondence/discovery?audience=nexus-iridium&revisions=1.0',
+        { 'x-correspondence-origin': 'nexus-untrusted' },
+      );
+      expect(denied.status).toBe(403);
+    } finally {
+      if (prevCfg === undefined) {
+        delete process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG;
+      } else {
+        process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG = prevCfg;
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
