@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import express from 'express';
+import { createRoutes } from '../../routes';
 import { canonicalJson as canonicalizeJson, sha256Hex } from '../correspondence-service';
 import {
   PeerDiscoveryRegistry,
@@ -28,7 +31,7 @@ describe('NC-04: Peer discovery within local disclosure policy', () => {
       locallyVerified: true,
       verifiedAt: '2026-12-31T17:50:00Z',
       disclosable: true,
-      internalEndpoint: 'http://192.168.1.252:3101/internal',
+      internalEndpoint: 'https://internal.example.invalid/internal',
       internalRoleAssignments: ['architect@codex'],
       privateMemberCount: 12,
     });
@@ -526,6 +529,132 @@ describe('NC-08: Non-commissioning Gestalt discrepancy referral', () => {
       expect(closed.finding.unsupportedClosures).toBe(0);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+function localJsonRequest(
+  port: number,
+  method: string,
+  reqPath: string,
+  headers: Record<string, string>,
+  body?: unknown,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const reqHeaders: Record<string, string> = { ...headers };
+    if (payload !== undefined) {
+      reqHeaders['content-type'] = 'application/json';
+      reqHeaders['content-length'] = Buffer.byteLength(payload).toString();
+    }
+    const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers: reqHeaders }, (res) => {
+      let data = '';
+      res.on('data', (chunk: string) => (data += chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data ? JSON.parse(data) : {} }));
+    });
+    req.on('error', reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
+describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
+  it('wires all 7 /api/correspondence routes with strict header-only principal derivation', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createRoutes({ query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release: () => undefined }) } as any));
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      // Missing header on reports -> 401 (no payload originId fallback even for mcp adapter)
+      const noHeader = await localJsonRequest(
+        port,
+        'POST',
+        '/api/correspondence/reports',
+        { 'x-correspondence-adapter': 'mcp' },
+        { envelopeVersion: '1.0', originId: 'peer:spoof', messageId: 'm1', targetInstance: 'nexus-local', sentAt: '2026-12-31T18:00:00Z', kind: 'observation_report', body: {} },
+      );
+      expect(noHeader.status).toBe(401);
+
+      // Valid report + receipt retrieval
+      const okReport = await localJsonRequest(
+        port,
+        'POST',
+        '/api/correspondence/reports',
+        { 'x-correspondence-origin': 'peer:dots', 'x-correspondence-adapter': 'rest' },
+        { envelopeVersion: '1.0', originId: 'peer:dots', messageId: 'm-route-1', targetInstance: 'nexus-local', sentAt: '2026-12-31T18:00:00Z', kind: 'observation_report', body: { claims: [] } },
+      );
+      expect(okReport.status).toBe(201);
+      const receiptId = String(okReport.body.receiptId);
+      const getReceipt = await localJsonRequest(port, 'GET', `/api/correspondence/receipts/${receiptId}`, { 'x-correspondence-origin': 'peer:dots' });
+      expect(getReceipt.status).toBe(200);
+
+      // NC-04 discovery fail-closed for unenrolled peer
+      const disc = await localJsonRequest(port, 'GET', '/api/correspondence/discovery?audience=nexus-local&revisions=1.0', { 'x-correspondence-origin': 'peer:unknown' });
+      expect(disc.status).toBe(403);
+
+      // NC-05 slash command compile (valid + rejected mutation)
+      const compiled = await localJsonRequest(port, 'POST', '/api/correspondence/inquiries/compile', {}, { input: '/nexus specification --peer titanium --key GS-05' });
+      expect(compiled.status).toBe(200);
+      expect(compiled.body.contract).toBe('specification.read');
+      const rejected = await localJsonRequest(port, 'POST', '/api/correspondence/inquiries/compile', {}, { input: '/nexus delete --peer titanium --key GS-05' });
+      expect(rejected.status).toBe(403);
+
+      // NC-06 spec package ingest (untrusted -> 403, valid -> 201)
+      const items = [{ sourceInstance: 'iridium', stableId: 'spec:GS-05', kind: 'specification' as const, revision: 1, canonicalizationVersion: 'c14n-v1', sha256: 'abc', required: true }];
+      const cutoff = '2026-12-31T18:00:00Z';
+      const validPkg = { packageId: 'pkg-route-1', sourceInstance: 'iridium', asOfCutoff: cutoff, canonicalizationVersion: 'c14n-v1', sourceDigest: computeSpecPackageDigest(items, cutoff), items };
+      const untrustedPkg = await localJsonRequest(port, 'POST', '/api/correspondence/packages', { 'x-correspondence-origin': 'evil' }, validPkg);
+      expect(untrustedPkg.status).toBe(403);
+      const okPkg = await localJsonRequest(port, 'POST', '/api/correspondence/packages', { 'x-correspondence-origin': 'iridium' }, validPkg);
+      expect(okPkg.status).toBe(201);
+
+      // NC-07 compatibility assess (invalid -> 400, valid -> 200)
+      const badCompat = await localJsonRequest(port, 'POST', '/api/correspondence/compatibility/assess', {}, {});
+      expect(badCompat.status).toBe(400);
+      const peerStub = {
+        peerId: 'iridium',
+        storeId: 'pg-iridium',
+        artifactDigest: 'sha-1',
+        governingDecisionIds: ['62478d1e'],
+        blockedByDirection: 'blocker_to_blocked',
+        temporalConvention: 'half_open_utc',
+        mappingAccepted: true,
+        providerTech: 'spring-jvm',
+        independentEvidence: true,
+        evidenceCapturedAt: '2026-12-31T17:55:00Z',
+        observations: [{ caseId: 'c1', veto: true, reasonCode: 'BLOCKED' }],
+      };
+      const okCompat = await localJsonRequest(port, 'POST', '/api/correspondence/compatibility/assess', {}, {
+        peerA: peerStub,
+        peerB: { ...peerStub, peerId: 'titanium', storeId: 'pg-titanium' },
+        expectedCaseIds: ['c1'],
+        asOfCutoff: cutoff,
+      });
+      expect(okCompat.status).toBe(200);
+      expect(okCompat.body.conformanceStatus).toBe('CONFORMING');
+
+      // NC-08 referral (invalid -> 400, valid -> 201)
+      const badRef = await localJsonRequest(port, 'POST', '/api/correspondence/referrals', {}, {});
+      expect(badRef.status).toBe(400);
+      const okRef = await localJsonRequest(port, 'POST', '/api/correspondence/referrals', {}, {
+        normalizedObligation: 'GS-05:blocked_by',
+        affectedSubject: 'titanium',
+        comparisonFrame: 'asOf:2026-12-31T18:00:00Z',
+        policyVersion: 'pol-1',
+        classification: 'contract_violation',
+        sourceMessageId: 'msg-r1',
+        sourcePeerPath: 'peer:cesium',
+        sourceRootOriginId: 'peer:dots',
+        summary: 'route referral test',
+      });
+      expect(okRef.status).toBe(201);
+      expect(okRef.body.automaticWork).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });
