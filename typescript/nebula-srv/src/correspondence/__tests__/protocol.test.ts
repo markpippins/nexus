@@ -601,6 +601,10 @@ function localJsonRequest(
 
 describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
   it('wires all 7 /api/correspondence routes with strict header-only principal derivation', async () => {
+    const packageStoreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'correspondence-route-'));
+    const packageStorePath = path.join(packageStoreDir, 'packages.json');
+    const previousPackageStore = process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE;
+    process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE = packageStorePath;
     const app = express();
     app.disable('x-powered-by');
     app.use(express.json());
@@ -699,6 +703,9 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
       expect(okRef.body.automaticWork).toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousPackageStore === undefined) delete process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE;
+      else process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE = previousPackageStore;
+      fs.rmSync(packageStoreDir, { recursive: true, force: true });
     }
   });
 });
