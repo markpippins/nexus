@@ -79,15 +79,32 @@ public final class CorrespondenceModels {
                     List.of(), List.of(), false, null, null);
         }
     }
-    public record Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
-                          Map<String,Object> args, List<String> projection, String requestDigest,
-                          Instant expiresAt, int maxBytes, int maxPages, int maxHops, String policyVersion,
+    public record Inquiry(String inquiryId, String expectedRespondent, String intendedAudience, String contract,
+                          String schemaVersion, Map<String,Object> args, List<String> projection,
+                          Map<String,Object> timeFrame, String policyVersion, String expiresAt,
+                          int maxBytes, int maxPages, int maxHops, String requestDigest,
                           int rawDispatches, int mutations) {
         public Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
                        Map<String,Object> args, List<String> projection, String requestDigest,
+                       Instant expiresAt, int maxBytes, int maxPages, int maxHops, String policyVersion,
                        int rawDispatches, int mutations) {
-            this(inquiryId, expectedRespondent, contract, schemaVersion, args, projection, requestDigest,
-                    null, 256 * 1024, 10, 2, "v1", rawDispatches, mutations);
+            this(inquiryId, expectedRespondent, expectedRespondent, contract, schemaVersion, args,
+                    projection, Map.of(), policyVersion, formatInstant(expiresAt), maxBytes, maxPages,
+                    maxHops, requestDigest, rawDispatches, mutations);
         }
+        public Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
+                       Map<String,Object> args, List<String> projection, String requestDigest,
+                       int rawDispatches, int mutations) {
+            this(inquiryId, expectedRespondent, expectedRespondent, contract, schemaVersion, args,
+                    projection, Map.of(), "v1", null, 256 * 1024, 10, 2, requestDigest,
+                    rawDispatches, mutations);
+        }
+    }
+
+    private static String formatInstant(Instant instant) {
+        return instant == null ? null : java.time.format.DateTimeFormatter
+                .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+                .withZone(java.time.ZoneOffset.UTC)
+                .format(instant);
     }
 }
