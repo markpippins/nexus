@@ -97,26 +97,26 @@ Moleculer does **not run locally** on titanium — enforced, not assumed:
   (port map is architect-owned). Per-port status, from the registry
   (`moleculer/ports.yaml` — a port is declared once; this ledger is generated):
   - 4100 (kernel): 2026-09-23 — RATIFIED 2026-09-23 (architect decision on the port-band)
-  - 4101 (nebula): PENDING — follows the pattern (+1000 translation band; submitted with the nebula port PR)
-  - 4104 (conduit): PENDING — follows the 4114/4100/4106/4170 ratification pattern (conduit, submitted with the conduit port PR)
+  - 4101 (nebula): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 translation band; submitted with the nebula port PR))
+  - 4104 (conduit): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the 4114/4100/4106/4170 ratification pattern (conduit, submitted with the conduit port PR))
   - 4106 (cascade): 2026-09-23 — RATIFIED 2026-09-23 (architect decision on the port-band)
-  - 4107 (assembly): PENDING — follows the pattern (+1000 translation band; submitted with the assembly port PR)
-  - 4109 (knowledge): PENDING — follows the same pattern (PR #480), submitted for ratification in the same pass
-  - 4110 (execution): PENDING — follows the pattern (+1000 band, submitted with the execution port PR)
+  - 4107 (assembly): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 translation band; submitted with the assembly port PR))
+  - 4109 (knowledge): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the same pattern (PR #480), submitted for ratification in the same pass)
+  - 4110 (execution): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (+1000 band, submitted with the execution port PR))
   - 4111 (peb): 2026-09-30 — RATIFIED nunc pro tunc by architect Decision 25 (record 2e71530f, 2026-09-30) — governed canary twin; clause issued retroactively after the port arrived with merged PR #579 (operator merge 2026-09-26) ahead of the prose ratification pass. Cutover preconditions per Decision 25 §3: fresh tester attestation at the then-current head (outstanding for #579 — flagged for cutover time, not a current blocker; canary = no production exposure), canary re-diff at then-current main, Ruling 2 titanium-PG promotion gate. Cutover itself requires a separate future binding decision.
   - 4112 (timeclock): 2026-12-17 — RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4112 approved, re-banded from 4600 into twin band)
   - 4113 (peb-kernel): 2026-12-17 — RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4113 approved, re-banded from 9098 into twin band)
   - 4114 (voyager): 2026-09-22 — originally ratified exception (decision 8ae4761b / port-map ping 422bc879)
-  - 4115 (substance): PENDING — follows the pattern (4115 fills the free slot in the ratified 41xx band between 4114 and 4116; submitted with the substance port PR)
+  - 4115 (substance): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the pattern (4115 fills the free slot in the ratified 41xx band between 4114 and 4116; submitted with the substance port PR))
   - 4116 (aegis): 2026-09-30 — RATIFIED nunc pro tunc by architect Decision 25 (record 2e71530f, 2026-09-30) — governed canary twin; clause issued retroactively after the port arrived with merged PR #581 (operator merge 2026-09-27) ahead of the prose ratification pass. Tester-attested at the exact head (b33f6e8a @ debf233d, 15/15 jest, 60/60 CI); the incumbent spec-gap fix (GET /model-check-results) is ratified as part of the row. Cutover preconditions per Decision 25 §3: fresh attestation at the then-current head, canary re-diff at then-current main, Ruling 2 titanium-PG promotion gate. Cutover itself requires a separate future binding decision.
-  - 4150 (role-memory): PENDING — ratified with its merge (PR for the port)
-  - 4160 (semantics): PENDING — ratified with its merge (PR for the port)
+  - 4150 (role-memory): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: ratified with its merge (PR for the port))
+  - 4160 (semantics): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: ratified with its merge (PR for the port))
   - 4170 (draft): 2026-09-23 — RATIFIED 2026-09-23 (architect decision on the port-band)
-  - 4118 (wind): PENDING — follows the reserved twin band (4100–4199); initial +1000 derivation (3300+1000=4300) deviated pre-merge — :4300 is occupied by nebula-operations-ui, deviation recorded in port_derivation; submitted with the wind port PR
+  - 4118 (wind): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows the reserved twin band (4100–4199); initial +1000 derivation (3300+1000=4300) deviated pre-merge — :4300 is occupied by nebula-operations-ui, deviation recorded in port_derivation; submitted with the wind port PR)
   - 4119 (shrapnel): 2026-12-17 — RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4119 approved; 4118 occupied by wind)
-  - 4171 (resolution): PENDING — PENDING — ratified with this port PR per Decision 32 Ruling 5 (Ruling-4 clause convention; 4171 confirmed by Decision 32 Ruling 2)
+  - 4171 (resolution): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: PENDING — ratified with this port PR per Decision 32 Ruling 5 (Ruling-4 clause convention; 4171 confirmed by Decision 32 Ruling 2))
   - 4172 (lilac): 2026-12-17 — RATIFIED 2026-12-17 by architect ruling record 1d96cac1-a2e9-4428-9a91-4ba3a06e9e08 (port 4172 approved, +1000 band)
-  - 4410 (tackle): PENDING — extends the same scheme (+1000 band, submitted with the tackle PR)
-  - 4420 (harness): PENDING — follows that pattern (harness, submitted with the harness port PR)
-  - 4501 (prompt-sync): PENDING — extends the same scheme (+1000 band, submitted with the prompt-sync PR)
+  - 4410 (tackle): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: extends the same scheme (+1000 band, submitted with the tackle PR))
+  - 4420 (harness): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: follows that pattern (harness, submitted with the harness port PR))
+  - 4501 (prompt-sync): 2027-01-01 — RATIFIED 2027-01-01 by architect decision 324479c7-1045-4acd-8c15-83f4882d539e (Campaign 4 Wave-1 ratification; prior note: extends the same scheme (+1000 band, submitted with the prompt-sync PR))
 <!-- GENERATED: moleculer-port-registry END ratification-ledger -->
