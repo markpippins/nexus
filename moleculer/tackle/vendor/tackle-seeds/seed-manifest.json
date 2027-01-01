@@ -1,5 +1,5 @@
 {
-  "card_count": 62,
+  "card_count": 63,
   "cards": [
     {
       "body_md": "## Agent Config Role Definition\n\nEach agent role .md file (in `.opencode/agents/`) declares the role it activates\nas a YAML **comment**, never as a frontmatter key:\n\n```yaml\n---\n# assumes_role: <role>\ndescription: |\n  <what this role does>\nmode: primary\n---\n```\n\n### Why a comment\n\nopencode forwards unknown agent-frontmatter keys to the model provider as\noptions, and `openai-responses` transports reject any option they cannot\nrepresent:\n\n```\nError: assumes_role: cannot be represented by openai-responses\n```\n\nA live `assumes_role:` key therefore makes the agent unlaunchable on those\nmodels \u2014 it fails before the first token. Lenient transports accept the\nunknown option silently, so the same file works on some models and dies on\nothers. As a YAML comment the declaration is invisible to every parser (so it\nis never forwarded) while staying greppable for the persona-parity tests in\n`bin/tests/test_persona_bridge_parity.py` (P2/P3, with guard P4 against\nreverting to a live key).\n\nKeep frontmatter to keys opencode itself defines: `description`, `mode`,\n`model`, `temperature`, `tools`, `permission`, `options`, `disable`, `hidden`,\n`color`, `prompt`. Any other key carries the same rejection risk.\n\n### Fields\n- `# assumes_role`: the role this agent config activates (engineer, architect,\n  planner, ...). It must match the persona the file requests via\n  `.../opencode-persona`.\n- Inbox behaviour (`inbox_query` tag filters, `record_types`, `auto_present`,\n  `enrich_context`) is **not** declared in frontmatter. It comes from the\n  role's procedure cards and the R17 inbox tooling (`bin/check-inbox.sh`,\n  `nebula_get_inbox`). Do not add a `message:` block \u2014 as an unknown\n  frontmatter key it is forwarded to the provider and rejected exactly like a\n  live `assumes_role`.\n\n### Valid record_type values\nreport, analysis, assessment, inspection, prompt, response, engineering_log, architecture_note, decision",
@@ -73,7 +73,7 @@
       ]
     },
     {
-      "body_md": "## Procedure\n\nOn role activation (every session start):\n\n1. **Ensure projection target directories exist:**\n   ```\n   mkdir -p nexus/audit/{PROMPTS,RESPONSES,PLANS/pending,IMPLEMENTATION_PLANS/active,CHANGES/committed,ENGINEERING/reports,...}\n   find nexus/audit -type d -empty -not -path '*/.git/*' -exec touch {}/.gitkeep \\;\n   ```\n   These are on-demand projection targets, not the canonical store.\n\n2. **Base boot \u2014 Assembly forum checks (all channels):**\n   - **Issues forum** (R13): `GET http://localhost:3107/api/forums/issues-and-open-questions/threads` \u2014 surface unresolved issues before proceeding.\n   - **To Do forum** (R16): `GET http://localhost:3107/api/forums/to-do/threads` \u2014 surface open todos (Engineer: undertake UI-only items missing a completion reply).\n   - **Inbox** (R17): use `nebula_list_agent_records` filtered for tags containing `\"to:<your_role>\"` and `\"status:open\"` (or the single-call `nebula_get_inbox`) \u2014 present new messages.\n   - If nebula-mcp is unreachable, surface this as a blocking infrastructure issue \u2014 do not silently proceed without checking the inbox.\n\n3. **Query nebula projection config** to verify current role\u2192folder assignments. Read `nexus/audit/AGENT_FOLDER_MAP.md` as a static reference copy.\n\n4. **Channel-adaptive extended boot (Freebuff only):**\n   If you are running on Freebuff (model prefix `freebuff/*`, role-lease `channel` = `interactive`, or harness `harn-freebuff`), you have a long-lived session with your own context and the token budget for a deeper boot AFTER the base checks:\n   - **Scan the change-log forum** (`GET http://localhost:3107/api/forums/change-log/threads`) for entries since your last session \u2014 learn what has already been completed or reported.\n   - **Check to-do threads for completion replies** (`Completed: ...` comments) or `statusRating >= 4` (Accepted/Rejected/Closed) so you do not re-report finished work. See card `thread-status-ratings`.\n   - **Dedupe your report**: surface only NEW issues or changes since the previous session. Do NOT repeat the same set of issues the previous agent already reported; mention still-open items in one line (\"still open\").\n   \n   On opencode (model prefix `opencode/*`, role-lease `channel` = `opencode`, or one-shot harness runs) you are token-constrained: skip this step and keep the base boot (steps 2\u20133) only. Redundant reporting across opencode sessions is accepted \u2014 the user prefers tokens spent on the task itself.\n\n5. **Present any new items** to the user before proceeding with their request.\n",
+      "body_md": "## Procedure\n\n**Titanium only:** Load `contained-environment` first and follow its local boot baseline and service checks. It overrides conflicting endpoints and prerequisites below.\n\nOn role activation (every session start):\n\n1. **Ensure projection target directories exist:**\n   ```\n   mkdir -p nexus/audit/{PROMPTS,RESPONSES,PLANS/pending,IMPLEMENTATION_PLANS/active,CHANGES/committed,ENGINEERING/reports,...}\n   find nexus/audit -type d -empty -not -path '*/.git/*' -exec touch {}/.gitkeep \\;\n   ```\n   These are on-demand projection targets, not the canonical store.\n\n2. **Base boot \u2014 Assembly forum checks (all channels):**\n   - **Issues forum** (R13): `GET http://localhost:3107/api/forums/issues-and-open-questions/threads` \u2014 surface unresolved issues before proceeding.\n   - **To Do forum** (R16): `GET http://localhost:3107/api/forums/to-do/threads` \u2014 surface open todos (Engineer: undertake UI-only items missing a completion reply).\n   - **Inbox** (R17): use `nebula_list_agent_records` filtered for tags containing `\"to:<your_role>\"` and `\"status:open\"` (or the single-call `nebula_get_inbox`) \u2014 present new messages.\n   - If nebula-mcp is unreachable, surface this as a blocking infrastructure issue \u2014 do not silently proceed without checking the inbox.\n\n3. **Query nebula projection config** to verify current role\u2192folder assignments. Read `nexus/audit/AGENT_FOLDER_MAP.md` as a static reference copy.\n\n4. **Channel-adaptive extended boot (Freebuff only):**\n   If you are running on Freebuff (model prefix `freebuff/*`, role-lease `channel` = `interactive`, or harness `harn-freebuff`), you have a long-lived session with your own context and the token budget for a deeper boot AFTER the base checks:\n   - **Scan the change-log forum** (`GET http://localhost:3107/api/forums/change-log/threads`) for entries since your last session \u2014 learn what has already been completed or reported.\n   - **Check to-do threads for completion replies** (`Completed: ...` comments) or `statusRating >= 4` (Accepted/Rejected/Closed) so you do not re-report finished work. See card `thread-status-ratings`.\n   - **Dedupe your report**: surface only NEW issues or changes since the previous session. Do NOT repeat the same set of issues the previous agent already reported; mention still-open items in one line (\"still open\").\n   \n   On opencode (model prefix `opencode/*`, role-lease `channel` = `opencode`, or one-shot harness runs) you are token-constrained: skip this step and keep the base boot (steps 2\u20133) only. Redundant reporting across opencode sessions is accepted \u2014 the user prefers tokens spent on the task itself.\n\n5. **Present any new items** to the user before proceeding with their request.\n",
       "mcp_tools": [
         "nebula_list_agent_records",
         "nebula_create_agent_record",
@@ -98,7 +98,7 @@
         "supervisor",
         "topologist"
       ],
-      "sha256": "64a890ab65da7107c39472a158441bfa473e2dbcc465d8c9152a0ac10071b1ac",
+      "sha256": "db62bc23338449e8e49545a4f8bb951c5304a2582908b8ed8d79877925b12b27",
       "slug": "bootstrap-self-update",
       "summary": "On activation: base boot (inbox + issues forum + to-do forum); Freebuff adds change-log scan + completion dedupe.",
       "tags": [
@@ -250,6 +250,56 @@
         "what tools",
         "conduit-mcp",
         "MCP reference"
+      ]
+    },
+    {
+      "body_md": "# Contained Environment \u2014 Titanium Laboratory Instance (provisional v0.2)\n\n> **Status:** provisional. This text will be amended with contributions from\n> both Nexus instances. Change it through the `gestalt` branch and record the\n> change in the instance database.\n>\n> **Applies to:** every agent that runs on **titanium**, the Nexus laboratory\n> machine and an independent Nexus instance. Its baseline branch is `gestalt`.\n\nFull doctrine: `docs/gestalt/contained-environment.md`.\n\n## Purpose\n\nTitanium is a contained laboratory for Nexus experiments: the Gestalt process,\nautonomous engineering, and correspondence with the other Nexus instance.\nThe rest of the network must stay safe while these experiments run. Therefore\nthe default authority of an agent on titanium stops at the titanium host and\nat this instance's local services.\n\n## Rule\n\nAgents on titanium act **only on titanium**.\n\nFor code, infrastructure, services, databases, credentials and configuration:\n\n- Act on this host and on this instance's local services only.\n- Do not act on any other machine or any other Nexus instance. This includes\n  the Pi fleet hosts `iridium`, `cesium`, `lithium`, `deuterium`, `thallium`,\n  `radium`, `vanadium` and `barium`: no SSH, no REST or MCP calls, no database\n  or Redis connections, no NATS subjects, no deployments, no branch pushes,\n  no configuration changes.\n- Do not use fleet endpoints or the fleet command path. The shared workspace\n  files `/home/codex/dev/AGENTS.md` and `/home/codex/dev/CLAUDE.md` may reference\n  distributed-fleet endpoints. Ignore those endpoints here. This document overrides it on titanium.\n- On this host, use the dedicated `gestalt` stack. Do not modify other local\n  databases, containers, volumes, timers or personal services unless the user\n  tasks it.\n\n### Explicit user task\n\nThe only exception is an explicit task from the user. An explicit task must\nname the target host, instance, branch or repository, and the action. Then do\nonly what the task names, and only to that target. Record the instruction in\nan agent record before acting. If the scope is unclear, stop and ask the user.\n\n## Use local services\n\nThe JVM core remains the base distro. The dedicated `gestalt-*` systemd user\nunits run alongside it. All ports below use **127.0.0.1** on Titanium.\nCheck the core at `/actuator/health`, Timeclock at `/healthz` and the other\nHTTP services at `/health`. Inspect units with `systemctl --user status <unit>`.\n\n| Service | Loopback port | Deployment |\n|---|---|---|\n| JVM nexus-core | 18092 | Compose core, product API |\n| PostgreSQL 17 with pgvector | 55432 | Compose pg, database `nexus_titanium` |\n| Redis | 16379 | Compose redis, authenticated Tackle procedure cache |\n| NATS with JetStream | 14222 | Compose nats, dedicated local store, no federation |\n| Nebula records | REST 3101 | `gestalt-nebula-srv` |\n| Tackle procedures | MCP 3400, REST 3410 | `gestalt-tackle-mcp`, `gestalt-tackle-srv` |\n| Execution harness | REST 3420 | `gestalt-harness-srv`, local job control plane |\n\n### Four restored capabilities\n\n| Capability | Loopback port | User units and behavior |\n|---|---|---|\n| Nebula MCP | 3102 | `gestalt-nebula-mcp` uses local Nebula REST for leases and inbox |\n| Assembly forums | REST 3107, MCP 3113 | `gestalt-assembly-srv` and `gestalt-assembly-mcp` use the provisioned local Assembly schema via the REST service |\n| Timeclock | 3600 | `gestalt-timeclock` handles clock-in. Check `http://127.0.0.1:3600/healthz` |\n| Speech | REST 8600, MCP 3105 | `gestalt-address-tts` and `gestalt-address-tts-mcp` use local Piper and dedicated NATS |\n\nSpeech accepts only installed voice models with their matching configuration\n(e.g. `en_US-lessac-medium`). A missing voice fails locally. Do not download\na fallback. With `TTS_MUTED=true`, passive events still queue and synthesize\nsilently. Explicit requests with `play: true` can still be audible.\n\n### Access and boot\n\nKeep local HTTP and MCP interfaces private. Health, forum and Tackle\nprocedure reads here require no bearer credential. The dedicated NATS\nlistener requires no client authentication. Keep it on loopback. PostgreSQL\nand Redis require local credentials. Reachability confers no role authority.\nUse the existing service credentials under `~/.config/nexus-gestalt/secrets/`\n(`gestalt.env`, `gestalt-nebula.env` and service-specific Tackle files).\nKeep secrets and full connection strings out of records and source.\nAssembly runs as `gestalt_app` with `ASSEMBLY_RUN_STARTUP_MIGRATIONS=false`.\nThe schema is already provisioned. Never grant startup DDL or substitute\nowner/admin credentials. Timeclock's `CONDUIT_PG_DSN` maps to the local\napplication database. It does not require a running Conduit service.\n\n1. Load `contained-environment` first. Export `NEXUS_NO_FLEET_ENV=1` before\n   any boot tool. Never load `~/.config/nexus/fleet.env`.\n2. Verify `NEBULA_MCP_BASE`, `TACKLE_MCP_BASE`, `ASSEMBLY_API` (include\n   `/api`) and `NEXUS_TIMECLOCK_URL` against the ports above. Check the\n   effective blackboard database (`NEXUS_BLACKBOARD_DSN`, then\n   `NEXUS_DB_DSN`, then `NEXUS_PG_DSN`) before using `bin/freebuff-boot.py`.\n   Use only the assigned role and model. The local harness at 3420 runs\n   operator-selected jobs such as Codex Astra.\n3. Verify lease, clock-in, inbox, forums, blackboard and role procedures.\n   Conduit pipeline state and full UI checks are outside this baseline.\n   If a required local service is unavailable, report the degraded step\n   and ask the user before starting it. Never substitute another host.\n\nOn 2027-01-01 the Engineer live boot passed all 12 checks. It renewed\nthe lease, clocked in, checked the inbox and forums, rendered the blackboard\nand loaded 48 cards. The separate end-of-turn coordination checkpoint\n(blackboard advance) failed because `nebula.roles` lacked an Engineer entry.\nReport that gap separately. Boot success does not authorize catalog changes.\n\n## Git and records\n\n- Baseline branch: `gestalt`. Do the work in a worktree at\n  `/home/codex/dev/nexus-worktrees/<topic>` on a topic branch from `gestalt`.\n- When publication is authorized, deliver the topic branch by pushing to\n  the authorized repository and opening a pull request with base `gestalt`. Do\n  not push to `main`, do not force-push, and do not write to another\n  instance's branches or remotes.\n- Post agent records to the local nebula REST endpoint\n  (`http://127.0.0.1:3101/api/agent-records`). Do not post to a fleet nebula.\n- Cross-instance correspondence uses only the approved correspondence\n  interface (NC-01 through NC-08) once it is available on this instance. Do\n  not call the other instance's services directly.\n\n## Amendment\n\nUpdate this document and the `contained-environment` card together on a\ntopic branch from `gestalt`. Record the amendment in local Nebula.\n",
+      "mcp_tools": [],
+      "roles": [
+        "analyst",
+        "analyst-ii",
+        "architect",
+        "auditor",
+        "builder",
+        "critic",
+        "dba",
+        "design-synthesist",
+        "devops",
+        "engineer",
+        "engineer-ii",
+        "engineer-iii",
+        "epistemologist",
+        "inspector",
+        "layout-mechanic",
+        "lead-engineer",
+        "ontologist",
+        "operator",
+        "planner",
+        "reviewer",
+        "sound-technician",
+        "supervisor",
+        "sysadmin",
+        "tester",
+        "topologist"
+      ],
+      "sha256": "5a2d817b97dfdc1ddb3c2f48cbfad1d8e3b47f4a4988bc2c507e53c4ae70e2d9",
+      "slug": "contained-environment",
+      "summary": "Operating rule for agents on titanium (gestalt baseline): act only on this host and this instance's local services unless the user explicitly tasks another target.",
+      "tags": [
+        "containment",
+        "doctrine",
+        "gestalt",
+        "local-services",
+        "titanium"
+      ],
+      "title": "Contained Environment \u2014 Titanium Laboratory Instance",
+      "triggers": [
+        "contained environment",
+        "titanium",
+        "laboratory instance",
+        "local services",
+        "fleet boundary",
+        "scope check"
       ]
     },
     {
@@ -997,7 +1047,7 @@
       ]
     },
     {
-      "body_md": "## Procedure\n\nLoad at minimum (paths verified 2026-09-15):\n1. `nexus/CLAUDE.md`\n2. `/home/codex/dev/AGENTS.md` \u2014 governing doctrine; nexus/CLAUDE.md defers routing to it\n3. `nexus/ARCHITECTURE.md` \u2014 service architecture (repo root; NOT docs/ARCHITECTURE.md)\n4. Current conduit-mcp pipeline state: `curl http://localhost:3100/state`\n\nAdditional docs as needed, not indiscriminately.\n\n**History:** the original card pointed at `nexus/.agents/{pipeline-mode.json,OPERATING_MODEL.md,skills/mode-router/SKILL.md}`. That tree was classified GOVERNANCE-ASPIRATIONAL and deliberately removed (commit 4f176f04, 2026-08-16) \u2014 do not treat it as live authority and do not restore it. `nexus/CLAUDE.md`'s own reference to `docs/ARCHITECTURE.md` is likewise stale; the architecture doc lives at the repo root.",
+      "body_md": "## Procedure\n\n**Titanium only:** Load `contained-environment` first and follow its local boot baseline and service checks. It overrides conflicting endpoints and prerequisites below.\n\nLoad at minimum (paths verified 2026-09-15):\n1. `nexus/CLAUDE.md`\n2. `/home/codex/dev/AGENTS.md` \u2014 governing doctrine; nexus/CLAUDE.md defers routing to it\n3. `nexus/ARCHITECTURE.md` \u2014 service architecture (repo root; NOT docs/ARCHITECTURE.md)\n4. Current conduit-mcp pipeline state: `curl http://localhost:3100/state`\n\nAdditional docs as needed, not indiscriminately.\n\n**History:** the original card pointed at `nexus/.agents/{pipeline-mode.json,OPERATING_MODEL.md,skills/mode-router/SKILL.md}`. That tree was classified GOVERNANCE-ASPIRATIONAL and deliberately removed (commit 4f176f04, 2026-08-16) \u2014 do not treat it as live authority and do not restore it. `nexus/CLAUDE.md`'s own reference to `docs/ARCHITECTURE.md` is likewise stale; the architecture doc lives at the repo root.",
       "mcp_tools": [],
       "roles": [
         "architect",
@@ -1018,7 +1068,7 @@
         "sound-technician",
         "topologist"
       ],
-      "sha256": "d7000694b392869257c891ff6cec9708add46289d69ac751328969da6fae96fd",
+      "sha256": "d599c0061a73940201bf6daf500a1ef4e11ff9cc43d66e53ce28ab5a3e64bf5f",
       "slug": "nexus-boot-procedure",
       "summary": "Minimum startup read set before making changes in nexus/.",
       "tags": [
@@ -2282,6 +2332,6 @@
       ]
     }
   ],
-  "role_count": 621,
+  "role_count": 646,
   "schema": "tackle"
 }
