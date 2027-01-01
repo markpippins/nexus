@@ -45,6 +45,7 @@
         <module>nexus-core-search</module>
         <module>nexus-core-broker</module>
         <module>nexus-core-solscript</module>
+        <module>nexus-core-correspondence</module>
         <module>nexus-core-writequeue</module>
         <module>nexus-core-meep</module>
         <module>nexus-core-wrp</module>
@@ -76,6 +77,11 @@
             <dependency>
                 <groupId>org.nexus.core</groupId>
                 <artifactId>nexus-core-solscript</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.nexus.core</groupId>
+                <artifactId>nexus-core-correspondence</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

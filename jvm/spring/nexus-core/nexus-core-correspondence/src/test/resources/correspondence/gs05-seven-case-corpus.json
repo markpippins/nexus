@@ -1,0 +1,12 @@
+{
+  "version": "gs05-ruling-corpus-v1",
+  "cases": [
+    {"caseId":"C01","fixture":"gs05-baseline","titanium":"VETOED","iridium":"VETOED","ruling":"baseline"},
+    {"caseId":"C02","fixture":"gs05-shared-wrong-direction","titanium":"NON_PROOF","iridium":"NON_PROOF","ruling":"direction mismatch"},
+    {"caseId":"C03","fixture":"gs05-omitted-ruling","titanium":"INCOMPLETE_EVIDENCE","iridium":"INCOMPLETE_EVIDENCE","ruling":"governing context gap"},
+    {"caseId":"C04","fixture":"gs05-empty-population","titanium":"UNDETERMINED","iridium":"UNDETERMINED","ruling":"empty population"},
+    {"caseId":"C05","fixture":"gs05-missing-binding","titanium":"NON_PROOF","iridium":"NON_PROOF","ruling":"MISSING_BINDING"},
+    {"caseId":"C06","fixture":"gs05-missing-observation","titanium":"INCOMPLETE_EVIDENCE","iridium":"INCOMPLETE_EVIDENCE","ruling":"unresolved observation"},
+    {"caseId":"C07","fixture":"gs05-restart-replay","titanium":"VETOED","iridium":"VETOED","ruling":"same receipt and comparison identity"}
+  ]
+}

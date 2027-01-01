@@ -3,6 +3,7 @@ import { Request, Response, Router } from 'express';
 import { Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash, randomUUID } from 'crypto';
@@ -52,6 +53,7 @@ import {
   PeerDiscoveryRegistry,
   SlashInquiryCompiler,
   SpecPackageExchange,
+  FileSpecPackageStore,
   CompatibilityAssessor,
   GestaltReferralProjector,
 } from './correspondence/protocol-service';
@@ -10704,8 +10706,11 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
   const peerDiscovery = new PeerDiscoveryRegistry();
   const slashCompiler = new SlashInquiryCompiler();
+  const specPackageStorePath = process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE
+    || path.join(process.env.NEXUS_DATA_DIR || path.join(os.homedir(), '.nexus'), 'correspondence-spec-packages.json');
   const specExchange = new SpecPackageExchange(
     allowedOriginsEnv.length > 0 ? allowedOriginsEnv : ['iridium', 'titanium'],
+    { store: new FileSpecPackageStore(specPackageStorePath) },
   );
   const compatibilityAssessor = new CompatibilityAssessor();
   const gestaltProjector = new GestaltReferralProjector(process.env.NEXUS_GESTALT_REFERRALS_STORE);
@@ -10773,6 +10778,18 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
     res.status(result.status).json(result.receipt ?? { error: result.error, code: result.code });
   });
 
+  router.post('/correspondence/packages/:id/adoption', (req: Request, res: Response) => {
+    try {
+      const result = specExchange.recordLocalDecision(String(req.params.id), req.body?.decision === 'declined' ? 'declined' : 'accepted', String(req.body?.localDecisionId || 'route-decision'));
+      return res.status(200).json(result);
+    } catch (error: any) { return res.status(403).json({ error: error.message, code: 'ADOPTION_NOT_PERMITTED' }); }
+  });
+
+  router.post('/correspondence/packages/:id/supplements', (req: Request, res: Response) => {
+    try { return res.status(200).json(specExchange.supplement(String(req.params.id), Array.isArray(req.body?.items) ? req.body.items : req.body)); }
+    catch (error: any) { return res.status(409).json({ error: error.message, code: 'INVALID_SUPPLEMENT' }); }
+  });
+
   // POST /api/correspondence/compatibility/assess — NC-07 semantic compatibility vs implementation conformance
   router.post('/correspondence/compatibility/assess', (req: Request, res: Response) => {
     if (!req.body?.peerA || !req.body?.peerB || !Array.isArray(req.body?.expectedCaseIds)) {
@@ -10782,6 +10799,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       peerA: req.body.peerA,
       peerB: req.body.peerB,
       expectedCaseIds: req.body.expectedCaseIds,
+      expectedObservations: Array.isArray(req.body.expectedObservations) ? req.body.expectedObservations : [],
       asOfCutoff: typeof req.body.asOfCutoff === 'string' ? req.body.asOfCutoff : new Date().toISOString(),
     });
     res.status(200).json(result);

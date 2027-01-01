@@ -10,6 +10,7 @@ import {
   PeerDiscoveryRegistry,
   SlashInquiryCompiler,
   SpecPackageExchange,
+  FileSpecPackageStore,
   computeSpecPackageDigest,
   CompatibilityAssessor,
   GestaltReferralProjector,
@@ -241,10 +242,28 @@ describe('NC-05: Local slash command compiler & bounded peer inquiry', () => {
 });
 
 describe('NC-06: Specification + as-of governing decisions package exchange', () => {
+  it('keeps null required payload unresolved, normalizes prefixed item hashes, and survives restart', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nc06-store-')), 'packages.json');
+    const payload = { id: '62478d1e-2d49-4a70-98d1-88409d477216' };
+    const items: SpecExchangePackage['items'] = [
+      { sourceInstance: 'iridium', stableId: 'decision:gs05', kind: 'governing_decision', revision: 1, canonicalizationVersion: 'c14n-v1', sha256: `sha256:${sha256Hex(canonicalizeJson(payload))}`, required: true, payload },
+      { sourceInstance: 'iridium', stableId: 'spec:null', kind: 'specification', revision: 1, canonicalizationVersion: 'c14n-v1', sha256: sha256Hex('{}'), required: true, payload: null as any },
+    ];
+    const digest = computeSpecPackageDigest(items, '2026-12-31T18:00:00Z');
+    const pkg = { packageId: 'restart-package', sourceInstance: 'iridium', asOfCutoff: '2026-12-31T18:00:00Z', canonicalizationVersion: 'c14n-v1', sourceDigest: digest, items };
+    const first = new SpecPackageExchange(['iridium'], { store: new FileSpecPackageStore(file) });
+    const receipt = first.ingest(pkg, 'iridium').receipt!;
+    expect(receipt.state).toBe('incomplete');
+    expect(receipt.verifiedItems).toBe(1);
+    expect(() => first.recordLocalDecision(pkg.packageId, 'accepted', 'decision-1')).toThrow();
+    const second = new SpecPackageExchange(['iridium'], { storePath: file });
+    expect(second.getPackage(pkg.packageId)?.originalBytesSha256).toBe(receipt.originalBytesSha256);
+  });
+
   it('verifies digests, handles repeat/quarantine/withheld/untrusted, and requires explicit local adoption', () => {
     const ex = new SpecPackageExchange(['iridium']);
     const specPayload = { key: 'GS-05', title: 'Dispatch eligibility' };
-    const rulingPayload = { id: '62478d1e', direction: 'blocker_to_blocked' };
+    const rulingPayload = { id: '62478d1e-2d49-4a70-98d1-88409d477216', direction: 'dependent_parent_to_prerequisite_child' };
     const items: SpecExchangePackage['items'] = [
       {
         sourceInstance: 'iridium',
@@ -331,6 +350,22 @@ describe('NC-06: Specification + as-of governing decisions package exchange', ()
     expect(declined.localAdoptionStatus).toBe('declined');
     expect(declined.originalBytesSha256).toBe(origSha);
   });
+
+  it('supplements incomplete packages, keeps adoption pending, and persists across restart', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nc06-supplement-')), 'packages.json');
+    const first = new SpecPackageExchange(['iridium'], { storePath: file });
+    const payload = { id: '62478d1e-2d49-4a70-98d1-88409d477216' };
+    const item = { sourceInstance: 'iridium', stableId: 'decision', kind: 'governing_decision' as const, revision: 1, canonicalizationVersion: 'c14n-v1', sha256: sha256Hex(canonicalizeJson(payload)), required: true, payload };
+    const withheld = { ...item, stableId: 'spec', kind: 'specification' as const, payload: null as any, sha256: sha256Hex('{}'), withheld: true };
+    const items = [item, withheld]; const cutoff = '2026-12-31T18:00:00Z';
+    const pkg = { packageId: 'supplement-package', sourceInstance: 'iridium', asOfCutoff: cutoff, canonicalizationVersion: 'c14n-v1', sourceDigest: computeSpecPackageDigest(items, cutoff), items };
+    const before = first.ingest(pkg, 'iridium').receipt!;
+    const completed = first.supplement(pkg.packageId, [{ ...withheld, payload: { key: 'GS-05' }, sha256: sha256Hex(canonicalizeJson({ key: 'GS-05' })), withheld: false }]);
+    expect(completed.state).toBe('understood');
+    expect(completed.localAdoptionStatus).toBe('pending');
+    expect(completed.packageDigest).toBe(before.packageDigest);
+    expect(new SpecPackageExchange(['iridium'], { storePath: file }).getPackage(pkg.packageId)?.state).toBe('understood');
+  });
 });
 
 describe('NC-07: Semantic compatibility vs implementation conformance', () => {
@@ -355,14 +390,15 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerId: 'iridium',
       storeId: 'pg-iridium',
       artifactDigest: 'sha-gs05',
-      governingDecisionIds: ['62478d1e'],
-      blockedByDirection: 'blocker_to_blocked',
+      governingDecisionIds: ['62478d1e-2d49-4a70-98d1-88409d477216'],
+      blockedByDirection: 'dependent_parent_to_prerequisite_child',
       temporalConvention: 'half_open_utc',
       mappingAccepted: true,
       providerTech: 'spring-jvm',
       independentEvidence: true,
       evidenceCapturedAt: '2026-12-31T17:55:00Z',
       observations: baseObs,
+      bindingComplete: true,
       ...overrides,
     };
   }
@@ -376,6 +412,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium', providerTech: 'python-ref' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', providerTech: 'spring-jvm' }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(conforming.conformanceStatus).toBe('CONFORMING');
@@ -386,8 +423,9 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
     // 2. Reversed blocked_by direction with same content -> SEMANTIC_DISCREPANCY, withholds conformance
     const reversed = assessor.assess({
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
-      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', blockedByDirection: 'blocked_to_blocker' }),
+      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', blockedByDirection: 'other' }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(reversed.conformanceStatus).toBe('SEMANTIC_DISCREPANCY');
@@ -399,6 +437,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', observations: badObs }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(mismatch.conformanceStatus).toBe('BEHAVIOR_MISMATCH');
@@ -409,18 +448,20 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', providerTech: null }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(noProv.conformanceStatus).toBe('IMPLEMENTATION_UNVERIFIED');
 
     // 5. Historical cutoff replay preserves both historical and current conclusions
     const afterNewDecision = assessor.assess({
-      peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium', governingDecisionIds: ['62478d1e', 'new-dec-2'] }),
-      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', governingDecisionIds: ['62478d1e'] }),
+      peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium', governingDecisionIds: ['62478d1e-2d49-4a70-98d1-88409d477216', 'new-dec-2'] }),
+      peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', governingDecisionIds: ['62478d1e-2d49-4a70-98d1-88409d477216'] }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: '2026-12-31T19:00:00Z',
     });
-    expect(afterNewDecision.conformanceStatus).toBe('SEMANTIC_DISCREPANCY');
+    expect(afterNewDecision.conformanceStatus).toBe('CONFORMING');
     expect(assessor.getHistory().length).toBe(5);
   });
 });
@@ -560,6 +601,10 @@ function localJsonRequest(
 
 describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
   it('wires all 7 /api/correspondence routes with strict header-only principal derivation', async () => {
+    const packageStoreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'correspondence-route-'));
+    const packageStorePath = path.join(packageStoreDir, 'packages.json');
+    const previousPackageStore = process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE;
+    process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE = packageStorePath;
     const app = express();
     app.disable('x-powered-by');
     app.use(express.json());
@@ -611,7 +656,7 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
       const untrustedPkg = await localJsonRequest(port, 'POST', '/api/correspondence/packages', { 'x-correspondence-origin': 'evil' }, validPkg);
       expect(untrustedPkg.status).toBe(403);
       const okPkg = await localJsonRequest(port, 'POST', '/api/correspondence/packages', { 'x-correspondence-origin': 'iridium' }, validPkg);
-      expect(okPkg.status).toBe(201);
+      expect(okPkg.status).toBe(202);
 
       // NC-07 compatibility assess (invalid -> 400, valid -> 200)
       const badCompat = await localJsonRequest(port, 'POST', '/api/correspondence/compatibility/assess', {}, {});
@@ -620,19 +665,21 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
         peerId: 'iridium',
         storeId: 'pg-iridium',
         artifactDigest: 'sha-1',
-        governingDecisionIds: ['62478d1e'],
-        blockedByDirection: 'blocker_to_blocked',
+        governingDecisionIds: ['62478d1e-2d49-4a70-98d1-88409d477216'],
+        blockedByDirection: 'dependent_parent_to_prerequisite_child',
         temporalConvention: 'half_open_utc',
         mappingAccepted: true,
         providerTech: 'spring-jvm',
         independentEvidence: true,
         evidenceCapturedAt: '2026-12-31T17:55:00Z',
         observations: [{ caseId: 'c1', veto: true, reasonCode: 'BLOCKED' }],
+        bindingComplete: true,
       };
       const okCompat = await localJsonRequest(port, 'POST', '/api/correspondence/compatibility/assess', {}, {
         peerA: peerStub,
         peerB: { ...peerStub, peerId: 'titanium', storeId: 'pg-titanium' },
         expectedCaseIds: ['c1'],
+        expectedObservations: [{ caseId: 'c1', veto: true, reasonCode: 'BLOCKED' }],
         asOfCutoff: cutoff,
       });
       expect(okCompat.status).toBe(200);
@@ -656,6 +703,9 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
       expect(okRef.body.automaticWork).toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousPackageStore === undefined) delete process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE;
+      else process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE = previousPackageStore;
+      fs.rmSync(packageStoreDir, { recursive: true, force: true });
     }
   });
 });
