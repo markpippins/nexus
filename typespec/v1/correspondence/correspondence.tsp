@@ -162,6 +162,7 @@ model CompatibilityAssessmentRequest {
   peerA: PeerConformanceInput;
   peerB: PeerConformanceInput;
   expectedCaseIds: string[];
+  expectedObservations: ContractVectorObservation[];
   asOfCutoff: string;
 }
 

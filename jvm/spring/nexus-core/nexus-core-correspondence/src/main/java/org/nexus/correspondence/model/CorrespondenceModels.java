@@ -34,7 +34,12 @@ public final class CorrespondenceModels {
                        String blockedByDirection, String temporalConvention, boolean mappingAccepted,
                        String providerTech, boolean independentEvidence, String evidenceCapturedAt,
                        List<Observation> observations) {}
-    public record CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds, String asOfCutoff) {}
+    public record CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds,
+                                       List<Observation> expectedObservations, String asOfCutoff) {
+        public CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds, String asOfCutoff) {
+            this(peerA, peerB, expectedCaseIds, List.of(), asOfCutoff);
+        }
+    }
     public record CompatibilityResult(String comparisonId, boolean contentMatched, boolean governingContextMatched,
                                       boolean mappingAccepted, String conformanceStatus, String firstIncompatibleObligation,
                                       int independentStores, int expectedCases, int comparedCases, int unresolvedCases,
@@ -48,5 +53,13 @@ public final class CorrespondenceModels {
                           int automaticWork, int grantChanges, int echoAmplification, int unsupportedClosures) {}
     public record Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
                           Map<String,Object> args, List<String> projection, String requestDigest,
-                          int rawDispatches, int mutations) {}
+                          Instant expiresAt, int maxBytes, int maxPages, int maxHops, String policyVersion,
+                          int rawDispatches, int mutations) {
+        public Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
+                       Map<String,Object> args, List<String> projection, String requestDigest,
+                       int rawDispatches, int mutations) {
+            this(inquiryId, expectedRespondent, contract, schemaVersion, args, projection, requestDigest,
+                    null, 256 * 1024, 10, 2, "v1", rawDispatches, mutations);
+        }
+    }
 }

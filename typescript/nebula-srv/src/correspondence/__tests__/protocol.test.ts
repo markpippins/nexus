@@ -376,6 +376,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium', providerTech: 'python-ref' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', providerTech: 'spring-jvm' }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(conforming.conformanceStatus).toBe('CONFORMING');
@@ -388,6 +389,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', blockedByDirection: 'other' }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(reversed.conformanceStatus).toBe('SEMANTIC_DISCREPANCY');
@@ -399,6 +401,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', observations: badObs }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(mismatch.conformanceStatus).toBe('BEHAVIOR_MISMATCH');
@@ -409,6 +412,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium' }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', providerTech: null }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: cutoff1,
     });
     expect(noProv.conformanceStatus).toBe('IMPLEMENTATION_UNVERIFIED');
@@ -418,6 +422,7 @@ describe('NC-07: Semantic compatibility vs implementation conformance', () => {
       peerA: makePeer({ peerId: 'iridium', storeId: 'pg-iridium', governingDecisionIds: ['62478d1e', 'new-dec-2'] }),
       peerB: makePeer({ peerId: 'titanium', storeId: 'pg-titanium', governingDecisionIds: ['62478d1e'] }),
       expectedCaseIds: cases,
+      expectedObservations: baseObs,
       asOfCutoff: '2026-12-31T19:00:00Z',
     });
     expect(afterNewDecision.conformanceStatus).toBe('SEMANTIC_DISCREPANCY');
@@ -633,6 +638,7 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
         peerA: peerStub,
         peerB: { ...peerStub, peerId: 'titanium', storeId: 'pg-titanium' },
         expectedCaseIds: ['c1'],
+        expectedObservations: [{ caseId: 'c1', veto: true, reasonCode: 'BLOCKED' }],
         asOfCutoff: cutoff,
       });
       expect(okCompat.status).toBe(200);

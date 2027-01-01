@@ -734,7 +734,7 @@ export class SpecPackageExchange {
     let rulingAccounted = false;
 
     for (const item of pkg.items) {
-      if (item.kind === 'governing_decision' && !item.withheld && item.stableId === '62478d1e-2d49-4a70-98d1-88409d477216') {
+      if (item.kind === 'governing_decision' && !item.withheld && item.payload !== undefined && sha256Hex(canonicalizeJson(item.payload)) === item.sha256.replace(/^sha256:/, '')) {
         rulingAccounted = true;
       }
       if (!item.required) continue;
@@ -860,9 +860,11 @@ export class CompatibilityAssessor {
     peerA: PeerConformanceInput;
     peerB: PeerConformanceInput;
     expectedCaseIds: string[];
+    expectedObservations?: ContractVectorObservation[];
     asOfCutoff: string;
   }): CompatibilityAssessment {
     const { peerA, peerB, expectedCaseIds, asOfCutoff } = params;
+    const expectedObservations = params.expectedObservations ?? [];
     const uniqueExpectedCaseIds = [...new Set(expectedCaseIds)].sort();
     const contentMatched = peerA.artifactDigest === peerB.artifactDigest;
     const decisionsA = [...peerA.governingDecisionIds].sort().join(',');
@@ -895,6 +897,7 @@ export class CompatibilityAssessor {
 
     const obsA = new Map(peerA.observations.map((o) => [o.caseId, o]));
     const obsB = new Map(peerB.observations.map((o) => [o.caseId, o]));
+    const expected = new Map(expectedObservations.map((o) => [o.caseId, o]));
     let comparedCases = 0;
     let unresolvedCases = 0;
     let behaviorDifferences = 0;
@@ -903,12 +906,13 @@ export class CompatibilityAssessor {
     for (const cid of uniqueExpectedCaseIds) {
       const a = obsA.get(cid);
       const b = obsB.get(cid);
-      if (!a || !b) {
+      const expectedObservation = expected.get(cid);
+      if (!a || !b || !expectedObservation) {
         unresolvedCases++;
         continue;
       }
       comparedCases++;
-      if (a.veto !== b.veto || a.reasonCode !== b.reasonCode) {
+      if (a.veto !== expectedObservation.veto || a.reasonCode !== expectedObservation.reasonCode || b.veto !== expectedObservation.veto || b.reasonCode !== expectedObservation.reasonCode) {
         behaviorDifferences++;
         if (!counterexample) {
           counterexample = { caseId: cid, peerA: a, peerB: b };
@@ -941,7 +945,7 @@ export class CompatibilityAssessor {
       observations: [...p.observations].sort((x, y) => x.caseId.localeCompare(y.caseId)),
     });
     const peers = [canonicalPeer(peerA), canonicalPeer(peerB)].sort((a, b) => a.peerId.localeCompare(b.peerId));
-    const comparisonId = `cmp-${sha256Hex(canonicalizeJson({ peerA: peers[0], peerB: peers[1], expectedCaseIds: uniqueCases, asOfCutoff })).slice(0, 12)}`;
+    const comparisonId = `cmp-${sha256Hex(canonicalizeJson({ peerA: peers[0], peerB: peers[1], expectedCaseIds: uniqueCases, expectedObservations: [...expected.values()].sort((a, b) => a.caseId.localeCompare(b.caseId)), asOfCutoff })).slice(0, 12)}`;
     const result: CompatibilityAssessment = {
       comparisonId,
       asOfCutoff,

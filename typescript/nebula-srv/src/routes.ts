@@ -10782,6 +10782,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       peerA: req.body.peerA,
       peerB: req.body.peerB,
       expectedCaseIds: req.body.expectedCaseIds,
+      expectedObservations: Array.isArray(req.body.expectedObservations) ? req.body.expectedObservations : [],
       asOfCutoff: typeof req.body.asOfCutoff === 'string' ? req.body.asOfCutoff : new Date().toISOString(),
     });
     res.status(200).json(result);

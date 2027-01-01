@@ -3,6 +3,7 @@ package org.nexus.correspondence.core;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +17,9 @@ import java.util.Map;
 /** c14n-v1: compact UTF-8 JSON, recursively sorted object keys, ordered arrays. */
 public final class CanonicalJson {
     public static final String VERSION = "c14n-v1";
-    public static final ObjectMapper MAPPER = new ObjectMapper().configure(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN, true);
+    public static final ObjectMapper MAPPER = new ObjectMapper()
+            .configure(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN, true)
+            .configure(MapperFeature.REQUIRE_HANDLERS_FOR_JAVA8_TIMES, false);
     private CanonicalJson() {}
     public static JsonNode tree(Object value) { return MAPPER.valueToTree(value); }
     public static String text(Object value) { return text(tree(value)); }
@@ -29,7 +32,7 @@ public final class CanonicalJson {
             return b.append('}').toString();
         }
         if (node.isArray()) { var b = new StringBuilder("["); for (int i=0;i<node.size();i++) { if(i>0)b.append(','); b.append(text(node.get(i))); } return b.append(']').toString(); }
-        if (node.isFloatingPointNumber() && !node.isFinite()) throw new IllegalArgumentException("non-finite number");
+        if (node.isNumber() && node.isFloatingPointNumber() && !Double.isFinite(node.doubleValue())) throw new IllegalArgumentException("non-finite number");
         return node.toString();
     }
     public static String sha256(Object value) { return sha256(text(value)); }
