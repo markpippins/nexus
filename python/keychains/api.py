@@ -23,11 +23,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
-from .models import AgentRecord, AssetRef, to_iso
+from .checkpoints import merge_delta
+from .models import AgentRecord, AssetRef, CheckpointDelta, InstanceManifest, to_iso
 from .projection import DEFAULT_RESERVATION_TTL, project_agent_records
 from .store import KeychainStore
 
 __all__ = [
+    "agent_records_rewind",
     "agent_records_snapshot",
     "agent_records_status",
     "agent_records_transitions",
@@ -106,6 +108,69 @@ def agent_records_transitions(
         outcome=outcome,
     )
     return {"count": len(items), "items": items}
+
+
+def _manifest_from_dict(raw: Mapping[str, Any]) -> InstanceManifest:
+    return InstanceManifest(
+        instance_id=str(raw["instance_id"]),
+        record_type=str(raw["record_type"]),
+        record_id=str(raw["record_id"]),
+        version=int(raw.get("version") or 1),
+        role=raw.get("role"),
+        supersession_type=str(raw.get("supersession_type") or "single"),
+        asset_id=raw.get("asset_id"),
+    )
+
+
+def agent_records_rewind(store: KeychainStore, *, version: int) -> dict[str, Any]:
+    """Reconstruct the contextual state vector at a committed checkpoint version (D6 base + deltas)."""
+
+    target = store.get_committed_checkpoint(int(version))
+    if target is None:
+        raise ValueError(f"committed checkpoint version {version} not found")
+
+    if target.get("storage_type") == "base" or target.get("base_version") is None:
+        state_vector = {
+            rt: [dict(item) for item in items or ()]
+            for rt, items in (target.get("state_vector") or {}).items()
+        }
+        return {
+            "version": int(target["version"]),
+            "checkpointId": target.get("checkpoint_id"),
+            "baseVersion": int(target["version"]),
+            "deltasApplied": 0,
+            "entryCount": sum(len(v) for v in state_vector.values()),
+            "stateVector": state_vector,
+        }
+
+    base_ver = int(target["base_version"])
+    chain = store.list_committed_checkpoints_between(base_ver, int(version))
+    if not chain or int(chain[0].get("version") or 0) != base_ver:
+        raise ValueError(f"base checkpoint version {base_ver} missing for rewind to {version}")
+
+    state_vector = {
+        rt: [dict(item) for item in items or ()]
+        for rt, items in (chain[0].get("state_vector") or {}).items()
+    }
+    deltas_applied = 0
+    for step in chain[1:]:
+        raw_delta = step.get("delta") or {}
+        delta = CheckpointDelta(
+            added=tuple(_manifest_from_dict(m) for m in raw_delta.get("added") or ()),
+            updated=tuple(_manifest_from_dict(m) for m in raw_delta.get("updated") or ()),
+            removed=tuple(str(i) for i in raw_delta.get("removed") or ()),
+        )
+        state_vector = merge_delta(state_vector, delta)
+        deltas_applied += 1
+
+    return {
+        "version": int(target["version"]),
+        "checkpointId": target.get("checkpoint_id"),
+        "baseVersion": base_ver,
+        "deltasApplied": deltas_applied,
+        "entryCount": sum(len(v) for v in state_vector.values()),
+        "stateVector": state_vector,
+    }
 
 
 def reconcile_committed_checkpoints(

@@ -11,6 +11,7 @@ state (D-2026-08-14-003).
 from __future__ import annotations
 
 from .api import (
+    agent_records_rewind,
     agent_records_snapshot,
     agent_records_status,
     agent_records_transitions,
