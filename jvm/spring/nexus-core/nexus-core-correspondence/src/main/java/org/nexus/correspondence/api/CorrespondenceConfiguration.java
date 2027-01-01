@@ -3,7 +3,10 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import org.nexus.correspondence.core.CanonicalJson;
 import org.nexus.correspondence.core.CapabilityRegistry;
 import org.nexus.correspondence.core.CorrespondenceService;
+import org.nexus.correspondence.core.PostgresCorrespondenceService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import javax.sql.DataSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import java.nio.file.Files;
@@ -15,7 +18,18 @@ import java.util.*;
 public class CorrespondenceConfiguration {
   @Bean
   public CorrespondenceService correspondenceService(
-      @Value("${nexus.correspondence.store-path:${user.home}/.nexus/correspondence/state.json}") String storePath) {
+      @Value("${nexus.correspondence.store-path:${user.home}/.nexus/correspondence/state.json}") String storePath,
+      @Value("${nexus.correspondence.store:file}") String mode,
+      @Value("${nexus.correspondence.import-path:}") String importPath,
+      @Value("${nexus.correspondence.initialize-empty:false}") boolean initializeEmpty,
+      ObjectProvider<DataSource> dataSource) {
+    if ("postgres".equals(mode)) {
+      return new PostgresCorrespondenceService(dataSource.getObject(), Path.of(storePath),
+          importPath.isBlank() ? null : Path.of(importPath), initializeEmpty);
+    }
+    if (!"file".equals(mode) || !importPath.isBlank() || initializeEmpty) {
+      throw new IllegalArgumentException("invalid correspondence store configuration");
+    }
     return new CorrespondenceService("titanium", 256 * 1024, Path.of(storePath));
   }
 
