@@ -116,6 +116,7 @@ class SupervisorRoleContract(unittest.TestCase):
         manifest = json.loads(read("typescript/tackle-seeds/seed-manifest.json"))
         by_slug = {card["slug"]: card for card in manifest["cards"]}
         expected = {
+            "contained-environment",
             "role-creation",
             "agent-config-template",
             "bootstrap-self-update",
