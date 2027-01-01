@@ -3,6 +3,7 @@ import { Request, Response, Router } from 'express';
 import { Pool } from 'pg';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createHash, randomUUID } from 'crypto';
@@ -10706,7 +10707,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   const peerDiscovery = new PeerDiscoveryRegistry();
   const slashCompiler = new SlashInquiryCompiler();
   const specPackageStorePath = process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE
-    || path.join(process.env.NEXUS_DATA_DIR || '/tmp/nexus', 'correspondence-spec-packages.json');
+    || path.join(process.env.NEXUS_DATA_DIR || path.join(os.homedir(), '.nexus'), 'correspondence-spec-packages.json');
   const specExchange = new SpecPackageExchange(
     allowedOriginsEnv.length > 0 ? allowedOriginsEnv : ['iridium', 'titanium'],
     { store: new FileSpecPackageStore(specPackageStorePath) },
