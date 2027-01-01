@@ -116,7 +116,7 @@ class NebulaBootControllerTest {
             m.put("tags", tags);
             m.put("model", model);
             m.put("metadata", metadata);
-            m.put("createdAt", "2027-01-01T12:00:0" + records.size() + ".000Z");
+            m.put("createdAt", Instant.parse("2027-01-01T12:00:00Z").plusSeconds(records.size()).toString());
             records.add(0, m);
             return m;
         }
@@ -193,5 +193,20 @@ class NebulaBootControllerTest {
                         .content("{\"title\":\"Updated Msg 1\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Updated Msg 1"));
+    }
+
+    @Test
+    void compositeInboxTruncationGuardAtMaxLimit200() throws Exception {
+        InMemoryNebulaBootPort store = new InMemoryNebulaBootPort();
+        for (int i = 0; i < 201; i++) {
+            store.createAgentRecord("engineer", "report", "Msg " + i, "Body " + i, List.of("to:planner"), "test", Map.of());
+        }
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new NebulaBootController(store)).build();
+
+        mvc.perform(get("/api/inbox/planner").param("limit", "200").param("advance", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(200))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.advanced").value(false));
     }
 }

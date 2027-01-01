@@ -276,7 +276,7 @@ public class JdbcNebulaBootRepository implements NebulaBootPort {
             args.add(Timestamp.from(Instant.parse(createdAfterIso)));
         }
         sql.append(" ORDER BY created_at DESC LIMIT ?");
-        args.add(Math.max(1, Math.min(limit, 200)));
+        args.add(Math.max(1, Math.min(limit, 201)));
         return jdbc.query(sql.toString(), (rs, i) -> mapAgentRecord(rs), args.toArray());
     }
 
