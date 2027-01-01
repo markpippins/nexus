@@ -268,6 +268,36 @@ export class PeerDiscoveryRegistry {
   }
 }
 
+export interface CorrespondencePeersConfig {
+  peers?: PeerBinding[];
+  capabilities?: CapabilityDescriptor[];
+}
+
+/**
+ * Load locally enrolled peer bindings and publishable capabilities from a JSON file.
+ * Fails closed (registers nothing) if filePath is empty or does not exist.
+ */
+export function loadCorrespondencePeersConfig(
+  filePath: string | undefined,
+  registry: PeerDiscoveryRegistry,
+): { peersLoaded: number; capabilitiesLoaded: number } {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { peersLoaded: 0, capabilitiesLoaded: 0 };
+  }
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CorrespondencePeersConfig;
+  let peersLoaded = 0;
+  let capabilitiesLoaded = 0;
+  for (const peer of raw.peers ?? []) {
+    registry.enrollPeer(peer);
+    peersLoaded++;
+  }
+  for (const cap of raw.capabilities ?? []) {
+    registry.registerCapability(cap);
+    capabilitiesLoaded++;
+  }
+  return { peersLoaded, capabilitiesLoaded };
+}
+
 // ============================================================================
 // NC-05 — Local Slash Command Compiler & Bounded Peer Inquiry
 // ============================================================================

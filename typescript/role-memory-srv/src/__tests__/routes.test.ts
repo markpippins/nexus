@@ -1,3 +1,4 @@
+import { readRoleIndex } from "../role-index";
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import request from "supertest";
 import express from "express";
@@ -5,6 +6,7 @@ import express from "express";
 // Mock DB and Redis BEFORE importing the app
 vi.mock("../db", () => ({
   initDb: vi.fn(),
+  getDb: () => ({ query: mockQuery }),
 }));
 
 vi.mock("../redis", () => ({
@@ -20,7 +22,9 @@ vi.mock("../sync", () => ({
   syncAll: vi.fn(),
 }));
 
+const mockQuery = vi.fn();
 const mockRedisInstance = {
+  set: vi.fn(),
   get: vi.fn(),
   on: vi.fn(),
   pipeline: vi.fn(() => ({ set: vi.fn().mockReturnValue({}), exec: vi.fn().mockResolvedValue([]) })),
@@ -44,15 +48,7 @@ beforeAll(() => {
     }
   });
 
-  app.get("/procedures/:role", async (req: any, res: any) => {
-    try {
-      const data = await mockRedisInstance.get(`mem:idx:${req.params.role}`);
-      if (!data) return res.json([]);
-      res.json(JSON.parse(data));
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
-    }
-  });
+  app.get("/procedures/:role", readRoleIndex);
 
   app.get("/procedure/:slug", async (req: any, res: any) => {
     try {
@@ -77,6 +73,7 @@ beforeAll(() => {
 describe("role-memory-srv routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockQuery.mockResolvedValue({rows: []});
   });
 
   // ── GREEN PATH ──────────────────────────────────────────────────
@@ -114,6 +111,7 @@ describe("role-memory-srv routes", () => {
       expect(res.status).toBe(200);
       expect(res.body).toHaveLength(2);
       expect(res.body[0].slug).toBe("boot");
+      expect(mockQuery).not.toHaveBeenCalled();
     });
 
     it("GET /procedure/:slug returns full procedure card", async () => {
@@ -154,6 +152,23 @@ describe("role-memory-srv routes", () => {
   // ── ORANGE PATH ──────────────────────────────────────────────────
 
   describe("OrangePath — edge cases", () => {
+    it("rebuilds a lease-evicted index from active assignments only", async () => {
+      const rows = [{slug: "boot", summary: "Boot", tags: []}];
+      mockRedisInstance.get.mockResolvedValue(null);
+      mockQuery.mockResolvedValue({rows});
+      const res = await request(app).get("/procedures/planner");
+      expect(res.body).toEqual(rows);
+      expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining("r.expiration_dt IS NULL"), ["planner"]);
+      expect(mockRedisInstance.set).toHaveBeenCalledExactlyOnceWith("mem:idx:planner", JSON.stringify(rows), "NX");
+    });
+
+    it("does not silently return an empty index when repair fails", async () => {
+      mockRedisInstance.get.mockResolvedValue(null);
+      mockQuery.mockRejectedValueOnce(new Error("db unavailable"));
+      await request(app).get("/procedures/reviewer").expect(500);
+      expect(mockRedisInstance.set).not.toHaveBeenCalled();
+    });
+
     it("GET /procedures/:role with no data returns empty array", async () => {
       mockRedisInstance.get.mockResolvedValue(null);
 
@@ -161,6 +176,7 @@ describe("role-memory-srv routes", () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual([]);
+      expect(mockRedisInstance.set).not.toHaveBeenCalled();
     });
   });
 

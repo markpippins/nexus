@@ -51,6 +51,7 @@ import { dispenseWorkRequest } from './workrequest-dispense';
 import { CorrespondenceService, FileCorrespondenceStore, type AdapterKind } from './correspondence/correspondence-service';
 import {
   PeerDiscoveryRegistry,
+  loadCorrespondencePeersConfig,
   SlashInquiryCompiler,
   SpecPackageExchange,
   FileSpecPackageStore,
@@ -8245,15 +8246,21 @@ export function createRoutes(pool: Pool): Router {
         ? await client.query(
             `INSERT INTO tackle.role_leases
                (role, channel, scope, holder_session_id, model, window_end, budget_units, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $6) RETURNING *`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $6) ON CONFLICT DO NOTHING RETURNING *`,
             [role, leaseChannel, leaseScope, rawSession, model || null, windowEndTs, budgetUnits ?? null]
           )
         : await client.query(
             `INSERT INTO tackle.role_leases
                (role, channel, model, window_end, budget_units, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $4) RETURNING *`,
+             VALUES ($1, $2, $3, $4, $5, $4) ON CONFLICT DO NOTHING RETURNING *`,
             [role, leaseChannel, model || null, windowEndTs, budgetUnits ?? null]
           );
+      // Another issuer may have won this scope after the preflight SELECT.
+      if (!lease) {
+        await client.query('ROLLBACK');
+        res.status(409).json({ error: 'Active role lease already exists for this channel and scope', scope: leaseScope });
+        return;
+      }
       await client.query('COMMIT');
       await emitRoleLifecycleEvent(pool, 'role.granted', 'nebula-srv.role-leases', 'role_lease', String(lease.id), {
         role,
@@ -8281,7 +8288,7 @@ export function createRoutes(pool: Pool): Router {
       const { ttlSeconds, budgetUnits } = req.body;
 
       const { rows: [lease] } = await client.query(
-        'SELECT * FROM tackle.role_leases WHERE id = $1', [id]
+        'SELECT * FROM tackle.role_leases WHERE id = $1 FOR UPDATE', [id]
       );
       if (!lease) { await client.query('ROLLBACK'); res.status(404).json({ error: 'Role lease not found' }); return; }
       if (lease.status !== 'ACTIVE') {
@@ -8323,7 +8330,7 @@ export function createRoutes(pool: Pool): Router {
       await client.query('BEGIN');
       const { id } = req.params;
       const { rows: [lease] } = await client.query(
-        'SELECT * FROM tackle.role_leases WHERE id = $1', [id]
+        'SELECT * FROM tackle.role_leases WHERE id = $1 FOR UPDATE', [id]
       );
       if (!lease) { await client.query('ROLLBACK'); res.status(404).json({ error: 'Role lease not found' }); return; }
       if (lease.status !== 'ACTIVE') {
@@ -8519,7 +8526,7 @@ export function createRoutes(pool: Pool): Router {
     try {
       const { role } = req.params;
       const { channel, scope } = req.query as Record<string, string | undefined>;
-      const scopeParam = scope && scope.trim() ? scope.trim() : null;
+      const scopeParam = normalizeLeaseScope(scope);
       let rows: any[];
       try {
         const result = await pool.query(
@@ -8527,7 +8534,7 @@ export function createRoutes(pool: Pool): Router {
            FROM tackle.role_leases
            WHERE role = $1
              AND ($2::text IS NULL OR channel = $2)
-             AND ($3::text IS NULL OR scope = $3)
+             AND scope = $3
            ORDER BY created_at DESC LIMIT 1`,
           [role, channel || null, scopeParam]
         );
@@ -8586,19 +8593,21 @@ export function createRoutes(pool: Pool): Router {
     try {
       const { role, channel, scope } = req.body;
       if (!role) return res.status(400).json({ error: 'role is required' });
-      const scopeParam = typeof scope === 'string' && scope.trim() ? scope.trim() : null;
-      // D-2026-08-16-007 (R3) + V247: scope consumption to (role, channel, scope)
-      // when provided. When omitted, fall back to matching any ACTIVE lease for
-      // the role (backward-compatible with {role}-only callers).
+      // Omission means the default scope. A role-only caller may match
+      // several channels, but one call must debit exactly one lease.
+      const scopeParam = normalizeLeaseScope(scope);
       let rows: any[];
       try {
         const result = await pool.query(
           `UPDATE tackle.role_leases
            SET consumed_units = consumed_units + 1, updated_at = NOW()
-           WHERE role = $1
+           WHERE id = (
+             SELECT id FROM tackle.role_leases WHERE role = $1
              AND ($2::text IS NULL OR channel = $2)
-             AND ($3::text IS NULL OR scope = $3)
+             AND scope = $3
              AND status = 'ACTIVE'
+             ORDER BY created_at DESC, id LIMIT 1 FOR UPDATE
+           )
            RETURNING id, consumed_units, budget_units, window_end, channel, model, scope`,
           [role, channel || null, scopeParam]
         );
@@ -8611,9 +8620,12 @@ export function createRoutes(pool: Pool): Router {
         const result = await pool.query(
           `UPDATE tackle.role_leases
            SET consumed_units = consumed_units + 1, updated_at = NOW()
-           WHERE role = $1
+           WHERE id = (
+             SELECT id FROM tackle.role_leases WHERE role = $1
              AND ($2::text IS NULL OR channel = $2)
              AND status = 'ACTIVE'
+             ORDER BY created_at DESC, id LIMIT 1 FOR UPDATE
+           )
            RETURNING id, consumed_units, budget_units, window_end, channel, model`,
           [role, channel || null]
         );
@@ -10705,6 +10717,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
     store: correspondenceStorePath ? new FileCorrespondenceStore(correspondenceStorePath) : undefined,
   });
   const peerDiscovery = new PeerDiscoveryRegistry();
+  loadCorrespondencePeersConfig(process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG, peerDiscovery);
   const slashCompiler = new SlashInquiryCompiler();
   const specPackageStorePath = process.env.NEXUS_CORRESPONDENCE_PACKAGE_STORE
     || path.join(process.env.NEXUS_DATA_DIR || path.join(os.homedir(), '.nexus'), 'correspondence-spec-packages.json');

@@ -1,0 +1,16 @@
+[Unit]
+Description=Titanium role procedure cache (loopback)
+After=network.target gestalt-tackle-srv.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/nexus-gestalt/role-services/typescript/role-memory-srv
+EnvironmentFile=%h/.config/nexus-gestalt/secrets/gestalt-nebula.env
+Environment=NEXUS_NO_FLEET_ENV=1 MEMORY_SRV_PORT=3500
+Environment=PATH=%h/.nvm/versions/node/v24.15.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node --require ./titanium.cjs --import tsx src/index.ts
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

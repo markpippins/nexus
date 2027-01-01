@@ -10,8 +10,8 @@ import java.util.*;
 @RestController @RequestMapping("/api/correspondence")
 public class CorrespondenceController {
  private final CorrespondenceService service; private final CapabilityRegistry capabilities; private final SlashInquiryCompiler compiler=new SlashInquiryCompiler();
- @Autowired public CorrespondenceController(CorrespondenceService service){this(service,new CapabilityRegistry());}
- public CorrespondenceController(CorrespondenceService service, CapabilityRegistry capabilities){this.service=service;this.capabilities=capabilities;}
+ public CorrespondenceController(CorrespondenceService service){this(service,new CapabilityRegistry());}
+ @Autowired public CorrespondenceController(CorrespondenceService service, CapabilityRegistry capabilities){this.service=service;this.capabilities=capabilities;}
  @PostMapping("/reports") public Receipt report(@RequestHeader("x-correspondence-origin") String origin,@RequestBody Envelope e){return service.intake(e,origin,"rest");}
  @GetMapping("/receipts/{id}") public Receipt receipt(@RequestHeader("x-correspondence-origin") String origin,@PathVariable String id){return service.receipt(id,origin);}
  @PostMapping("/packages") public PackageReceipt pkg(@RequestHeader("x-correspondence-origin") String origin,@RequestBody PackageRequest p){return service.ingest(p,origin);}

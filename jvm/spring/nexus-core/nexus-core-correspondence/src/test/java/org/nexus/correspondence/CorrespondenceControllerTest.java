@@ -1,12 +1,19 @@
 package org.nexus.correspondence;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.nexus.correspondence.adapter.CorrespondenceController;
+import org.nexus.correspondence.api.CorrespondenceConfiguration;
+import org.nexus.correspondence.core.CapabilityRegistry;
 import org.nexus.correspondence.core.CorrespondenceService;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -28,5 +35,57 @@ class CorrespondenceControllerTest {
         mvc.perform(post("/api/correspondence/reports").header("x-correspondence-origin", "iridium").contentType(MediaType.APPLICATION_JSON).content(first)).andExpect(status().isOk());
         mvc.perform(post("/api/correspondence/reports").header("x-correspondence-origin", "iridium").contentType(MediaType.APPLICATION_JSON).content(changed))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("COLLISION_QUARANTINED"));
+    }
+
+    @Test void loadsPeersConfigForDiscoveryAndFailsClosedWhenMissing(@TempDir Path tmpDir) throws Exception {
+        CapabilityRegistry empty = new CapabilityRegistry();
+        assertEquals(0, CorrespondenceConfiguration.loadPeersConfig(null, empty));
+        assertEquals(0, CorrespondenceConfiguration.loadPeersConfig(tmpDir.resolve("missing.json").toString(), empty));
+
+        Path cfg = tmpDir.resolve("peers.json");
+        var now = java.time.Instant.now();
+        Files.writeString(cfg, """
+            {
+              "peers": [{
+                "peerInstanceId": "nexus-iridium",
+                "audience": "nexus-titanium",
+                "allowedOperations": ["read_spec"],
+                "artifactNamespaces": ["gestalt"],
+                "approvedFields": { "specification.read": ["key", "title"] },
+                "classificationCeiling": "internal",
+                "supportedRevisions": ["1.0"],
+                "validFrom": "%s",
+                "validUntil": "%s",
+                "revoked": false,
+                "evidenceFreshnessMaxAgeMs": 86400000
+              }],
+              "capabilities": [{
+                "contractName": "specification.read",
+                "version": "1.0",
+                "operation": "read_spec",
+                "artifactNamespace": "gestalt",
+                "verifiedAt": "%s",
+                "availableFields": ["key", "title", "internalNotes"],
+                "maxPageSize": 25,
+                "locallyVerified": true,
+                "classification": "internal",
+                "disclosable": true
+              }]
+            }
+            """.formatted(now.minusSeconds(3600), now.plusSeconds(3600), now));
+        CapabilityRegistry reg = new CorrespondenceConfiguration().capabilityRegistry(cfg.toString());
+        MockMvc configuredMvc = MockMvcBuilders.standaloneSetup(new CorrespondenceController(new CorrespondenceService(), reg)).build();
+        configuredMvc.perform(get("/api/correspondence/discovery")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .param("audience", "nexus-titanium")
+                        .param("revisions", "1.0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].name").value("specification.read"))
+                .andExpect(jsonPath("$[0].fields.length()").value(2));
+        configuredMvc.perform(get("/api/correspondence/discovery")
+                        .header("x-correspondence-origin", "unknown")
+                        .param("audience", "nexus-titanium")
+                        .param("revisions", "1.0"))
+                .andExpect(status().isForbidden());
     }
 }
