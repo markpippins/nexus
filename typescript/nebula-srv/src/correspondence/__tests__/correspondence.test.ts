@@ -257,4 +257,90 @@ describe('NC-03: Epistemic separation, scope discipline, echo immunity, conflict
     expect(replayBeforeRetract.verdict).toBe('CONFLICTING');
     expect(replayBeforeRetract.assessmentDigest).toBe(conflicting.assessmentDigest);
   });
+
+  it('covers secondary NC-03 branches: REFUTED standalone, MISSING_VANTAGE, AMBIGUOUS_SUBJECT, unreadable, and outOfFrame', () => {
+    const svc = new CorrespondenceService({
+      localInstanceId: 'nexus-local',
+      allowedOrigins: ['peer:dots-staging'],
+    });
+    svc.submitObservationReport(
+      makeDotsReport({
+        messageId: 'dots-sec-001',
+        body: {
+          claims: [
+            { propositionKey: 'host:titanium:eth0', scope: 'path_observation', subject: 'titanium', vantage: 'cesium', interfaceName: 'eth0', statement: 'eth0 down' },
+            { propositionKey: 'host:titanium:no-vantage', scope: 'path_observation', subject: 'titanium', statement: 'missing vantage' },
+            { propositionKey: 'host:ambig', scope: 'path_observation', subject: '', vantage: 'cesium', statement: 'ambiguous subject' },
+          ],
+        },
+      }),
+      'rest',
+      'peer:dots-staging',
+      '2026-12-31T18:00:00Z',
+    );
+    const claims = Object.values(svc.snapshotState().claims);
+    const eth0Claim = claims.find((c) => c.propositionKey === 'host:titanium:eth0')!;
+    const noVantage = claims.find((c) => c.propositionKey === 'host:titanium:no-vantage')!;
+    const ambig = claims.find((c) => c.propositionKey === 'host:ambig')!;
+
+    // MISSING_VANTAGE & AMBIGUOUS_SUBJECT
+    const noVantageRes = svc.assessClaim(noVantage.claimId, '2026-12-31T18:05:00Z', '2026-12-31T18:05:00Z');
+    expect(noVantageRes.verdict).toBe('UNDETERMINED');
+    expect(noVantageRes.reasons).toContain('MISSING_VANTAGE');
+    const ambigRes = svc.assessClaim(ambig.claimId, '2026-12-31T18:05:00Z', '2026-12-31T18:05:00Z');
+    expect(ambigRes.verdict).toBe('UNDETERMINED');
+    expect(ambigRes.reasons).toContain('AMBIGUOUS_SUBJECT');
+
+    // Out-of-frame (recordedAt > recordedCutoff) & unreadable evidence do not produce SUPPORTED/REFUTED
+    svc.addIndependentEvidence({
+      evidenceId: 'ev-unreadable',
+      witnessRootOriginId: 'peer:radium',
+      propositionKey: eth0Claim.propositionKey,
+      scope: 'path_observation',
+      subject: 'titanium',
+      vantage: 'radium',
+      interfaceName: 'eth0',
+      polarity: 'SUPPORTS',
+      authorityWeight: 1,
+      effectiveAt: '2026-12-31T18:01:00Z',
+      recordedAt: '2026-12-31T18:01:00Z',
+      readable: false,
+    });
+    svc.addIndependentEvidence({
+      evidenceId: 'ev-out-of-frame',
+      witnessRootOriginId: 'peer:radium',
+      propositionKey: eth0Claim.propositionKey,
+      scope: 'path_observation',
+      subject: 'titanium',
+      vantage: 'radium',
+      interfaceName: 'eth0',
+      polarity: 'SUPPORTS',
+      authorityWeight: 1,
+      effectiveAt: '2026-12-31T18:02:00Z',
+      recordedAt: '2026-12-31T19:00:00Z',
+      readable: true,
+    });
+    const unconvincing = svc.assessClaim(eth0Claim.claimId, '2026-12-31T18:05:00Z', '2026-12-31T18:05:00Z');
+    expect(unconvincing.verdict).toBe('UNDETERMINED');
+    expect(unconvincing.unreadableCount).toBe(1);
+    expect(unconvincing.outOfFrameCount).toBe(1);
+
+    // Standalone independent contradicting witness -> REFUTED
+    svc.addIndependentEvidence({
+      evidenceId: 'ev-refute-eth0',
+      witnessRootOriginId: 'peer:barium',
+      propositionKey: eth0Claim.propositionKey,
+      scope: 'path_observation',
+      subject: 'titanium',
+      vantage: 'barium',
+      interfaceName: 'eth0',
+      polarity: 'CONTRADICTS',
+      authorityWeight: 1,
+      effectiveAt: '2026-12-31T18:03:00Z',
+      recordedAt: '2026-12-31T18:03:00Z',
+      readable: true,
+    });
+    const refuted = svc.assessClaim(eth0Claim.claimId, '2026-12-31T18:05:00Z', '2026-12-31T18:05:00Z');
+    expect(refuted.verdict).toBe('REFUTED');
+  });
 });

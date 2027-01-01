@@ -733,4 +733,29 @@ export const NebulaClient = {
     "x-correspondence-origin": body.originId,
     "x-correspondence-adapter": "mcp",
   }),
+
+  /** GET /api/correspondence/discovery — NC-04 peer-scoped capability discovery */
+  discoverPeerCapabilities: (callerOrigin: string, audience: string, revisions = "1.0") =>
+    httpRequest(
+      "GET",
+      `/api/correspondence/discovery?audience=${encodeURIComponent(audience)}&revisions=${encodeURIComponent(revisions)}`,
+      undefined,
+      { "x-correspondence-origin": callerOrigin },
+    ),
+
+  /** POST /api/correspondence/inquiries/compile — NC-05 local slash command compiler */
+  compileCorrespondenceInquiry: (body: { input: string; audience?: string; policyVersion?: string }) =>
+    httpRequest("POST", "/api/correspondence/inquiries/compile", body),
+
+  /** POST /api/correspondence/packages — NC-06 specification + governing decisions package intake */
+  ingestSpecPackage: (callerOrigin: string, pkg: Record<string, unknown>) =>
+    httpRequest("POST", "/api/correspondence/packages", pkg, { "x-correspondence-origin": callerOrigin }),
+
+  /** POST /api/correspondence/compatibility/assess — NC-07 semantic compatibility vs conformance */
+  assessPeerCompatibility: (body: Record<string, unknown>) =>
+    httpRequest("POST", "/api/correspondence/compatibility/assess", body),
+
+  /** POST /api/correspondence/referrals — NC-08 non-commissioning Gestalt discrepancy referral */
+  referGestaltDiscrepancy: (body: Record<string, unknown>) =>
+    httpRequest("POST", "/api/correspondence/referrals", body),
 };
