@@ -63,12 +63,45 @@ public class CorrespondenceService {
             Receipt r = new Receipt(old.receipt().correspondenceId(), old.receipt().receiptId(), e.originId(), e.messageId(), canonical, raw, State.replayed, true, true, attempts.size(), old.receipt().lineageChain(), old.receipt().recordedAt());
             persistCandidate(key, new EnvelopeEntry(e, canonical, raw, r, attempts)); messages.put(key, new EnvelopeEntry(e, canonical, raw, r, attempts)); receipts.put(r.receiptId(), r); persistAll(); return r;
         }
-        List<String> lineage = lineage(e); State state = lineage == null ? State.unresolved_predecessor : State.stored;
-        Receipt r = new Receipt(UUID.randomUUID().toString(), "rcpt-"+CanonicalJson.sha256(key+canonical).substring(0,16), e.originId(), e.messageId(), canonical, raw, state, true, false, 1, lineage == null ? List.of() : lineage, Instant.now());
+        Lineage lineage = lineage(e);
+        Receipt r = new Receipt(UUID.randomUUID().toString(), "rcpt-"+CanonicalJson.sha256(key+canonical).substring(0,16), e.originId(), e.messageId(), canonical, raw, lineage.state(), true, false, 1, lineage.chain(), Instant.now());
         var candidate=new EnvelopeEntry(e, canonical, raw, r, new LinkedHashSet<>(Set.of(adapter)));
         persistCandidate(key,candidate); messages.put(key,candidate); receipts.put(r.receiptId(), r); persistAll(); return r;
     }
-    private List<String> lineage(Envelope e) { var refs=Arrays.asList(e.quotesMessageId(),e.supersedesMessageId(),e.retractsMessageId()); for (String p : refs) if (p != null && !messages.containsKey(e.originId()+"/"+p)) return null; var out=new ArrayList<String>(); for(String p:refs) if(p!=null) out.add(p); return out; }
+    private record Lineage(State state, List<String> chain) {}
+    private Lineage lineage(Envelope e) {
+        List<String> chain = new ArrayList<>();
+        State state = State.stored;
+        String quotesId = e.quotesMessageId();
+        if (quotesId != null && !quotesId.isEmpty()) {
+            EnvelopeEntry quoted = messages.get(e.originId() + "/" + quotesId);
+            if (quoted == null) {
+                quoted = messages.entrySet().stream()
+                        .filter(x -> Objects.equals(x.getValue().envelope().messageId(), quotesId))
+                        .min(Comparator.comparing(Map.Entry::getKey))
+                        .map(Map.Entry::getValue)
+                        .orElse(null);
+            }
+            if (quoted != null) {
+                chain.addAll(quoted.receipt().lineageChain());
+                chain.add(quoted.receipt().correspondenceId());
+            } else {
+                chain.add("external:" + quotesId);
+            }
+        }
+        String predecessorId = e.supersedesMessageId() != null ? e.supersedesMessageId() : e.retractsMessageId();
+        if (predecessorId != null && !predecessorId.isEmpty()) {
+            EnvelopeEntry pred = messages.get(e.originId() + "/" + predecessorId);
+            if (pred == null) {
+                state = State.unresolved_predecessor;
+                chain.add("unresolved:" + predecessorId);
+            } else {
+                chain.addAll(pred.receipt().lineageChain());
+                chain.add(pred.receipt().correspondenceId());
+            }
+        }
+        return new Lineage(state, List.copyOf(chain));
+    }
     public Receipt receipt(String receiptId, String caller) { Receipt r=receipts.get(receiptId); if(r==null||!r.originId().equals(caller)) throw new Rejected("NOT_FOUND"); return r; }
     public int collisionCount() { return collisions.size(); }
     public Collection<Receipt> receipts() { return List.copyOf(receipts.values()); }
