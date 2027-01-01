@@ -7,6 +7,7 @@ and managing tag bindings between Expression projected tags and governed vocabul
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -93,6 +94,22 @@ def build_approved_tag_lookup(bindings):
         if entity_id is not None and tag is not None:
             approved.add((str(entity_id), str(tag)))
     return lambda entity_id, tag: (str(entity_id), str(tag)) in approved
+
+
+def approved_bindings_fingerprint(bindings) -> str:
+    """Deterministic SHA-256 digest over active approved tag bindings for replay pinning."""
+    entries = []
+    for binding in bindings:
+        get = binding.get if isinstance(binding, dict) else lambda key, default=None: getattr(binding, key, default)
+        if get("status") != "approved" or get("expired_at") is not None:
+            continue
+        entity_id = get("source_identity")
+        tag = get("normalized_value")
+        governed_tag_id = get("governed_tag_id")
+        if entity_id is not None and tag is not None:
+            entries.append((str(entity_id), str(governed_tag_id or ""), str(tag)))
+    material = "\n".join(f"{e}\t{g}\t{t}" for e, g, t in sorted(set(entries)))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 ALLOWED_TRANSITIONS = {
     "proposed": {"approved", "rejected", "expired"},
@@ -452,6 +469,11 @@ class AspectsBindingPort:
     async def list_shrapnel_facts(self) -> List[Any]: return []
     async def list_revisions(self, subject_id: str) -> List[Any]: return []
     async def list_evidence(self) -> List[Any]: return []
+
+    async def load_approved_tag_lookup(self):
+        """Load active approved bindings from aspects.tag_binding into a fail-closed lookup + digest."""
+        bindings = await self.list_bindings(status="approved", active_only=True)
+        return build_approved_tag_lookup(bindings), approved_bindings_fingerprint(bindings)
 
 
 # ── Convenience factory ────────────────────────────────────────────────

@@ -259,6 +259,21 @@ class LoadedInterpreterTests(unittest.TestCase):
         fp3 = self.loaded.population_fingerprint()
         self.assertNotEqual(fp1, fp3)
 
+    def test_attach_approved_tags_wires_tag_source_and_pins_fingerprint(self):
+        fp_before = self.loaded.population_fingerprint()
+        digest = self.loaded.attach_approved_tags(
+            [
+                {"source_identity": "ent-1", "governed_tag_id": "tag-1", "normalized_value": "latent_condition", "status": "approved", "expired_at": None},
+                {"source_identity": "ent-1", "governed_tag_id": "tag-2", "normalized_value": "proposed_only", "status": "proposed", "expired_at": None},
+            ]
+        )
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(self.loaded.approved_tags_fingerprint, digest)
+        self.assertNotEqual(fp_before, self.loaded.population_fingerprint())
+        if hasattr(self.loaded.interpreter, "_tag_source") and self.loaded.interpreter._tag_source is not None:
+            self.assertTrue(self.loaded.interpreter._tag_source("ent-1", "latent_condition"))
+            self.assertFalse(self.loaded.interpreter._tag_source("ent-1", "proposed_only"))
+
     def test_context_gate_outcomes_surface_through_envelope(self):
         self.loaded.register_candidate("digest-fc-001", _FC_ID)
         # Required migration_phase matches; supplementary as_of_version may

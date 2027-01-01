@@ -71,6 +71,11 @@ def loaded_population_fingerprint(population: dict[str, Any]) -> str:
                 "semantic_type_required_dimensions", {}
             ).items()
         ),
+        **(
+            {"approved_tags_fingerprint": population["approved_tags_fingerprint"]}
+            if population.get("approved_tags_fingerprint") is not None
+            else {}
+        ),
     }
     return hashlib.sha256(
         repr(sorted(material.items())).encode("utf-8")
@@ -86,6 +91,22 @@ class LoadedInterpreter:
         # expression:<digest> -> db proposition UUID (pinned, auditable)
         self._id_map: dict[str, str] = {}
         self._registrations: list[dict[str, Any]] = []
+        self._approved_tags_fingerprint: str | None = None
+
+    def attach_approved_tags(self, bindings: list[Any]) -> str:
+        """Wire active approved Aspects tag bindings into the interpreter and pin their digest."""
+        from aspects.binding_port import approved_bindings_fingerprint, build_approved_tag_lookup
+
+        lookup = build_approved_tag_lookup(bindings)
+        digest = approved_bindings_fingerprint(bindings)
+        if hasattr(self._interpreter, "set_tag_source"):
+            self._interpreter.set_tag_source(lookup)
+        self._approved_tags_fingerprint = digest
+        return digest
+
+    @property
+    def approved_tags_fingerprint(self) -> str | None:
+        return self._approved_tags_fingerprint
 
     @property
     def interpreter(self) -> Any:
@@ -102,6 +123,11 @@ class LoadedInterpreter:
             "frame_dimension_values": self._interpreter.frame_dimension_values,
             "semantic_type_required_dimensions": (
                 self._interpreter.semantic_type_required_dimensions
+            ),
+            **(
+                {"approved_tags_fingerprint": self._approved_tags_fingerprint}
+                if self._approved_tags_fingerprint is not None
+                else {}
             ),
         }
 

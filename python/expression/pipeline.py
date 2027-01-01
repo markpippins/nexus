@@ -27,6 +27,45 @@ _DECISION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Deterministic discourse-kind extractors (Plan #8261682 P1 PR 2)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_CLAIM_RE = re.compile(r"\b(?:claim(?:s|ed)?|assert(?:s|ed)?|hypothesi[sz](?:e|es|ed)|argue(?:s|d)?)\b", re.IGNORECASE)
+_ENTITY_RE = re.compile(r"\b(?:(?:plan|record|decision|spec|requirement)\s+#?[A-Za-z0-9_-]{2,}|(?:iridium|titanium|cesium|barium|lithium|deuterium|thallium|radium|vanadium))\b", re.IGNORECASE)
+_RELATION_RE = re.compile(r"\b(?:depends\s+on|blocked\s+by|supersedes|implements|derived\s+from|maps\s+to)\b", re.IGNORECASE)
+_DECISION_MENTION_RE = re.compile(r"\b(?:decision|ruling)\s+[0-9a-f]{6,36}\b", re.IGNORECASE)
+_CONTRADICTION_RE = re.compile(r"\b(?:contradict(?:s|ed|ion)?|conflicts?\s+with|refutes?|disputed|inconsistent\s+with)\b", re.IGNORECASE)
+_ONTOLOGY_TERM_RE = re.compile(r"\b(?:term|concept|facet|predicate|aspect)\s*[:=]\s*`?([A-Za-z][A-Za-z0-9_.:-]{1,64})`?", re.IGNORECASE)
+
+_NEGATED_RE = re.compile(r"\b(?:not|never|cannot|refuse[sd]?|falsified|no\s+longer)\b", re.IGNORECASE)
+_CONDITIONAL_RE = re.compile(r"\b(?:if|unless|provided\s+that|when(?:ever)?)\b", re.IGNORECASE)
+_HYPOTHETICAL_RE = re.compile(r"\b(?:might|could|would|may|hypothetically|suppose|assuming)\b", re.IGNORECASE)
+_ASSERTED_RE = re.compile(r"\b(?:must|confirmed|verified|ratified|enforced)\b", re.IGNORECASE)
+
+_DISCOURSE_KIND_TO_PREDICATE = {
+    "claim_mention": "mentions_claim",
+    "entity_mention": "mentions_entity",
+    "relation_mention": "mentions_relation",
+    "decision_mention": "mentions_decision",
+    "contradiction": "contradicts",
+    "ontology_term_candidate": "mentions_ontology_term_candidate",
+}
+
+
+def detect_modality(text: str) -> str:
+    """Deterministically classify sentence modality into VALID_MODALITIES."""
+    stripped = text.strip()
+    if stripped.endswith("?"):
+        return "questioned"
+    if _NEGATED_RE.search(stripped):
+        return "negated"
+    if _CONDITIONAL_RE.search(stripped):
+        return "conditional"
+    if _HYPOTHETICAL_RE.search(stripped):
+        return "hypothetical"
+    if _ASSERTED_RE.search(stripped):
+        return "asserted"
+    return "reported"
+
 
 def _text(turn: dict[str, Any]) -> str:
     value = turn.get("content", "")
@@ -122,7 +161,10 @@ def _observation_id(segment_id: str, kind: str, value: str) -> str:
 
 
 def extract_explicit_observations(
-    transcript: dict[str, Any], *, extractor_revision: str = "expression-explicit-v0.1"
+    transcript: dict[str, Any],
+    *,
+    extractor_revision: str = "expression-explicit-v0.1",
+    include_discourse_kinds: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract source-linked explicit observations without semantic inference."""
     fingerprint = source_fingerprint(transcript)
@@ -188,6 +230,36 @@ def extract_explicit_observations(
                     "temporal_scope": {"valid_from": None, "valid_to": None, "as_of": None},
                 }
             )
+        if include_discourse_kinds:
+            for sentence in _SENTENCE_SPLIT_RE.split(text):
+                sent = sentence.strip()
+                if not sent:
+                    continue
+                mod = detect_modality(sent)
+                for kind, pattern in (
+                    ("claim_mention", _CLAIM_RE),
+                    ("entity_mention", _ENTITY_RE),
+                    ("relation_mention", _RELATION_RE),
+                    ("decision_mention", _DECISION_MENTION_RE),
+                    ("contradiction", _CONTRADICTION_RE),
+                    ("ontology_term_candidate", _ONTOLOGY_TERM_RE),
+                ):
+                    for m in pattern.finditer(sent):
+                        val = m.group(1) if kind == "ontology_term_candidate" else m.group(0)
+                        observations.append(
+                            {
+                                "observation_id": _observation_id(segment["segment_id"], kind, val),
+                                "kind": kind,
+                                "value": val,
+                                "source": source,
+                                "extractor_revision": extractor_revision,
+                                "input_fingerprint": fingerprint,
+                                "disposition": "unreviewed",
+                                "authority_status": "non_authoritative",
+                                "modality": mod,
+                                "temporal_scope": {"valid_from": None, "valid_to": None, "as_of": None},
+                            }
+                        )
     return sorted(observations, key=lambda item: item["observation_id"])
 
 
@@ -276,7 +348,12 @@ def build_proposition_candidates(
 
     propositions: list[dict[str, Any]] = []
     for observation in observations:
-        if observation.get("kind") != "speech_act":
+        kind = observation.get("kind")
+        if kind == "speech_act":
+            predicate = "mentions_decision_language"
+        elif kind in _DISCOURSE_KIND_TO_PREDICATE:
+            predicate = _DISCOURSE_KIND_TO_PREDICATE[kind]
+        else:
             continue
         segment_id = observation["source"]["segment_id"]
         references = references_by_segment.get(segment_id, [])
@@ -285,17 +362,21 @@ def build_proposition_candidates(
             links_by_mention.get(reference["observation_id"], {}).get("candidate_id")
             if reference
             else None
-        ) or (f"observation:{reference['observation_id']}" if reference else None)
+        ) or (
+            f"observation:{reference['observation_id']}"
+            if reference
+            else (f"value:{observation['value']}" if kind != "speech_act" else None)
+        )
         propositions.append(
             {
                 "proposition_id": _digest(
-                    f"{observation['observation_id']}\nmentions_decision_language\n{object_ref or ''}"
+                    f"{observation['observation_id']}\n{predicate}\n{object_ref or ''}"
                 )[:32],
                 "subject_ref": f"segment:{segment_id}",
-                "predicate": "mentions_decision_language",
+                "predicate": predicate,
                 "object_ref": object_ref,
                 "source_observation_ids": [observation["observation_id"]],
-                "modality": "reported",
+                "modality": observation.get("modality", "reported"),
                 "status": "candidate",
                 "required_read_set": None,
             }
@@ -308,10 +389,13 @@ def build_expression_bundle(
     *,
     candidates: dict[str, list[str]] | None = None,
     extractor_revision: str = "expression-explicit-v0.1",
+    include_discourse_kinds: bool = False,
 ) -> dict[str, Any]:
     """Build a reproducible review bundle without performing any writes."""
     observations = extract_explicit_observations(
-        transcript, extractor_revision=extractor_revision
+        transcript,
+        extractor_revision=extractor_revision,
+        include_discourse_kinds=include_discourse_kinds,
     )
     links = build_candidate_links(observations, candidates)
     propositions = build_proposition_candidates(observations, links)
