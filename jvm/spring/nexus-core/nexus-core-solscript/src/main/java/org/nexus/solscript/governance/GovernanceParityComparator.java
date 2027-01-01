@@ -32,6 +32,11 @@ public class GovernanceParityComparator {
         List<RealizationObservation> expectedList,
         List<RealizationObservation> observedList
     ) {
+        // A closed, non-empty expected population is a proof precondition. An empty
+        // or underspecified external vector is incomplete evidence, never a pass.
+        if (requiredCases <= 0 || expectedList == null || expectedList.size() != requiredCases) {
+            return new ParityReport(Math.max(requiredCases, 0), 0, 0, Math.max(requiredCases, 1), 0, false, List.copyOf(driftRegistry.values()));
+        }
         if (expectedList == null || observedList == null) {
             return new ParityReport(requiredCases, 0, 0, requiredCases, 0, false, List.copyOf(driftRegistry.values()));
         }

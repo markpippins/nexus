@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**261 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**263 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -54,6 +54,8 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/correspondence/discovery` | GET /api/correspondence/discovery — NC-04 peer-scoped capability discovery within local disclosure policy |
 | POST | `/api/correspondence/inquiries/compile` | POST /api/correspondence/inquiries/compile — NC-05 local slash command compiler (read-only, zero mutations) |
 | POST | `/api/correspondence/packages` | POST /api/correspondence/packages — NC-06 specification + as-of governing decisions package intake |
+| POST | `/api/correspondence/packages/:id/adoption` |  |
+| POST | `/api/correspondence/packages/:id/supplements` |  |
 | GET | `/api/correspondence/receipts/:receiptId` | GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval |
 | POST | `/api/correspondence/referrals` | POST /api/correspondence/referrals — NC-08 non-commissioning Gestalt discrepancy referral |
 | POST | `/api/correspondence/reports` | POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects) Principal is derived strictly from authenticated header (never from untrusted payload fields). |
