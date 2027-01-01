@@ -2176,6 +2176,45 @@ export function registerTools(server: McpServer) {
   );
 
   // ════════════════════════════════════════════════════════════════
+  //  CORRESPONDENCE INTAKE (NC-01, NC-02; Plan #8261698)
+  // ════════════════════════════════════════════════════════════════
+
+  server.tool(
+    "submit_observation_report",
+    "Submit a bounded external observation report envelope through the shared Correspondence intake service (NC-01/NC-02). " +
+    "Returns a durable storage receipt only; performs zero external dereferencing, probing, or workflow dispatch.",
+    {
+      envelopeVersion: z.string().default("1.0").describe("Envelope schema version (currently '1.0')"),
+      originId: z.string().min(1).describe("Verified origin identifier of the reporting peer/observer"),
+      messageId: z.string().min(1).describe("Origin-scoped unique message identifier"),
+      targetInstance: z.string().min(1).describe("Target Nexus instance identifier"),
+      sentAt: z.string().min(1).describe("ISO-8601 timestamp when the report was sent"),
+      kind: z.enum(["observation_report", "correction", "retraction"]).default("observation_report"),
+      classification: z.string().optional().describe("Optional classification label (defaults to restricted_unreviewed)"),
+      quotesMessageId: z.string().optional().describe("Optional quoted messageId for lineage preservation"),
+      supersedesMessageId: z.string().optional().describe("Optional predecessor messageId for a correction"),
+      retractsMessageId: z.string().optional().describe("Optional predecessor messageId for a retraction"),
+      body: z.record(z.string(), z.unknown()).describe("Bounded observation payload (e.g. claims array)"),
+    },
+    async (args) => {
+      const result = await NebulaClient.submitObservationReport({
+        envelopeVersion: args.envelopeVersion,
+        originId: args.originId,
+        messageId: args.messageId,
+        targetInstance: args.targetInstance,
+        sentAt: args.sentAt,
+        kind: args.kind,
+        classification: args.classification,
+        quotesMessageId: args.quotesMessageId,
+        supersedesMessageId: args.supersedesMessageId,
+        retractsMessageId: args.retractsMessageId,
+        body: args.body,
+      });
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    }
+  );
+
+  // ════════════════════════════════════════════════════════════════
   //  HEALTH
   // ════════════════════════════════════════════════════════════════
 

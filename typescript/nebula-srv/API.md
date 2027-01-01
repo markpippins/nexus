@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**254 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**256 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -50,6 +50,8 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/conversations/:id/snapshots` | GET /api/conversations/:id/snapshots — list all snapshots for a conversation |
 | GET | `/api/conversations/by-snapshot/:snapshotId` | for a *conversation_id*); this returns the single snapshot whose `id` equals the supplied UUID — the exact semantics assembly-srv's former `GET /api/conversations/:id` provided (where `:id` was the snapshot id). Returns the snapshot row enriched with `source_filename` from the harvests join (same co |
 | GET | `/api/conversations/by-snapshot/:snapshotId/blocks` | a cross-reference, or a previous /api/snapshots fetch). Returning the same envelope shape as `/api/conversations/:id/blocks` and `/api/snapshots/:id/blocks` (`{ snapshotId, blocks }`) lets assembly-srv act as a transparent proxy without a response-shape transform — see assembly-srv `routes/conversat |
+| GET | `/api/correspondence/receipts/:receiptId` | GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval |
+| POST | `/api/correspondence/reports` | POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects) |
 | GET | `/api/counts` | COUNTS (aggregate row counts) GET /api/counts |
 | GET | `/api/cpf` | CPF — COMPILATION READINESS FUNNEL (replaces cpf_api.py port 3108) GET /api/cpf — query candidates with readiness scores |
 | GET | `/api/cpf/count` | GET /api/cpf/count — readiness band counts |
