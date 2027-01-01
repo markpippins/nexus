@@ -57,6 +57,12 @@ class KeychainStore(Protocol):
 
     def latest_committed_checkpoint(self) -> dict[str, Any] | None: ...
 
+    def get_committed_checkpoint(self, version: int) -> dict[str, Any] | None: ...
+
+    def list_committed_checkpoints_between(
+        self, start_version: int, end_version: int
+    ) -> list[dict[str, Any]]: ...
+
     def nearest_base_version(self, at_or_below: int) -> int | None: ...
 
     def checkpoint_head(self) -> dict[str, Any] | None: ...
@@ -246,6 +252,24 @@ class MemoryKeychainStore:
 
     def active_checkpoint(self) -> dict[str, Any] | None:
         return dict(self.active) if self.active else None
+
+    def get_committed_checkpoint(self, version: int) -> dict[str, Any] | None:
+        for checkpoint in self.checkpoints:
+            if checkpoint.get("checkpoint_status", "committed") == "committed" and int(checkpoint.get("version") or 0) == int(version):
+                return dict(checkpoint)
+        return None
+
+    def list_committed_checkpoints_between(
+        self, start_version: int, end_version: int
+    ) -> list[dict[str, Any]]:
+        selected = [
+            dict(checkpoint)
+            for checkpoint in self.checkpoints
+            if checkpoint.get("checkpoint_status", "committed") == "committed"
+            and int(start_version) <= int(checkpoint.get("version") or 0) <= int(end_version)
+        ]
+        selected.sort(key=lambda c: int(c.get("version") or 0))
+        return selected
 
     def save_checkpoint_head(
         self, version: int, index: Mapping[str, str], updated_at: str
@@ -512,6 +536,29 @@ class MongoKeychainStore:
 
     def entry_count(self) -> int:
         return int(self._collection("entries").count_documents({}))
+
+    def get_committed_checkpoint(self, version: int) -> dict[str, Any] | None:
+        doc = self._collection("ar_snapshots").find_one(
+            {"$and": [COMMITTED_OR_LEGACY, {"version": int(version)}]}
+        )
+        return dict(doc) if doc else None
+
+    def list_committed_checkpoints_between(
+        self, start_version: int, end_version: int
+    ) -> list[dict[str, Any]]:
+        cursor = (
+            self._collection("ar_snapshots")
+            .find(
+                {
+                    "$and": [
+                        COMMITTED_OR_LEGACY,
+                        {"version": {"$gte": int(start_version), "$lte": int(end_version)}},
+                    ]
+                }
+            )
+            .sort("version", 1)
+        )
+        return [dict(doc) for doc in cursor]
 
     def query_transitions(
         self,
