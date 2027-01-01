@@ -380,10 +380,12 @@ class Boot:
                  want_forum_hygiene: bool = True, hygiene_force: bool = False,
                  hygiene_state_dir: str | None = None,
                  scope: str | None = None,
-                 session_id: str | None = None):
+                 session_id: str | None = None,
+                 nexus_core_url: str | None = None):
         self.role = role
         self.model = model
         self.channel = channel
+        self.nexus_core_url = (nexus_core_url or os.environ.get("NEXUS_CORE_URL") or "").strip().rstrip("/") or None
         self.scope = (scope or "").strip() or DEFAULT_SCOPE
         raw_sid = (session_id or "").strip() if session_id else ""
         if not raw_sid:
@@ -428,6 +430,12 @@ class Boot:
 
     # 1 ─ pre-flight -------------------------------------------------------
     def preflight(self) -> dict:
+        if self.nexus_core_url:
+            target = f"{self.nexus_core_url}/actuator/health"
+            ok, detail = probe(target)
+            print("== pre-flight (gestalt single-endpoint) ==")
+            self.record("preflight nexus-core", "ok" if ok else "degraded", f"{target} → {detail}")
+            return {"nebula-mcp": ok, "assembly-srv": ok, "timeclock": ok, "tackle-mcp": ok}
         checks = (
             ("nebula-mcp", NEBULA_MCP, probe_mcp),
             ("assembly-srv", f"{ASSEMBLY_API.rstrip('/')}/health", probe),
@@ -491,12 +499,17 @@ class Boot:
             self.record("lease", "skipped", "--lease skip")
             return
         try:
-            client = McpClient(NEBULA_MCP)
-            status_args: dict = {"role": self.role, "status": "ACTIVE"}
-            if self.scope != DEFAULT_SCOPE:
-                status_args["scope"] = self.scope
-            result = client.call("role_lease_status", status_args)
-            data = parse_json(text_of(result)) or {}
+            if self.nexus_core_url:
+                qs = f"?status=ACTIVE" + (f"&scope={urllib.parse.quote(self.scope)}" if self.scope != DEFAULT_SCOPE else "")
+                _, data = http_json(f"{self.nexus_core_url}/api/role-leases/{urllib.parse.quote(self.role)}/status{qs}")
+                data = data or {}
+            else:
+                client = McpClient(NEBULA_MCP)
+                status_args: dict = {"role": self.role, "status": "ACTIVE"}
+                if self.scope != DEFAULT_SCOPE:
+                    status_args["scope"] = self.scope
+                result = client.call("role_lease_status", status_args)
+                data = parse_json(text_of(result)) or {}
             items = data.get("items") or []
             mine = next(
                 (l for l in items
@@ -517,8 +530,12 @@ class Boot:
                                                           f" ({label}, ttl={self.ttl}s, budget={self.budget})"))
                 return
             if action == "renew":
-                client.call("role_lease_renew", {
-                    "id": lease_id, "ttlSeconds": self.ttl, "budgetUnits": self.budget})
+                if self.nexus_core_url:
+                    http_json(f"{self.nexus_core_url}/api/role-leases/{urllib.parse.quote(str(lease_id))}/renew",
+                              method="POST", body={"ttlSeconds": self.ttl, "budgetUnits": self.budget})
+                else:
+                    client.call("role_lease_renew", {
+                        "id": lease_id, "ttlSeconds": self.ttl, "budgetUnits": self.budget})
                 self.record("lease", "ok", f"renewed {lease_id} (ttl={self.ttl}s, budget={self.budget})")
                 self.lease_id = lease_id
             else:
@@ -530,11 +547,15 @@ class Boot:
                     issue_args["scope"] = self.scope
                 if self.session_id:
                     issue_args["holder_session_id"] = self.session_id
-                res = parse_json(text_of(client.call("role_lease_issue", issue_args))) or {}
+                if self.nexus_core_url:
+                    _, res = http_json(f"{self.nexus_core_url}/api/role-leases/issue", method="POST", body=issue_args)
+                    res = res or {}
+                else:
+                    res = parse_json(text_of(client.call("role_lease_issue", issue_args))) or {}
                 self.record("lease", "ok", f"issued {res.get('id', '?')} for {label} (ttl={self.ttl}s)")
                 self.lease_id = res.get("id")
         except Exception as e:
-            self.record("lease", "degraded", f"nebula-mcp lease tools unavailable: {type(e).__name__}: {str(e)[:120]}")
+            self.record("lease", "degraded", f"lease unavailable: {type(e).__name__}: {str(e)[:120]}")
 
     # 2b ─ lease precheck (checkpoint-only path) ---------------------------
     def lease_precheck(self) -> None:
@@ -560,7 +581,7 @@ class Boot:
         if self.lease_policy == "skip":
             self.record("lease-precheck", "skipped", "--lease skip")
             return
-        if McpClient is None:
+        if not self.nexus_core_url and McpClient is None:
             # _MCP_IMPORT_ERROR is only bound when the import failed; a stub or
             # patched-out client (tests) leaves the name absent.
             err = globals().get("_MCP_IMPORT_ERROR", "client unavailable")
@@ -568,11 +589,16 @@ class Boot:
                         f"nebula-mcp-client library not importable: {err}")
             return
         try:
-            client = McpClient(NEBULA_MCP)
-            status_args: dict = {"role": self.role, "status": "ACTIVE"}
-            if self.scope != DEFAULT_SCOPE:
-                status_args["scope"] = self.scope
-            data = parse_json(text_of(client.call("role_lease_status", status_args))) or {}
+            if self.nexus_core_url:
+                qs = "?status=ACTIVE" + (f"&scope={urllib.parse.quote(self.scope)}" if self.scope != DEFAULT_SCOPE else "")
+                _, data = http_json(f"{self.nexus_core_url}/api/role-leases/{urllib.parse.quote(self.role)}/status{qs}")
+                data = data or {}
+            else:
+                client = McpClient(NEBULA_MCP)
+                status_args: dict = {"role": self.role, "status": "ACTIVE"}
+                if self.scope != DEFAULT_SCOPE:
+                    status_args["scope"] = self.scope
+                data = parse_json(text_of(client.call("role_lease_status", status_args))) or {}
             items = data.get("items") or []
         except Exception as e:  # noqa: BLE001 — degrade, never fail the turn
             self.record("lease-precheck", "degraded",
@@ -610,13 +636,16 @@ class Boot:
             payload: dict = {"role": self.role, "model": self.model}
             if self.session_id:
                 payload["session_id"] = self.session_id
-            status, body = http_json(f"{TIMECLOCK}/clock-in", method="POST",
-                                     body=payload)
-            # The timeclock answers 200 with {success: true, record: {...}}
-            # (verified live); accept both that shape and the documented
-            # {"status": "ok"} shape.
-            ok = status == 200 and (body.get("success") is True or body.get("status") == "ok")
-            detail = (f"clocked in ({(body.get('record') or {}).get('id', '?')})"
+            tc_url = f"{self.nexus_core_url}/api/timeclock/clock-in" if self.nexus_core_url else f"{TIMECLOCK}/clock-in"
+            status, body = http_json(tc_url, method="POST", body=payload)
+            # Accept fleet timeclock ({success:true, record:{...}}), {status:"ok"},
+            # and nexus-core-boot (201 with {id:..., status:"active"}).
+            ok = status in (200, 201) and (
+                body.get("success") is True
+                or body.get("status") in ("ok", "active")
+            )
+            rec_id = (body.get("record") or {}).get("id") or body.get("id") or "?"
+            detail = (f"clocked in ({rec_id})"
                       if ok else f"unexpected response: HTTP {status} {json.dumps(body)[:100]}")
             self.record("clock-in", "ok" if ok else "degraded", detail)
             # Q2 anchor: the clock-in instant is the session's window.start —
@@ -854,20 +883,25 @@ class Boot:
     def inbox(self) -> None:
         print("== inbox (R17) ==")
         try:
-            client = McpClient(NEBULA_MCP)
-            inbox_args: dict = {"role": self.role, "limit": self.limit}
-            if self.scope != DEFAULT_SCOPE:
-                inbox_args["scope"] = self.scope
-            result = client.call("nebula_get_inbox", inbox_args)
-            data = parse_json(text_of(result)) or {}
+            if self.nexus_core_url:
+                qs = f"?limit={self.limit}"
+                if self.scope != DEFAULT_SCOPE:
+                    qs += f"&scope={urllib.parse.quote(self.scope)}"
+                if self.update_pointer and not self.dry_run:
+                    qs += "&advance=true"
+                _, data = http_json(f"{self.nexus_core_url}/api/inbox/{urllib.parse.quote(self.role)}{qs}")
+                data = data or {}
+            else:
+                client = McpClient(NEBULA_MCP)
+                inbox_args: dict = {"role": self.role, "limit": self.limit}
+                if self.scope != DEFAULT_SCOPE:
+                    inbox_args["scope"] = self.scope
+                result = client.call("nebula_get_inbox", inbox_args)
+                data = parse_json(text_of(result)) or {}
             items = data.get("items") or []
             pointer = data.get("pointer")
             summary = f"{len(items)} new record(s) since {pointer or '(no pointer)'}"
             if len(items) >= self.limit:
-                # Returned count == requested limit means the server may have
-                # hit its cap: there may be more below the fold. The old
-                # default-10 fold once buried an attestation request below a
-                # routine sweep (engineer-ii record 192a829d). Surface it.
                 summary += (f" — possible truncation at limit {self.limit}; "
                             f"re-run with a higher --limit if the list matters")
             self.record("inbox", "ok", summary)
@@ -882,35 +916,40 @@ class Boot:
                 if self.dry_run:
                     self.record("inbox pointer", "skipped", "dry-run: would advance pointer")
                     return
-                newest = max((r.get("createdAt") or 0) for r in items)
-                if newest:
-                    ptr_args: dict = {"role": self.role, "timestamp": iso_of(newest)}
-                    if self.scope != DEFAULT_SCOPE:
-                        ptr_args["scope"] = self.scope
-                    client.call("nebula_set_inbox_pointer", ptr_args)
-                    self.record("inbox pointer", "ok", f"advanced to {iso_of(newest)}")
+                if self.nexus_core_url:
+                    if data.get("advanced"):
+                        self.record("inbox pointer", "ok", f"advanced to {data.get('pointer')}")
+                else:
+                    newest = max((r.get("createdAt") or 0) for r in items)
+                    if newest:
+                        ptr_args: dict = {"role": self.role, "timestamp": iso_of(newest)}
+                        if self.scope != DEFAULT_SCOPE:
+                            ptr_args["scope"] = self.scope
+                        client.call("nebula_set_inbox_pointer", ptr_args)
+                        self.record("inbox pointer", "ok", f"advanced to {iso_of(newest)}")
         except Exception as e:
-            self.record("inbox", "degraded", f"nebula-mcp inbox unavailable: {type(e).__name__}: {str(e)[:120]}")
+            self.record("inbox", "degraded", f"inbox unavailable: {type(e).__name__}: {str(e)[:120]}")
 
     # 5 ─ forum scan -------------------------------------------------------
     def forums(self) -> None:
         print("== forum scan (R13/R16/R18) ==")
         counts = {}
+        forums_base = f"{self.nexus_core_url}/api" if self.nexus_core_url else ASSEMBLY_API
         try:
             for slug, label in (("issues-and-open-questions", "issues"),
                                 ("to-do", "todos")):
-                _, body = http_json(f"{ASSEMBLY_API}/forums/{slug}/threads?pageSize=5")
+                _, body = http_json(f"{forums_base}/forums/{slug}/threads?pageSize=5")
                 items = body.get("items") if isinstance(body, dict) else body
                 items = items or []
                 counts[label] = len(items)
                 for t in items[:3]:
                     print(f"    [{label}] {str(t.get('title', ''))[:90]}")
-            _, cl = http_json(f"{ASSEMBLY_API}/forums/change-log/threads?pageSize=3")
+            _, cl = http_json(f"{forums_base}/forums/change-log/threads?pageSize=3")
             cl_items = cl.get("items") if isinstance(cl, dict) else cl
             self.record("forums", "ok",
                         f"issues={counts.get('issues', 0)} open, todos={counts.get('todos', 0)} open, change-log fetched")
         except Exception as e:
-            self.record("forums", "degraded", f"assembly-srv forums unavailable: {type(e).__name__}: {str(e)[:120]}")
+            self.record("forums", "degraded", f"forums unavailable: {type(e).__name__}: {str(e)[:120]}")
 
     # 5c ─ weekly forum-hygiene sweep (staleness audit, report-only) -------
     def forum_hygiene_step(self) -> None:
@@ -981,9 +1020,13 @@ class Boot:
     def procedures(self) -> None:
         print("== procedure registry ==")
         try:
-            client = McpClient(TACKLE_MCP)
-            result = client.call("memory_get_procedures", {"role": self.role})
-            data = parse_json(text_of(result)) or {}
+            if self.nexus_core_url:
+                _, data = http_json(f"{self.nexus_core_url}/api/memory/procedures/{urllib.parse.quote(self.role)}")
+                data = data or {}
+            else:
+                client = McpClient(TACKLE_MCP)
+                result = client.call("memory_get_procedures", {"role": self.role})
+                data = parse_json(text_of(result)) or {}
             count = data.get("count", 0)
             slugs = [p.get("slug") for p in (data.get("procedures") or [])][:5]
             detail = f"{count} card(s) for role {self.role!r}"
@@ -1296,9 +1339,12 @@ def main(argv: list[str]) -> int:
                          "artifacts, txids — never bare claims)")
     ap.add_argument("--attest-session", metavar="SID",
                     help="optional session_id to stamp on the --attest row")
+    ap.add_argument("--nexus-core-url", default=os.environ.get("NEXUS_CORE_URL"),
+                    help="single-endpoint Gestalt JVM nexus-core base URL (env NEXUS_CORE_URL; "
+                         "uses direct REST without MCP/TS services)")
     args = ap.parse_args(argv)
 
-    if McpClient is None:
+    if not args.nexus_core_url and McpClient is None:
         print(f"ERROR: nebula-mcp-client library not importable: {_MCP_IMPORT_ERROR}", file=sys.stderr)
         return 1
     if args.limit < 1 or args.ttl < 1 or args.budget < 1:
@@ -1319,7 +1365,8 @@ def main(argv: list[str]) -> int:
         hygiene_force=args.hygiene_force,
         hygiene_state_dir=args.hygiene_state_dir,
         scope=args.scope,
-        session_id=args.session_id)
+        session_id=args.session_id,
+        nexus_core_url=args.nexus_core_url)
 
     if args.attest:
         if not args.evidence:
