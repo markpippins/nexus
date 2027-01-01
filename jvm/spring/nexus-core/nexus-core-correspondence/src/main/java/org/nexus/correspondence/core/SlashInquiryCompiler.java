@@ -3,6 +3,8 @@ import org.nexus.correspondence.model.CorrespondenceModels.Inquiry;
 import java.util.*;
 /** NC-05 parser/compiler. Only the declared, typed read grammar can be emitted. */
 public final class SlashInquiryCompiler {
+ private final Map<String,Set<Integer>> acceptedPages = new HashMap<>();
+ public Inquiry compile(String input) { return compile(input, input == null ? "" : input.replaceFirst(".*--peer\\s+([^ ]+).*", "$1")); }
  public Inquiry compile(String input,String peer){
   if(input==null||!input.startsWith("/nexus ")||input.contains(";")||input.contains("&&")||input.contains("command_execute")||input.contains(" restart")||input.contains(" write")) throw new CorrespondenceService.Rejected("UNDECLARED_OR_MUTATING_INQUIRY");
   String[] p=input.trim().split("\\s+"); if(p.length<6||!p[1].equals("specification"))throw new CorrespondenceService.Rejected("UNTYPED_INQUIRY");
@@ -17,7 +19,18 @@ public final class SlashInquiryCompiler {
   if(inquiry==null||reply==null||!Objects.equals(principal,inquiry.expectedRespondent())||!Objects.equals(reply.get("inquiryId"),inquiry.inquiryId())||!Objects.equals(reply.get("requestDigest"),inquiry.requestDigest())) throw new CorrespondenceService.Rejected("INQUIRY_REPLY_REJECTED");
   if(inquiry.expiresAt()!=null&&(now==null?java.time.Instant.now():now).isAfter(inquiry.expiresAt())) throw new CorrespondenceService.Rejected("INQUIRY_EXPIRED");
   if(inquiry.maxBytes()>0&&CanonicalJson.text(reply).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>inquiry.maxBytes()) throw new CorrespondenceService.Rejected("INQUIRY_REPLY_TOO_LARGE");
+  if(!reply.containsKey("contract")||!Objects.equals(reply.get("contract"),inquiry.contract())
+      ||!reply.containsKey("schemaVersion")||!Objects.equals(reply.get("schemaVersion"),inquiry.schemaVersion())
+      ||!reply.containsKey("page")||!(reply.get("page") instanceof Number)
+      ||!reply.containsKey("totalPages")||!(reply.get("totalPages") instanceof Number)
+      ||!reply.containsKey("items")||!(reply.get("items") instanceof List<?>)) throw new CorrespondenceService.Rejected("INQUIRY_REPLY_SCHEMA_INVALID");
+  int page=((Number)reply.get("page")).intValue(), total=((Number)reply.get("totalPages")).intValue();
+  if(page<1||total<1||page>total||page>inquiry.maxPages()||total>inquiry.maxPages()) throw new CorrespondenceService.Rejected("INQUIRY_PAGE_LIMIT_EXCEEDED");
+  Object hops=reply.get("hopsUsed"); if(hops instanceof Number n&&n.intValue()>inquiry.maxHops()) throw new CorrespondenceService.Rejected("INQUIRY_HOP_LIMIT_EXCEEDED");
+  Object incomplete=reply.get("incomplete"); if(Boolean.TRUE.equals(incomplete) && !reply.containsKey("unaccountedPages")) throw new CorrespondenceService.Rejected("INQUIRY_INCOMPLETE_PAGES");
+  if(Boolean.TRUE.equals(incomplete) && ((Number)reply.getOrDefault("unaccountedPages",0)).intValue()<=0) throw new CorrespondenceService.Rejected("INQUIRY_INCOMPLETE_PAGES");
   Object mutations=reply.get("mutations"); if(mutations instanceof Number n&&n.intValue()!=0) throw new CorrespondenceService.Rejected("INQUIRY_MUTATION_REJECTED");
+  String pageKey=inquiry.inquiryId(); synchronized(acceptedPages){var pages=acceptedPages.computeIfAbsent(pageKey,k->new HashSet<>());if(!pages.add(page))throw new CorrespondenceService.Rejected("INQUIRY_DUPLICATE_PAGE");}
   return Map.copyOf(reply);
  }
 }

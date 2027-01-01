@@ -662,6 +662,7 @@ export interface StoredSpecPackage {
   automaticAdoptions: 0;
   executionEffects: 0;
   originalBytesSha256: string;
+  manifestItems?: PackageManifestItem[];
 }
 
 export interface SpecPackageStore {
@@ -751,6 +752,7 @@ export class SpecPackageExchange {
         automaticAdoptions: 0,
         executionEffects: 0,
         originalBytesSha256,
+        manifestItems: pkg.items,
       };
       this.packages.set(pkg.packageId, quarantined);
       this.persist();
@@ -809,6 +811,7 @@ export class SpecPackageExchange {
       automaticAdoptions: 0,
       executionEffects: 0,
       originalBytesSha256,
+      manifestItems: pkg.items,
     };
     this.packages.set(pkg.packageId, stored);
     this.persist();
@@ -831,6 +834,30 @@ export class SpecPackageExchange {
   getPackage(packageId: string): StoredSpecPackage | undefined {
     const p = this.packages.get(packageId);
     return p ? { ...p } : undefined;
+  }
+
+  supplement(packageId: string, items: PackageManifestItem[]): StoredSpecPackage {
+    const pkg = this.packages.get(packageId);
+    if (!pkg || !Array.isArray(items) || items.length === 0) throw new Error('Unknown package or empty supplement');
+    const merged = new Map((pkg.manifestItems ?? []).map((i) => [i.stableId, i]));
+    for (const item of items) {
+      if (item.payload == null || sha256Hex(canonicalizeJson(item.payload)) !== item.sha256.replace(/^sha256:/, '')) {
+        throw new Error('Invalid supplement payload');
+      }
+      merged.set(item.stableId, item);
+    }
+    const all = [...merged.values()];
+    const present = new Set(all.filter((i) => !i.withheld).map((i) => i.stableId));
+    let verifiedItems = 0; let unresolvedRequired = 0; let rulingAccounted = false;
+    for (const item of all) {
+      const valid = !item.withheld && item.payload != null && sha256Hex(canonicalizeJson(item.payload)) === item.sha256.replace(/^sha256:/, '') && !(item.dependsOn ?? []).some((d) => !present.has(d));
+      if (item.kind === 'governing_decision' && valid) rulingAccounted = true;
+      if (item.required) valid ? verifiedItems++ : unresolvedRequired++;
+    }
+    const updated = { ...pkg, requiredItems: all.filter((i) => i.required).length, verifiedItems, unresolvedRequired,
+      rulingAccounted, state: unresolvedRequired === 0 && rulingAccounted ? 'understood' : 'incomplete',
+      localAdoptionStatus: 'pending' as const, manifestItems: all };
+    this.packages.set(packageId, updated); this.persist(); return { ...updated };
   }
 }
 

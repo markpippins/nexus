@@ -15,7 +15,9 @@ public class CorrespondenceController {
  @GetMapping("/receipts/{id}") public Receipt receipt(@RequestHeader("x-correspondence-origin") String origin,@PathVariable String id){return service.receipt(id,origin);}
  @PostMapping("/packages") public PackageReceipt pkg(@RequestHeader("x-correspondence-origin") String origin,@RequestBody PackageRequest p){return service.ingest(p,origin);}
  @PostMapping("/packages/{id}/adoption") public PackageReceipt adoption(@RequestHeader("x-correspondence-origin") String origin,@PathVariable String id,@RequestParam boolean accepted){return service.adopt(origin,id,accepted);}
- @PostMapping("/packages/{id}/supplements") public PackageReceipt supplement(@RequestHeader("x-correspondence-origin") String origin,@PathVariable String id,@RequestBody Map<String,Object> ignored){return service.supplement(origin,id);}
+ @PostMapping("/packages/{id}/supplements") public PackageReceipt supplement(@RequestHeader("x-correspondence-origin") String origin,@PathVariable String id,@RequestBody Map<String,Object> body){
+   PackageRequest p=org.nexus.correspondence.core.CanonicalJson.MAPPER.convertValue(body,PackageRequest.class); return service.supplement(origin,id,p);
+ }
  @PostMapping("/compatibility/assess") public CompatibilityResult compatibility(@RequestBody CompatibilityRequest q){return service.compare(q);}
  @PostMapping("/referrals") public Finding referral(@RequestBody ReferralRequest r){return service.refer(r);}
  @GetMapping("/discovery") public List<CapabilityRegistry.Capability> discovery(@RequestHeader("x-correspondence-origin") String origin,@RequestParam String audience,@RequestParam(required=false) String revisions){

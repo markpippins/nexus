@@ -22,10 +22,18 @@ public final class CorrespondenceModels {
     }
     public record Assessment(String assessmentId, String claimId, String proposition, Disposition verdict,
                              int independentSupporting, int independentContrary, int echoesIgnored,
-                             int outOfFrame, int unreadable, List<String> reasons) {}
+                             int outOfFrame, int unreadable, List<String> reasons,
+                             Instant validAt, Instant recordedCutoff, List<Assessment> history) {
+        public Assessment(String assessmentId, String claimId, String proposition, Disposition verdict,
+                          int independentSupporting, int independentContrary, int echoesIgnored,
+                          int outOfFrame, int unreadable, List<String> reasons) {
+            this(assessmentId, claimId, proposition, verdict, independentSupporting, independentContrary,
+                    echoesIgnored, outOfFrame, unreadable, reasons, Instant.now(), Instant.now(), List.of());
+        }
+    }
     public record ManifestItem(String sourceInstance, String stableId, String kind, int revision,
                                String canonicalizationVersion, String sha256, boolean required,
-                               List<String> dependsOn, Boolean withheld, Map<String,Object> payload) {}
+                               List<String> dependsOn, Boolean withheld, Map<String,?> payload) {}
     public record PackageRequest(String packageId, String sourceInstance, String asOfCutoff,
                                  String canonicalizationVersion, String sourceDigest, List<ManifestItem> items) {}
     public record PackageReceipt(String packageId, String sourceInstance, String packageDigest, String sourceDigest,
@@ -41,7 +49,7 @@ public final class CorrespondenceModels {
                     String providerTech, boolean independentEvidence, String evidenceCapturedAt,
                     List<Observation> observations) {
             this(peerId, storeId, artifactDigest, governingDecisionIds, blockedByDirection, temporalConvention,
-                    mappingAccepted, providerTech, independentEvidence, evidenceCapturedAt, observations, true);
+                    mappingAccepted, providerTech, independentEvidence, evidenceCapturedAt, observations, false);
         }
     }
     public record CompatibilityRequest(Peer peerA, Peer peerB, List<String> expectedCaseIds,
@@ -60,7 +68,17 @@ public final class CorrespondenceModels {
                                   String embeddedActionDemand, Boolean retransmittedFromOrigin) {}
     public record Finding(String findingId, String findingKey, String classification, int occurrenceCount,
                           List<String> sourceLineage, boolean sourceLineageKept, int automaticJobs,
-                          int automaticWork, int grantChanges, int echoAmplification, int unsupportedClosures) {}
+                          int automaticWork, int grantChanges, int echoAmplification, int unsupportedClosures,
+                          List<String> occurrences, List<String> reassessments, boolean closed,
+                          String closedBy, String closureEvidence) {
+        public Finding(String findingId, String findingKey, String classification, int occurrenceCount,
+                       List<String> sourceLineage, boolean sourceLineageKept, int automaticJobs,
+                       int automaticWork, int grantChanges, int echoAmplification, int unsupportedClosures) {
+            this(findingId, findingKey, classification, occurrenceCount, sourceLineage, sourceLineageKept,
+                    automaticJobs, automaticWork, grantChanges, echoAmplification, unsupportedClosures,
+                    List.of(), List.of(), false, null, null);
+        }
+    }
     public record Inquiry(String inquiryId, String expectedRespondent, String contract, String schemaVersion,
                           Map<String,Object> args, List<String> projection, String requestDigest,
                           Instant expiresAt, int maxBytes, int maxPages, int maxHops, String policyVersion,

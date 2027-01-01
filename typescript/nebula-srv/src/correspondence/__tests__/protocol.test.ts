@@ -350,6 +350,22 @@ describe('NC-06: Specification + as-of governing decisions package exchange', ()
     expect(declined.localAdoptionStatus).toBe('declined');
     expect(declined.originalBytesSha256).toBe(origSha);
   });
+
+  it('supplements incomplete packages, keeps adoption pending, and persists across restart', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nc06-supplement-')), 'packages.json');
+    const first = new SpecPackageExchange(['iridium'], { storePath: file });
+    const payload = { id: '62478d1e-2d49-4a70-98d1-88409d477216' };
+    const item = { sourceInstance: 'iridium', stableId: 'decision', kind: 'governing_decision' as const, revision: 1, canonicalizationVersion: 'c14n-v1', sha256: sha256Hex(canonicalizeJson(payload)), required: true, payload };
+    const withheld = { ...item, stableId: 'spec', kind: 'specification' as const, payload: null as any, sha256: sha256Hex('{}'), withheld: true };
+    const items = [item, withheld]; const cutoff = '2026-12-31T18:00:00Z';
+    const pkg = { packageId: 'supplement-package', sourceInstance: 'iridium', asOfCutoff: cutoff, canonicalizationVersion: 'c14n-v1', sourceDigest: computeSpecPackageDigest(items, cutoff), items };
+    const before = first.ingest(pkg, 'iridium').receipt!;
+    const completed = first.supplement(pkg.packageId, [{ ...withheld, payload: { key: 'GS-05' }, sha256: sha256Hex(canonicalizeJson({ key: 'GS-05' })), withheld: false }]);
+    expect(completed.state).toBe('understood');
+    expect(completed.localAdoptionStatus).toBe('pending');
+    expect(completed.packageDigest).toBe(before.packageDigest);
+    expect(new SpecPackageExchange(['iridium'], { storePath: file }).getPackage(pkg.packageId)?.state).toBe('understood');
+  });
 });
 
 describe('NC-07: Semantic compatibility vs implementation conformance', () => {
