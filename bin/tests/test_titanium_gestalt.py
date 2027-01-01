@@ -322,3 +322,23 @@ def test_bound_job_deadline_cancels_only_registered_attempt():
     assert run(lane, crash)["status"] == "deferred"
     assert interrupted == ["/jobs/" + next(iter(harness.jobs)) + "/interrupt"]
     assert len(harness.jobs) == 1
+
+
+@pytest.mark.parametrize("change", ["retag", "rewrite"])
+def test_invalidated_receipt_retains_original_obligation(change):
+    lane, harness = Lane(), Harness()
+    original, tags, body = lane.reports[0]
+    assert run(lane, harness)["status"] == "finished"
+    # Enough fresh budget to dispatch again if ownership was lost.
+    lane.budget = {"planner": 2, "reviewer": 1}
+    retry = Harness()
+    lane.reports = [(original, ["obligation:2"], body) if change == "retag"
+                    else (original, tags, "changed")]
+    assert run(lane, retry)["status"] == "invalid"
+    # The original may even have left the inbox. The journal still owns it.
+    lane.reports = [("copy", tags, body), ("different", tags, "changed")]
+    assert run(lane, retry, "report")["status"] == "duplicate"
+    assert run(lane, retry)["status"] == "conflict"
+    assert run(lane, retry)["status"] == "empty"
+    assert not retry.jobs
+    assert lane.budget == {"planner": 2, "reviewer": 1}

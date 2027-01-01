@@ -177,10 +177,15 @@ def parse(stage, stdout):
 
 
 def select_report(reports, journal):
-    # Persist a receipt cursor for every duplicate and conflict as well.
-    known = {e["report_id"]: e for e in journal if "report_id" in e}
-    obligations = {e["obligation"]: e for e in known.values()
-                   if e["status"] not in ("duplicate", "conflict", "invalid")}
+    # Resume only the latest receipt state. A later invalidation must never
+    # release the original obligation, even if the receipt leaves the inbox.
+    known, obligations = {}, {}
+    for event in journal:
+        if "report_id" not in event:
+            continue
+        known[event["report_id"]] = event
+        if event["status"] not in ("duplicate", "conflict", "invalid"):
+            obligations.setdefault(event["obligation"], event)
     for ident, tags, body in reports:
         keys = [s for s in tags if re.fullmatch(r"obligation:[\w.-]{1,100}", s)]
         digest = hashlib.sha256((body or "").encode()).hexdigest()
