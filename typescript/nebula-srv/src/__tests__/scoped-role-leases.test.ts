@@ -33,6 +33,7 @@ class FakeLeasePool {
   leases: LeaseRow[] = [];
   preV247 = false;
   nextId = 1;
+  lostRace = false;
 
   async connect() {
     return {
@@ -71,6 +72,7 @@ class FakeLeasePool {
 
     // INSERT INTO tackle.role_leases ...
     if (/^INSERT INTO tackle\.role_leases/i.test(trimmed)) {
+      if (this.lostRace && /ON CONFLICT DO NOTHING/i.test(trimmed)) return { rows: [] };
       const hasScope = /holder_session_id/i.test(trimmed);
       const id = `lease-${this.nextId++}`;
       const nowIso = new Date().toISOString();
@@ -109,6 +111,16 @@ class FakeLeasePool {
           };
       this.leases.push(row);
       return { rows: [row] };
+    }
+
+    if (/^SELECT \* FROM tackle\.role_leases WHERE id/i.test(trimmed)) {
+      return { rows: this.leases.filter((l) => l.id === params[0]) };
+    }
+    if (/^UPDATE tackle\.role_leases\s+SET window_end/i.test(trimmed)) {
+      const lease = this.leases.find((l) => l.id === params[2]);
+      if (!lease) return { rows: [] };
+      lease.budget_units = params[1] ?? lease.budget_units;
+      return { rows: [lease] };
     }
 
     // GET /api/role-leases list
@@ -278,6 +290,33 @@ describe('V247 scoped role leases routes', () => {
     expect(consumeRes.status).toBe(200);
     expect(pool.leases.find((l) => l.scope === 'gestalt')!.consumed_units).toBe(1);
     expect(pool.leases.find((l) => l.scope === 'rust')!.consumed_units).toBe(0);
+  });
+
+  const post = (path: string, params: Record<string, unknown>) =>
+    fetch(`${base}/role-leases/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+
+  it('isolates default status and consumption, and renews only the requested id', async () => {
+    const role = 'planner';
+    const scoped = await (await post('issue', { role, scope: 'gestalt', budgetUnits: 2 })).json() as LeaseRow;
+    expect((await post('consume', { role })).status).toBe(404);
+    expect(await (await fetch(`${base}/role-leases/planner/status`)).json()).toMatchObject({ state: 'NEVER_LEASED' });
+    expect((await post('issue', { role, budgetUnits: 5 })).status).toBe(201);
+    expect((await post('consume', { role, scope: ' ' })).status).toBe(200);
+    expect((await post(`${scoped.id}/renew`, { budgetUnits: 7 })).status).toBe(200);
+    expect(pool.leases).toMatchObject([
+      { scope: 'gestalt', consumed_units: 0, budget_units: 7 },
+      { scope: 'default', consumed_units: 1, budget_units: 5 },
+    ]);
+  });
+
+  it('reports a duplicate issued between preflight and insert as a conflict', async () => {
+    pool.lostRace = true;
+    expect((await post('issue', { role: 'planner', scope: 'gestalt' })).status).toBe(409);
+    expect(pool.leases).toHaveLength(0);
   });
 
   it('accepts channel=workrequest for Track 4 worker pools', async () => {

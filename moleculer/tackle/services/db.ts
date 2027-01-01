@@ -1,7 +1,7 @@
 import { Pool, PoolClient, types } from "pg";
 import { readFileSync } from "fs";
 import path from "path";
-import { seedMemoryProcedures, loadCanonicalRoleMemoryShape } from "../vendor/tackle-seeds/index.js";
+import { seedMemoryProcedures, loadCanonicalRoleMemoryShape, ROLE_LEASE_STARTUP_SQL } from "../vendor/tackle-seeds/index.js";
 import { withoutPrimaryBundle } from "./resolved-fallbacks.js";
 import { validateAIConfigSnapshot } from "./ai-config-validation.js";
 
@@ -292,57 +292,7 @@ async function createSchema(
   // tackle-seeds — DO NOT restate the DDL inline (parity test enforces).
   await exec(loadCanonicalRoleMemoryShape(TACKLE_SCHEMA));
 
-  // role_leases — session-level role leases (RoleLeases / plan 1286):
-  // a bounded window + budget under which a role on a given channel may
-  // consume work. Mirrors execution.leases (per-request) but scoped to a
-  // role/session. One ACTIVE lease per role at a time.
-  await exec(`
-    CREATE TABLE IF NOT EXISTS ${TACKLE_SCHEMA}.role_leases (
-      id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      role            TEXT NOT NULL,
-      channel         TEXT NOT NULL DEFAULT 'interactive'
-                      CHECK (channel IN ('interactive','opencode','ollama','unknown')),
-      model           TEXT,
-      window_start    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      window_end      TIMESTAMPTZ NOT NULL,
-      budget_units    INTEGER,
-      consumed_units  INTEGER NOT NULL DEFAULT 0,
-      status          TEXT NOT NULL DEFAULT 'ACTIVE'
-                      CHECK (status IN ('ACTIVE','EXPIRED','RELEASED')),
-      acquired_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      expires_at      TIMESTAMPTZ NOT NULL,
-      released_at     TIMESTAMPTZ,
-      release_reason  TEXT
-                      CHECK (release_reason IN ('revoked','exhausted','expired')),
-      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-
-  // D-2026-08-16-008 (R4): release_reason — additive, non-destructive.
-  // Idempotent for tables created before the column existed.
-  await exec(`
-    ALTER TABLE ${TACKLE_SCHEMA}.role_leases
-      ADD COLUMN IF NOT EXISTS release_reason TEXT
-      CHECK (release_reason IN ('revoked','exhausted','expired'))
-  `);
-
-  // D-2026-08-16-007 (R1): ACTIVE uniqueness is per (role, channel) — a role
-  // may hold one ACTIVE lease per channel concurrently. Drop the old
-  // per-role index and recreate it on (role, channel). Additive/reversible;
-  // no data migration required.
-  await exec(`
-    DROP INDEX IF EXISTS ${TACKLE_SCHEMA}.idx_role_leases_active_per_role
-  `);
-  await exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_role_leases_active_per_role_channel
-      ON ${TACKLE_SCHEMA}.role_leases (role, channel)
-      WHERE status = 'ACTIVE'
-  `);
-  await exec(`
-    CREATE INDEX IF NOT EXISTS idx_role_leases_status
-      ON ${TACKLE_SCHEMA}.role_leases (status, expires_at)
-  `);
+  await exec(ROLE_LEASE_STARTUP_SQL);
 
   // ── Add FK constraints to roles(name) (idempotent for existing tables) ──
   await exec(`
