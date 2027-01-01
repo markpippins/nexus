@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh Titanium procedure indexes from PostgreSQL
+After=gestalt-role-memory.service
+Requisite=gestalt-role-memory.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl -fsS --noproxy '*' --max-time 25 -X POST http://127.0.0.1:3500/refresh
