@@ -712,7 +712,11 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
 
   it('loads enrolled peers and capabilities from NEXUS_CORRESPONDENCE_PEERS_CONFIG and fails closed when missing', async () => {
     const emptyReg = new PeerDiscoveryRegistry();
-    expect(loadCorrespondencePeersConfig('/nonexistent/peers.json', emptyReg)).toEqual({ peersLoaded: 0, capabilitiesLoaded: 0 });
+    expect(loadCorrespondencePeersConfig('/nonexistent/peers.json', emptyReg)).toEqual({
+      peersLoaded: 0,
+      capabilitiesLoaded: 0,
+      opportunitiesLoaded: 0,
+    });
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc04-cfg-'));
     const cfgPath = path.join(tmpDir, 'peers.json');
@@ -790,6 +794,442 @@ describe('Correspondence HTTP route wiring (NC-01..NC-08)', () => {
       } else {
         process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG = prevCfg;
       }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('NC-04: Role opportunity advertisement & visiting-lease admission evaluation', () => {
+  const DOCTRINE_SHA = 'a'.repeat(64);
+  const NOW = '2027-01-01T12:00:00Z';
+
+  function buildRegistry(): PeerDiscoveryRegistry {
+    const reg = new PeerDiscoveryRegistry();
+    reg.registerOpportunity({
+      opportunityId: 'opp-planner-gestalt',
+      role: 'planner',
+      scope: 'gestalt',
+      channel: 'workrequest',
+      requiredDoctrineDigest: DOCTRINE_SHA,
+      maxTtlSeconds: 7200,
+      maxBudgetUnits: 500,
+      classification: 'internal',
+      locallyVerified: true,
+      verifiedAt: '2027-01-01T11:50:00Z',
+      disclosable: true,
+      authorizedPeers: ['peer:titanium'],
+      internalEndpoint: 'https://internal.example.test:5432/private',
+      internalCredentials: 'opaque-marker-value',
+      internalRoleAssignments: ['planner@iridium'],
+      privateMemberCount: 7,
+    });
+    reg.registerOpportunity({
+      opportunityId: 'opp-restricted-dba',
+      role: 'dba',
+      scope: 'migrations',
+      channel: 'interactive',
+      requiredDoctrineDigest: 'b'.repeat(64),
+      maxTtlSeconds: 3600,
+      maxBudgetUnits: 200,
+      classification: 'restricted',
+      locallyVerified: true,
+      verifiedAt: '2027-01-01T11:50:00Z',
+      disclosable: true,
+      authorizedPeers: ['peer:titanium'],
+    });
+    reg.registerOpportunity({
+      opportunityId: 'opp-hidden',
+      role: 'planner',
+      scope: 'secret-scope',
+      channel: 'workrequest',
+      requiredDoctrineDigest: DOCTRINE_SHA,
+      maxTtlSeconds: 3600,
+      maxBudgetUnits: 100,
+      classification: 'public',
+      locallyVerified: true,
+      verifiedAt: '2027-01-01T11:50:00Z',
+      disclosable: false,
+      authorizedPeers: ['peer:titanium'],
+    });
+    reg.registerOpportunity({
+      opportunityId: 'opp-illegal-default',
+      role: 'planner',
+      scope: 'default',
+      channel: 'workrequest',
+      requiredDoctrineDigest: DOCTRINE_SHA,
+      maxTtlSeconds: 3600,
+      maxBudgetUnits: 100,
+      classification: 'public',
+      locallyVerified: true,
+      verifiedAt: '2027-01-01T11:50:00Z',
+      disclosable: true,
+      authorizedPeers: ['peer:titanium'],
+    });
+
+    reg.enrollPeer({
+      peerInstanceId: 'peer:titanium',
+      audience: 'nexus-iridium',
+      allowedOperations: ['read_spec'],
+      artifactNamespaces: ['gestalt'],
+      approvedFields: { 'specification.read': ['key', 'title'] },
+      classificationCeiling: 'internal',
+      supportedRevisions: ['1.0'],
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2028-01-01T00:00:00Z',
+      quotaPerHour: 100,
+      revoked: false,
+      policyVersion: 'pol-1',
+      evidenceFreshnessMaxAgeMs: 3600_000,
+      exportPolicy: 'allow_offline_package',
+      allowedRoles: ['planner', 'dba'],
+      allowedScopes: ['gestalt', 'migrations'],
+    });
+
+    // Peer with NO opportunity authorization (fails closed -> zero opportunities)
+    reg.enrollPeer({
+      peerInstanceId: 'peer:no-mobility',
+      audience: 'nexus-iridium',
+      allowedOperations: ['read_spec'],
+      artifactNamespaces: ['gestalt'],
+      approvedFields: { 'specification.read': ['key'] },
+      classificationCeiling: 'confidential',
+      supportedRevisions: ['1.0'],
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2028-01-01T00:00:00Z',
+      quotaPerHour: 100,
+      revoked: false,
+      policyVersion: 'pol-1',
+      evidenceFreshnessMaxAgeMs: 3600_000,
+      exportPolicy: 'online_only',
+    });
+
+    return reg;
+  }
+
+  it('filters opportunities through PeerBinding, fails closed without authorization, leaks zero internals, and withholds on revocation or policy change', () => {
+    const reg = buildRegistry();
+
+    const d1 = reg.discover({
+      authenticatedPeerId: 'peer:titanium',
+      audience: 'nexus-iridium',
+      requestedRevisions: ['1.0'],
+      nowIso: NOW,
+    });
+    expect(d1.ok).toBe(true);
+    expect(d1.response!.opportunities).toEqual([
+      {
+        opportunityId: 'opp-planner-gestalt',
+        role: 'planner',
+        scope: 'gestalt',
+        channel: 'workrequest',
+        requiredDoctrineDigest: DOCTRINE_SHA,
+        maxTtlSeconds: 7200,
+        maxBudgetUnits: 500,
+        classification: 'internal',
+        verificationState: 'locally_verified',
+      },
+    ]);
+    const serialized = JSON.stringify(d1.response);
+    expect(serialized).not.toContain('internalEndpoint');
+    expect(serialized).not.toContain('internalCredentials');
+    expect(serialized).not.toContain('opaque-marker-value');
+    expect(serialized).not.toContain('internalRoleAssignments');
+    expect(serialized).not.toContain('privateMemberCount');
+    expect(serialized).not.toContain('opp-restricted-dba');
+    expect(serialized).not.toContain('opp-hidden');
+    expect(serialized).not.toContain('opp-illegal-default');
+
+    // Peer without opportunity authorization fails closed (zero opportunities)
+    const dNoMob = reg.discover({
+      authenticatedPeerId: 'peer:no-mobility',
+      audience: 'nexus-iridium',
+      requestedRevisions: ['1.0'],
+      nowIso: NOW,
+    });
+    expect(dNoMob.ok).toBe(true);
+    expect(dNoMob.response!.opportunities).toEqual([]);
+
+    // Release-time policy version change withholds opportunities with opaque 403
+    const dChanged = reg.discover({
+      authenticatedPeerId: 'peer:titanium',
+      audience: 'nexus-iridium',
+      requestedRevisions: ['1.0'],
+      nowIso: NOW,
+      beforeReleaseHook: () => reg.updatePeerPolicy('peer:titanium', { policyVersion: 'pol-2' }),
+    });
+    expect(dChanged.status).toBe(403);
+    expect(dChanged.code).toBe('POLICY_CHANGED_AT_RELEASE');
+    expect(dChanged.response).toBeUndefined();
+
+    // Revocation withholds opportunities with opaque 403
+    reg.revokePeer('peer:titanium');
+    const dRevoked = reg.discover({
+      authenticatedPeerId: 'peer:titanium',
+      audience: 'nexus-iridium',
+      requestedRevisions: ['1.0'],
+      nowIso: NOW,
+    });
+    expect(dRevoked.status).toBe(403);
+    expect(dRevoked.error).toBe('Access denied');
+  });
+
+  it('evaluates visiting-lease admissions deterministically with zero ambient access or automatic work', () => {
+    const reg = buildRegistry();
+    const baseReq = {
+      originInstanceId: 'peer:titanium',
+      homeLeaseRef: 'lease-titanium-001',
+      role: 'planner',
+      requestedScope: 'gestalt',
+      channel: 'workrequest',
+      ttlSeconds: 3600,
+      budgetUnits: 250,
+      presentedDoctrineDigest: DOCTRINE_SHA,
+    };
+
+    // Valid admission -> 200 non-commissioning verdict
+    const ok = reg.evaluateVisitingAdmission({ authenticatedPeerId: 'peer:titanium', request: baseReq, nowIso: NOW });
+    expect(ok.status).toBe(200);
+    expect(ok.verdict).toEqual({
+      verdict: 'admitted',
+      reason: 'ADMITTED',
+      ambientAccessGranted: false,
+      automaticWorkCommissioned: 0,
+      opportunityId: 'opp-planner-gestalt',
+    });
+
+    // Missing header -> 401
+    expect(reg.evaluateVisitingAdmission({ authenticatedPeerId: '', request: baseReq, nowIso: NOW }).status).toBe(401);
+
+    // Unenrolled peer -> 403
+    expect(
+      reg.evaluateVisitingAdmission({
+        authenticatedPeerId: 'peer:unknown',
+        request: { ...baseReq, originInstanceId: 'peer:unknown' },
+        nowIso: NOW,
+      }).status,
+    ).toBe(403);
+
+    // Origin mismatch -> 403
+    expect(
+      reg.evaluateVisitingAdmission({
+        authenticatedPeerId: 'peer:titanium',
+        request: { ...baseReq, originInstanceId: 'peer:spoof' },
+        nowIso: NOW,
+      }).status,
+    ).toBe(403);
+
+    // Expired binding -> 403
+    expect(
+      reg.evaluateVisitingAdmission({
+        authenticatedPeerId: 'peer:titanium',
+        request: baseReq,
+        nowIso: '2029-01-01T00:00:00Z',
+      }).status,
+    ).toBe(403);
+
+    // Default scope -> 409 DEFAULT_SCOPE_FORBIDDEN
+    const defScope = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: { ...baseReq, requestedScope: 'default' },
+      nowIso: NOW,
+    });
+    expect(defScope.status).toBe(409);
+    expect(defScope.verdict).toEqual({
+      verdict: 'denied',
+      reason: 'DEFAULT_SCOPE_FORBIDDEN',
+      ambientAccessGranted: false,
+      automaticWorkCommissioned: 0,
+    });
+
+    // Unadvertised opportunity -> 409 OPPORTUNITY_NOT_ADVERTISED
+    const unadv = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: { ...baseReq, role: 'engineer' },
+      nowIso: NOW,
+    });
+    expect(unadv.status).toBe(409);
+    expect(unadv.verdict?.reason).toBe('OPPORTUNITY_NOT_ADVERTISED');
+
+    // TTL ceiling exceeded -> 409 TTL_EXCEEDS_CEILING
+    const ttlBad = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: { ...baseReq, ttlSeconds: 99999 },
+      nowIso: NOW,
+    });
+    expect(ttlBad.status).toBe(409);
+    expect(ttlBad.verdict?.reason).toBe('TTL_EXCEEDS_CEILING');
+    expect(ttlBad.verdict?.opportunityId).toBe('opp-planner-gestalt');
+
+    // Budget ceiling exceeded -> 409 BUDGET_EXCEEDS_CEILING
+    const budgetBad = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: { ...baseReq, budgetUnits: 9999 },
+      nowIso: NOW,
+    });
+    expect(budgetBad.status).toBe(409);
+    expect(budgetBad.verdict?.reason).toBe('BUDGET_EXCEEDS_CEILING');
+
+    // Doctrine digest mismatch -> 409 DOCTRINE_DIGEST_MISMATCH
+    const digestBad = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: { ...baseReq, presentedDoctrineDigest: 'f'.repeat(64) },
+      nowIso: NOW,
+    });
+    expect(digestBad.status).toBe(409);
+    expect(digestBad.verdict).toEqual({
+      verdict: 'denied',
+      reason: 'DOCTRINE_DIGEST_MISMATCH',
+      ambientAccessGranted: false,
+      automaticWorkCommissioned: 0,
+      opportunityId: 'opp-planner-gestalt',
+    });
+
+    // Policy changed mid-flight -> 403
+    const changed = reg.evaluateVisitingAdmission({
+      authenticatedPeerId: 'peer:titanium',
+      request: baseReq,
+      nowIso: NOW,
+      beforeReleaseHook: () => reg.updatePeerPolicy('peer:titanium', { policyVersion: 'pol-9' }),
+    });
+    expect(changed.status).toBe(403);
+    expect(changed.code).toBe('POLICY_CHANGED_AT_RELEASE');
+  });
+
+  it('wires GET /api/correspondence/discovery opportunities and POST /api/correspondence/admissions/evaluate over HTTP', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc04-mobility-http-'));
+    const cfgPath = path.join(tmpDir, 'peers.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        peers: [
+          {
+            peerInstanceId: 'nexus-titanium',
+            audience: 'nexus-iridium',
+            allowedOperations: ['read_spec'],
+            artifactNamespaces: ['gestalt'],
+            approvedFields: { 'specification.read': ['key', 'title'] },
+            classificationCeiling: 'internal',
+            supportedRevisions: ['1.0'],
+            validFrom: '2026-01-01T00:00:00Z',
+            validUntil: '2028-01-01T00:00:00Z',
+            quotaPerHour: 100,
+            revoked: false,
+            policyVersion: 'pol-mob-1',
+            evidenceFreshnessMaxAgeMs: 86400_000,
+            exportPolicy: 'allow_offline_package',
+            allowedRoles: ['planner'],
+            allowedScopes: ['gestalt'],
+          },
+        ],
+        opportunities: [
+          {
+            opportunityId: 'opp-http-1',
+            role: 'planner',
+            scope: 'gestalt',
+            channel: 'workrequest',
+            requiredDoctrineDigest: DOCTRINE_SHA,
+            maxTtlSeconds: 3600,
+            maxBudgetUnits: 300,
+            classification: 'internal',
+            locallyVerified: true,
+            verifiedAt: new Date().toISOString(),
+            disclosable: true,
+            authorizedPeers: ['nexus-titanium'],
+            internalEndpoint: 'https://internal.example.test:5432',
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+
+    const prevCfg = process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG;
+    process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG = cfgPath;
+    const app = express();
+    app.disable('x-powered-by');
+    app.use(express.json());
+    app.use('/api', createRoutes({ query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release: () => undefined }) } as any));
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const disc = await localJsonRequest(
+        port,
+        'GET',
+        '/api/correspondence/discovery?audience=nexus-iridium&revisions=1.0',
+        { 'x-correspondence-origin': 'nexus-titanium' },
+      );
+      expect(disc.status).toBe(200);
+      expect((disc.body.opportunities as Array<{ opportunityId: string }>)).toHaveLength(1);
+      expect((disc.body.opportunities as Array<{ opportunityId: string }>)[0].opportunityId).toBe('opp-http-1');
+      expect(JSON.stringify(disc.body)).not.toContain('internalEndpoint');
+
+      const admit = await localJsonRequest(
+        port,
+        'POST',
+        '/api/correspondence/admissions/evaluate',
+        { 'x-correspondence-origin': 'nexus-titanium' },
+        {
+          originInstanceId: 'nexus-titanium',
+          homeLeaseRef: 'lease-ti-99',
+          role: 'planner',
+          requestedScope: 'gestalt',
+          channel: 'workrequest',
+          ttlSeconds: 1800,
+          budgetUnits: 150,
+          presentedDoctrineDigest: DOCTRINE_SHA,
+        },
+      );
+      expect(admit.status).toBe(200);
+      expect(admit.body).toEqual({
+        verdict: 'admitted',
+        reason: 'ADMITTED',
+        ambientAccessGranted: false,
+        automaticWorkCommissioned: 0,
+        opportunityId: 'opp-http-1',
+      });
+
+      const defaultDenied = await localJsonRequest(
+        port,
+        'POST',
+        '/api/correspondence/admissions/evaluate',
+        { 'x-correspondence-origin': 'nexus-titanium' },
+        {
+          originInstanceId: 'nexus-titanium',
+          homeLeaseRef: 'lease-ti-99',
+          role: 'planner',
+          requestedScope: 'default',
+          channel: 'workrequest',
+          ttlSeconds: 1800,
+          budgetUnits: 150,
+          presentedDoctrineDigest: DOCTRINE_SHA,
+        },
+      );
+      expect(defaultDenied.status).toBe(409);
+      expect(defaultDenied.body.reason).toBe('DEFAULT_SCOPE_FORBIDDEN');
+
+      const spoofDenied = await localJsonRequest(
+        port,
+        'POST',
+        '/api/correspondence/admissions/evaluate',
+        { 'x-correspondence-origin': 'nexus-titanium' },
+        {
+          originInstanceId: 'nexus-evil',
+          homeLeaseRef: 'lease-ti-99',
+          role: 'planner',
+          requestedScope: 'gestalt',
+          channel: 'workrequest',
+          ttlSeconds: 1800,
+          budgetUnits: 150,
+          presentedDoctrineDigest: DOCTRINE_SHA,
+        },
+      );
+      expect(spoofDenied.status).toBe(403);
+    } finally {
+      if (prevCfg === undefined) delete process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG;
+      else process.env.NEXUS_CORRESPONDENCE_PEERS_CONFIG = prevCfg;
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

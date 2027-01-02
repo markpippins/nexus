@@ -90,4 +90,18 @@ public final class CorrespondenceModels {
                     null, 256 * 1024, 10, 2, "v1", rawDispatches, mutations);
         }
     }
+    public record PublishedContractSummary(String contractName, String version, List<String> approvedFields,
+                                           int maxPageSize, String verificationState) {}
+    public record RoleOpportunitySummary(String opportunityId, String role, String scope, String channel,
+                                         String requiredDoctrineDigest, int maxTtlSeconds, int maxBudgetUnits,
+                                         String classification, String verificationState) {}
+    public record PeerDiscoveryResponse(String peerInstanceId, String audience, String policyVersion,
+                                        String negotiatedRevision, List<PublishedContractSummary> contracts,
+                                        List<RoleOpportunitySummary> opportunities, boolean claimsAutoTrusted,
+                                        boolean directDotsAdvertised, boolean ambientAccessGranted) {}
+    public record VisitingAdmissionRequest(String originInstanceId, String homeLeaseRef, String role,
+                                           String requestedScope, String channel, int ttlSeconds,
+                                           int budgetUnits, String presentedDoctrineDigest) {}
+    public record VisitingAdmissionVerdict(String verdict, String reason, boolean ambientAccessGranted,
+                                           int automaticWorkCommissioned, String opportunityId) {}
 }

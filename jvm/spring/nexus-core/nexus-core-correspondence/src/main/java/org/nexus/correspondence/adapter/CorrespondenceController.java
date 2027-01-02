@@ -21,15 +21,23 @@ public class CorrespondenceController {
  }
  @PostMapping("/compatibility/assess") public CompatibilityResult compatibility(@RequestBody CompatibilityRequest q){return service.compare(q);}
  @PostMapping("/referrals") public Finding referral(@RequestBody ReferralRequest r){return service.refer(r);}
- @GetMapping("/discovery") public List<CapabilityRegistry.Capability> discovery(@RequestHeader("x-correspondence-origin") String origin,@RequestParam String audience,@RequestParam(required=false) String revisions){
-   return capabilities.discover(origin,audience,revisions==null?"v1":revisions);
+ @GetMapping("/discovery") public PeerDiscoveryResponse discovery(@RequestHeader("x-correspondence-origin") String origin,@RequestParam String audience,@RequestParam(required=false) String revisions){
+   return capabilities.discoverResponse(origin,audience,revisions==null?"1.0":revisions);
+ }
+ @PostMapping("/admissions/evaluate") public ResponseEntity<VisitingAdmissionVerdict> evaluateVisitingAdmission(
+     @RequestHeader(value="x-correspondence-origin",required=false) String origin,
+     @RequestBody VisitingAdmissionRequest request){
+   VisitingAdmissionVerdict verdict=capabilities.evaluateVisitingAdmission(origin,request);
+   return "admitted".equals(verdict.verdict())
+       ? ResponseEntity.ok(verdict)
+       : ResponseEntity.status(HttpStatus.CONFLICT).body(verdict);
  }
  @PostMapping("/inquiries/compile") public Inquiry compile(@RequestBody Map<String,Object> body){
    return compiler.compile(Objects.toString(body.get("input"),""),Objects.toString(body.getOrDefault("peer",""),""));
  }
  @ExceptionHandler(CorrespondenceService.Rejected.class)
  public ResponseEntity<Map<String,String>> rejected(CorrespondenceService.Rejected ex){
-   String code=ex.getMessage(); int status=switch(code){case "INVALID_ORIGIN_OR_TARGET","MALFORMED_ENVELOPE","INVALID_PACKAGE","INVALID_EXPECTED_CASES","UNDECLARED_OR_MUTATING_INQUIRY","UNTYPED_INQUIRY","INVALID_TYPED_ARGUMENT"->400;case "NOT_FOUND"->404;case "INVALID_ORIGIN"->401;case "DISCLOSURE_REFUSED","FORBIDDEN_ROUTING_FIELD","ADOPTION_NOT_PERMITTED"->403;case "COLLISION_QUARANTINED","PACKAGE_CONFLICT_QUARANTINED"->409;case "PAYLOAD_TOO_LARGE"->413;case "CORRESPONDENCE_DURABILITY_FAILURE"->503;default->400;};
+   String code=ex.getMessage(); int status=switch(code){case "INVALID_ORIGIN_OR_TARGET","MALFORMED_ENVELOPE","INVALID_PACKAGE","INVALID_EXPECTED_CASES","UNDECLARED_OR_MUTATING_INQUIRY","UNTYPED_INQUIRY","INVALID_TYPED_ARGUMENT","INVALID_ADMISSION_REQUEST"->400;case "NOT_FOUND"->404;case "INVALID_ORIGIN"->401;case "DISCLOSURE_REFUSED","FORBIDDEN_ROUTING_FIELD","ADOPTION_NOT_PERMITTED"->403;case "COLLISION_QUARANTINED","PACKAGE_CONFLICT_QUARANTINED","INCOMPATIBLE_VERSION"->409;case "PAYLOAD_TOO_LARGE"->413;case "CORRESPONDENCE_DURABILITY_FAILURE"->503;default->400;};
    return ResponseEntity.status(status).body(Map.of("error","request rejected","code",code));
  }
 }
