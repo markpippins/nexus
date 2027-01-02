@@ -126,6 +126,14 @@ export interface PeerBinding {
   allowedScopes?: string[];
   /** Optional peer-scoped visiting role opportunities. */
   opportunities?: RoleOpportunityDescriptor[];
+  /** Optional cryptographic peer authentication scheme (Ed25519 primary, HMAC-SHA256 fallback). */
+  authScheme?: 'ed25519' | 'hmac-sha256';
+  /** Optional key identifier bound to this peer credential. */
+  keyId?: string;
+  /** Optional SPKI PEM public key for Ed25519 verification. */
+  publicKeyPem?: string;
+  /** Optional environment variable name holding the HMAC-SHA256 shared key (never a literal secret). */
+  secretEnvRef?: string;
 }
 
 export interface PublishedContractView {
@@ -219,6 +227,11 @@ export class PeerDiscoveryRegistry {
   isEnrolledPeer(peerInstanceId: string): boolean {
     const b = this.bindings.get(peerInstanceId);
     return Boolean(b && !b.revoked);
+  }
+
+  getBinding(peerInstanceId: string): PeerBinding | undefined {
+    const b = this.bindings.get(peerInstanceId);
+    return b ? { ...b } : undefined;
   }
 
   private authorizeBinding(

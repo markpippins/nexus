@@ -62,18 +62,24 @@ public final class CapabilityRegistry {
       String policyVersion,
       Set<String> allowedRoles,
       Set<String> allowedScopes,
-      List<RoleOpportunity> opportunities
+      List<RoleOpportunity> opportunities,
+      String exportPolicy,
+      String authScheme,
+      String keyId,
+      String publicKeyPem,
+      String secretEnvRef
   ) {
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked) {
       this(peer, audience, allowed, revisions, revoked, Instant.MIN, Instant.MAX, Instant.now(), Long.MAX_VALUE, 3,
-          Map.of(), allowed, Set.of("local"), "pol-1", null, null, List.of());
+          Map.of(), allowed, Set.of("local"), "pol-1", null, null, List.of(), "deny", null, null, null, null);
     }
 
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
                    Instant validFrom, Instant validUntil, Instant evidenceAt, long freshnessMs,
                    int classificationCeiling, Map<String, List<String>> approvedFields) {
       this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
-          classificationCeiling, approvedFields, allowed, Set.of("local"), "pol-1", null, null, List.of());
+          classificationCeiling, approvedFields, allowed, Set.of("local"), "pol-1", null, null, List.of(),
+          "deny", null, null, null, null);
     }
 
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
@@ -81,7 +87,8 @@ public final class CapabilityRegistry {
                    int classificationCeiling, Map<String, List<String>> approvedFields,
                    Set<String> allowedOperations, Set<String> artifactNamespaces) {
       this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
-          classificationCeiling, approvedFields, allowedOperations, artifactNamespaces, "pol-1", null, null, List.of());
+          classificationCeiling, approvedFields, allowedOperations, artifactNamespaces, "pol-1", null, null, List.of(),
+          "deny", null, null, null, null);
     }
 
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
@@ -91,7 +98,19 @@ public final class CapabilityRegistry {
                    List<RoleOpportunity> opportunities) {
       this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
           classificationCeiling, approvedFields, allowed, Set.of("local"),
-          policyVersion, allowedRoles, allowedScopes, opportunities);
+          policyVersion, allowedRoles, allowedScopes, opportunities, "deny", null, null, null, null);
+    }
+
+    public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
+                   Instant validFrom, Instant validUntil, Instant evidenceAt, long freshnessMs,
+                   int classificationCeiling, Map<String, List<String>> approvedFields,
+                   String policyVersion, Set<String> allowedRoles, Set<String> allowedScopes,
+                   List<RoleOpportunity> opportunities, String exportPolicy, String authScheme,
+                   String keyId, String publicKeyPem, String secretEnvRef) {
+      this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
+          classificationCeiling, approvedFields, allowed, Set.of("local"),
+          policyVersion, allowedRoles, allowedScopes, opportunities,
+          exportPolicy, authScheme, keyId, publicKeyPem, secretEnvRef);
     }
   }
 
@@ -116,13 +135,21 @@ public final class CapabilityRegistry {
     bindings.put(binding.peer(), binding);
   }
 
+  public synchronized Optional<Binding> findBinding(String peer) {
+    if (peer == null || peer.isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(bindings.get(peer));
+  }
+
   public synchronized void revoke(String peer) {
     var b = bindings.get(peer);
     if (b != null) {
       bindings.put(peer, new Binding(b.peer(), b.audience(), b.allowed(), b.revisions(), true,
           b.validFrom(), b.validUntil(), b.evidenceAt(), b.freshnessMs(), b.classificationCeiling(),
           b.approvedFields(), b.allowedOperations(), b.artifactNamespaces(),
-          b.policyVersion(), b.allowedRoles(), b.allowedScopes(), b.opportunities()));
+          b.policyVersion(), b.allowedRoles(), b.allowedScopes(), b.opportunities(),
+          b.exportPolicy(), b.authScheme(), b.keyId(), b.publicKeyPem(), b.secretEnvRef()));
     }
   }
 
@@ -132,7 +159,8 @@ public final class CapabilityRegistry {
       bindings.put(peer, new Binding(b.peer(), b.audience(), b.allowed(), b.revisions(), b.revoked(),
           b.validFrom(), b.validUntil(), b.evidenceAt(), b.freshnessMs(), b.classificationCeiling(),
           b.approvedFields(), b.allowedOperations(), b.artifactNamespaces(),
-          policyVersion, b.allowedRoles(), b.allowedScopes(), b.opportunities()));
+          policyVersion, b.allowedRoles(), b.allowedScopes(), b.opportunities(),
+          b.exportPolicy(), b.authScheme(), b.keyId(), b.publicKeyPem(), b.secretEnvRef()));
     }
   }
 

@@ -169,6 +169,35 @@ model SpecPackageIntakeRequest {
   items: PackageManifestItem[];
 }
 
+model PackageSignature {
+  algorithm: "ed25519" | "hmac-sha256";
+  keyId: string;
+  originId: string;
+  signedAt: string;
+  signatureB64: string;
+}
+
+model SignedPackageBundle {
+  bundleVersion: "1.0";
+  `package`: SpecPackageIntakeRequest;
+  signature: PackageSignature;
+  bundleSha256: string;
+}
+
+model PeerAuthHeaders {
+  @header("x-correspondence-origin")
+  originId: string;
+
+  @header("x-correspondence-key-id")
+  keyId?: string;
+
+  @header("x-correspondence-timestamp")
+  timestamp?: string;
+
+  @header("x-correspondence-signature")
+  signature?: string;
+}
+
 model ContractVectorObservation {
   caseId: string;
   veto: boolean;
