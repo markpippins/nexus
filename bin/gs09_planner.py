@@ -3,6 +3,15 @@
 
 Requires a scoped-v1 harness. It atomically validates and charges the scoped lease.
 
+The Titanium harness must point NEXUS_CORE_URL to http://127.0.0.1:18092.
+Its active Planner and Reviewer CLI bundles need either a verified Codex
+primary or metadata.gs09_model_id naming an active verified Tackle Codex
+model. The workrequest leases must name that model's bare wire identifier.
+Use a fresh scope and release both grants after the exercise (reason
+"exhausted" for spent leases, "revoked" otherwise). A client restart uses
+the same scope and holder. An older core without role-private writes fails
+before dispatch.
+
 No timer is installed. Run for a trusted, redacted drill only: the existing
 Codex harness has service-account access. Both triggers scan the same durable
 Nebula inbox (report tags gs09:<scope>, obligation:<key>). State is an
@@ -95,10 +104,12 @@ class Lane:
         return [json.loads(x[0]) for x in self.cursor.fetchall()]
 
     def save(self, event):
-        local(3101, "/api/agent-records", {
+        # Dedicated route fails closed on older cores which ignore visibility
+        # on generic record creation and would publish this journal at level 1.
+        local(18092, "/api/agent-records/role-private", {
             "role": "planner", "model": MODEL, "recordType": "engineering_log",
             "title": f"GS-09 {self.scope} • {event['status']}",
-            "content": json.dumps(event), "visibilityScope": "planner", "level": 2,
+            "content": json.dumps(event),
             "tags": ["gs09-ledger:" + self.scope, "gs09"]})
 
     @contextmanager

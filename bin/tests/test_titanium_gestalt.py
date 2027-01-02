@@ -342,3 +342,17 @@ def test_invalidated_receipt_retains_original_obligation(change):
     assert run(lane, retry)["status"] == "empty"
     assert not retry.jobs
     assert lane.budget == {"planner": 2, "reviewer": 1}
+
+
+def test_journal_requires_role_private_core_route(monkeypatch):
+    calls = []
+    monkeypatch.setattr(planner, "local", lambda *args: calls.append(args))
+    lane = planner.Lane(type("DB", (), {"cursor": lambda self: None})(), "gs09-test", "holder")
+    event = {"status": "bound", "jobs": ["job"]}
+    lane.save(event)
+    [(port, path, record)] = calls
+    assert (port, path) == (18092, "/api/agent-records/role-private")
+    assert record["role"] == "planner" and record["recordType"] == "engineering_log"
+    assert record["model"] == planner.MODEL
+    assert "gs09-ledger:gs09-test" in record["tags"]
+    assert json.loads(record["content"]) == event

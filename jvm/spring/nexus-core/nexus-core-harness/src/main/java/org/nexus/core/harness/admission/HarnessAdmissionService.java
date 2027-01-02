@@ -197,8 +197,8 @@ public class HarnessAdmissionService {
         // 4. Atomic reservation or idempotent reconciliation.
         AdmissionReservationResult res = store.atomicReserve(
                 candidate,
-                effectiveBudget.maxLeaseUnits(),
-                now,
+                request.requester(),
+                clock,
                 admittedReceipt
         );
 

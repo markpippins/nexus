@@ -2,6 +2,8 @@ package org.nexus.core.harness;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.nexus.core.harness.admission.AdmissionOutcome;
 import org.nexus.core.harness.admission.HarnessAdmissionService;
 import org.nexus.core.harness.admission.InMemoryHarnessAdmissionStore;
@@ -20,7 +22,10 @@ import org.nexus.core.harness.policy.InMemoryTacklePolicyStore;
 import org.nexus.core.harness.policy.LocalTacklePolicyResolver;
 import org.nexus.core.harness.policy.TackleModelBinding;
 import org.h2.jdbcx.JdbcDataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 
+import javax.sql.DataSource;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -31,6 +36,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -264,6 +271,126 @@ class HarnessAdmissionServiceTest {
         assertThat(interrupted.state()).isEqualTo(HarnessJobState.CANCELLED);
         assertThat(jdbcService.getEvents("job-jdbc-1", 0L)).hasSize(2);
         assertThat(jdbcService.getReceipts("job-jdbc-1")).hasSize(3);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void independentWorkersShareOneSlotAndReconcileRetries(boolean duplicate) throws Exception {
+        DataSource ds = raceDatabase("one_slot_" + duplicate);
+        var store = new JdbcHarnessAdmissionStore(ds);
+        store.initializeSchema();
+        store.registerLease(new RoleLease("lease-eng-1", "iridium", "engineer", "direct-inference",
+                "engineer-holder", 3, 1, FIXED_NOW.plusSeconds(3600), false));
+        var first = request("job-a", "idem-a", 30_000, 1, "input-a");
+        var second = duplicate ? first : request("job-b", "idem-b", 30_000, 1, "input-b");
+
+        // Hold the lease until both independent transactions reach their first row lock.
+        // Counting capacity or looking up a duplicate before that lock observes stale state.
+        try (var pool = Executors.newFixedThreadPool(2);
+             var gate = ds.getConnection(); var stmt = gate.createStatement()) {
+            gate.setAutoCommit(false);
+            stmt.executeQuery("SELECT * FROM harness_leases WHERE issuer='iridium' AND lease_id='lease-eng-1' FOR UPDATE")
+                    .close();
+            var a = pool.submit(() -> jdbcWorker(ds).submit(first));
+            var b = pool.submit(() -> jdbcWorker(ds).submit(second));
+            try {
+                awaitLeaseWaiters(stmt, 2);
+            } finally {
+                gate.rollback();
+            }
+            var outcomes = List.of(a.get(5, TimeUnit.SECONDS), b.get(5, TimeUnit.SECONDS));
+            assertThat(outcomes).extracting(AdmissionOutcome::httpStatus)
+                    .containsExactlyInAnyOrder(202, duplicate ? 200 : 429);
+            assertThat(outcomes).extracting(o -> o.receipt().leaseUnitsDebited()).containsExactlyInAnyOrder(1, 0);
+        }
+
+        var winner = store.listJobs("iridium").getFirst();
+        var retry = jdbcWorker(ds).submit(first.jobId().equals(winner.jobId()) ? first : second);
+        assertThat(retry.httpStatus()).isEqualTo(200);
+        assertThat(retry.envelope().jobId()).isEqualTo(winner.jobId());
+        assertThat(retry.receipt().leaseUnitsDebited()).isZero();
+        assertThat(store.listJobs("iridium")).hasSize(1);
+        assertThat(store.listEvents("iridium", winner.jobId(), 0)).hasSize(1);
+        assertThat(store.findLease("iridium", "lease-eng-1").orElseThrow().remainingUnits()).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void expiredOrReassignedLeaseWhileWaitingDeniesWithoutDebit(boolean expired) throws Exception {
+        DataSource ds = raceDatabase("stale_grant_" + expired);
+        var store = new JdbcHarnessAdmissionStore(ds);
+        store.initializeSchema();
+        store.registerLease(new RoleLease("lease-eng-1", "iridium", "engineer", "direct-inference",
+                "engineer-holder", 3, 1, FIXED_NOW.plusSeconds(10), false));
+        var time = new AtomicReference<>(FIXED_NOW);
+        budgetClock = new RunBudgetClock(Clock.systemUTC()) {
+            @Override
+            public Instant now() {
+                return time.get();
+            }
+        };
+
+        try (var pool = Executors.newSingleThreadExecutor();
+             var gate = ds.getConnection(); var stmt = gate.createStatement()) {
+            gate.setAutoCommit(false);
+            stmt.executeUpdate("UPDATE harness_leases SET holder='other' WHERE lease_id='lease-eng-1'");
+            var worker = pool.submit(() -> jdbcWorker(ds).submit(request("stale", "retry", 30_000, 1, "input")));
+            awaitLeaseWaiters(stmt, 1);
+            if (expired) {
+                time.set(FIXED_NOW.plusSeconds(10));
+                gate.rollback(); // Clock advanced to expiry, holder unchanged.
+            } else {
+                gate.commit(); // Holder changed since preflight, clock unchanged.
+            }
+            var denied = worker.get(5, TimeUnit.SECONDS);
+            assertThat(denied.httpStatus()).isEqualTo(403);
+            assertThat(denied.receipt().leaseUnitsDebited()).isZero();
+        }
+        assertThat(store.listJobs("iridium")).isEmpty();
+        assertThat(store.findLease("iridium", "lease-eng-1").orElseThrow().remainingUnits()).isEqualTo(3);
+    }
+
+    // test-admission-postgres.sh provisions a disposable database and a schema per case.
+    private static DataSource raceDatabase(String scenario) {
+        String port = System.getProperty("harness.test.postgresPort");
+        if (port == null) {
+            JdbcDataSource ds = new JdbcDataSource();
+            ds.setURL("jdbc:h2:mem:" + scenario + ";DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=15000");
+            ds.setUser("sa");
+            return ds;
+        }
+        String user = System.getenv("POSTGRES_USER");
+        assertThat(user).matches("harness_[0-9a-f]{24}");
+        PGSimpleDataSource ds = new PGSimpleDataSource();
+        ds.setServerNames(new String[]{"127.0.0.1"});
+        ds.setPortNumbers(new int[]{Integer.parseInt(port)});
+        ds.setUser(user);
+        ds.setDatabaseName(user);
+        ds.setPassword(System.getenv("POSTGRES_PASSWORD"));
+        ds.setCurrentSchema(scenario);
+        return ds;
+    }
+
+    private static void awaitLeaseWaiters(Statement stmt, int expected) throws Exception {
+        boolean postgres = "PostgreSQL".equals(stmt.getConnection().getMetaData().getDatabaseProductName());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        int blocked;
+        do {
+            try (var rs = stmt.executeQuery(postgres
+                    ? "SELECT COUNT(DISTINCT pid) FROM pg_locks WHERE NOT granted"
+                    : "SELECT COUNT(*) FROM information_schema.sessions WHERE blocker_id IS NOT NULL")) {
+                rs.next();
+                blocked = rs.getInt(1);
+            }
+            if (blocked == expected) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        assertThat(blocked).as("workers waiting on lease").isEqualTo(expected);
+    }
+
+    private HarnessAdmissionService jdbcWorker(DataSource ds) {
+        return new HarnessAdmissionService(policyStore, new LocalTacklePolicyResolver(policyStore),
+                new JdbcHarnessAdmissionStore(ds), budgetClock);
     }
 
     private static HarnessJobRequest request(

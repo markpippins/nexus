@@ -170,7 +170,7 @@ public class JdbcHarnessAdmissionStore implements HarnessAdmissionStore {
     @Override
     public Optional<RoleLease> findLease(String issuer, String leaseId) {
         try (Connection conn = dataSource.getConnection()) {
-            return findLeaseInternal(conn, issuer, leaseId);
+            return findLeaseInternal(conn, issuer, leaseId, false);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to query lease", e);
         }
@@ -258,15 +258,27 @@ public class JdbcHarnessAdmissionStore implements HarnessAdmissionStore {
     }
 
     @Override
-    public synchronized AdmissionReservationResult atomicReserve(
+    public AdmissionReservationResult atomicReserve(
             HarnessJobEnvelope candidate,
-            int unitsToDebit,
-            Instant now,
+            String requester,
+            RunBudgetClock clock,
             HarnessEvidenceReceipt admittedReceipt
     ) {
         try (Connection conn = dataSource.getConnection()) {
+            // Serialize every writer for this lease, including other JVMs. Separate reads
+            // after the lock must see the previous holder's commit, even for a retry.
+            conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             conn.setAutoCommit(false);
             try {
+                RoleLease lease = findLeaseInternal(conn, candidate.issuer(), candidate.leaseId(), true)
+                        .orElse(null);
+                Instant now = clock.now();
+                if (lease == null || !lease.authorizes(candidate, requester, now)) {
+                    conn.rollback();
+                    return AdmissionReservationResult.leaseInvalid(
+                            "Scoped role lease '" + candidate.leaseId() + "' no longer authorizes this job");
+                }
+
                 Optional<HarnessJobEnvelope> existing =
                         findByIdempotencyKeyInternal(conn, candidate.issuer(), candidate.idempotencyKey());
                 if (existing.isEmpty()) {
@@ -283,14 +295,6 @@ public class JdbcHarnessAdmissionStore implements HarnessAdmissionStore {
                     return AdmissionReservationResult.reconciled(found);
                 }
 
-                Optional<RoleLease> leaseOpt = findLeaseInternal(conn, candidate.issuer(), candidate.leaseId());
-                if (leaseOpt.isEmpty() || leaseOpt.get().revoked() || !now.isBefore(leaseOpt.get().expiresAt())) {
-                    conn.rollback();
-                    return AdmissionReservationResult.leaseInvalid(
-                            "Scoped role lease '" + candidate.leaseId() + "' is missing, revoked, or expired");
-                }
-                RoleLease lease = leaseOpt.get();
-
                 int activeCount = countActiveJobsForLease(conn, candidate.issuer(), candidate.leaseId());
                 if (activeCount >= lease.maxConcurrent()) {
                     conn.rollback();
@@ -299,6 +303,7 @@ public class JdbcHarnessAdmissionStore implements HarnessAdmissionStore {
                                     + ") reached for lease '" + candidate.leaseId() + "'");
                 }
 
+                int unitsToDebit = candidate.effectiveBudget().maxLeaseUnits();
                 int debited;
                 try (PreparedStatement ps = conn.prepareStatement("""
                         UPDATE harness_leases
@@ -431,10 +436,11 @@ public class JdbcHarnessAdmissionStore implements HarnessAdmissionStore {
         }
     }
 
-    private Optional<RoleLease> findLeaseInternal(Connection conn, String issuer, String leaseId)
+    private Optional<RoleLease> findLeaseInternal(Connection conn, String issuer, String leaseId, boolean forUpdate)
             throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT * FROM harness_leases WHERE issuer = ? AND lease_id = ?")) {
+        try (PreparedStatement ps = conn.prepareStatement(forUpdate
+                ? "SELECT * FROM harness_leases WHERE issuer = ? AND lease_id = ? FOR UPDATE"
+                : "SELECT * FROM harness_leases WHERE issuer = ? AND lease_id = ?")) {
             ps.setString(1, issuer);
             ps.setString(2, leaseId);
             try (ResultSet rs = ps.executeQuery()) {

@@ -1,5 +1,7 @@
 package org.nexus.core.harness.admission;
 
+import org.nexus.core.harness.contract.HarnessJobEnvelope;
+
 import java.time.Instant;
 import java.util.Objects;
 
@@ -31,6 +33,14 @@ public record RoleLease(
         if (maxConcurrent <= 0) {
             throw new IllegalArgumentException("maxConcurrent must be positive");
         }
+    }
+
+    /** Recheck the current grant after the admission lock, including any time spent waiting. */
+    boolean authorizes(HarnessJobEnvelope job, String requester, Instant now) {
+        return !revoked && now.isBefore(expiresAt) && now.isBefore(job.deadlineAt())
+                && issuer.equals(job.issuer()) && issuer.equals(job.actingInstance())
+                && leaseId.equals(job.leaseId()) && holder.equals(requester)
+                && role.equals(job.role()) && scope.equals(job.scope());
     }
 
     public RoleLease debit(int units) {
