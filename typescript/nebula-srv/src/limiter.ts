@@ -220,3 +220,18 @@ export const workRequestDispenseLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "nebula-srv work-request dispense rate limit exceeded" },
 });
+
+/**
+ * Limiter for authenticated cross-instance correspondence endpoints
+ * (/api/correspondence/reports, /receipts/:receiptId, /discovery,
+ *  /admissions/evaluate, /packages).
+ *
+ * 300 req/min/IP — CodeQL js/missing-rate-limiting remediation.
+ */
+export const correspondenceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "nebula-srv correspondence rate limit exceeded" },
+});
