@@ -23,6 +23,7 @@ import { startHeartbeat } from "heartbeat-client";
 import { app } from "./app";
 
 const PORT = parseInt(process.env.TACKLE_SRV_PORT || "3410", 10);
+const HOST = process.env.TACKLE_SRV_HOST || "127.0.0.1";
 
 // ── Process-level safety net ─────────────────────────────────────
 process.on('uncaughtException', (err: Error & { code?: string }) => {
@@ -48,10 +49,10 @@ async function start() {
   initRedis();
   console.log("[tackle-srv] Redis client initialized (lazy connect)");
 
-  const server = app.listen(PORT, () => {
-    console.log(`Tackle REST server listening on http://localhost:${PORT}`);
-    console.log(`Health: http://localhost:${PORT}/health`);
-    console.log(`AI Config: http://localhost:${PORT}/config/ai`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Tackle REST server listening on http://${HOST}:${PORT}`);
+    console.log(`Health: http://${HOST}:${PORT}/health`);
+    console.log(`AI Config: http://${HOST}:${PORT}/config/ai`);
 
     startHeartbeat({
       serviceId: 119,
