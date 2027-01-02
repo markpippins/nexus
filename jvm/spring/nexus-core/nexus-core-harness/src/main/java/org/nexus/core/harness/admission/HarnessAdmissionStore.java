@@ -38,8 +38,8 @@ public interface HarnessAdmissionStore {
      */
     AdmissionReservationResult atomicReserve(
             HarnessJobEnvelope candidate,
-            int unitsToDebit,
-            Instant now,
+            String requester,
+            RunBudgetClock clock,
             HarnessEvidenceReceipt admittedReceipt
     );
 

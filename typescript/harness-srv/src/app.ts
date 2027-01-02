@@ -96,6 +96,7 @@ import {
 } from "./job-registry";
 import { bindWorkRequestClaim } from "./workrequest-claims";
 import { reserveScoped, validLaunch } from "./gs09";
+import { checkRoleMemoryReadiness } from "./role-memory";
 import { checkCapacityAdmission } from "./capacity-admission";
 
 const execFileAsync = promisify(execFile);
@@ -443,77 +444,6 @@ export async function resumeTesterAttestations(): Promise<void> {
     console.warn("[tester] attestation poll failed", err);
   } finally {
     setTimeout(resumeTesterAttestations, 60_000).unref();
-  }
-}
-
-// ── Role-memory readiness (P1 item 8) ──────────────────────────────
-// The role-memory Redis cache must not silently resolve to zero procedure
-// cards. This probe makes cache freshness/count part of the execution-plan
-// admission: an empty/stale cache or a missing role index marks the plan
-// degraded (visible in the plan + warn-logged) rather than silently
-// proceeding. POST /refresh on role-memory-srv is the repair action.
-
-const ROLE_MEMORY_URL = process.env.ROLE_MEMORY_URL || "http://localhost:3500";
-
-interface RoleMemoryReadiness {
-  status: "ok" | "degraded" | "unavailable";
-  last_updated: string | null;
-  procedure_count: number;
-  role_index_count: number;
-  role_index_present: boolean;
-  stale: boolean;
-  reason?: string;
-}
-
-async function checkRoleMemoryReadiness(role: string): Promise<RoleMemoryReadiness> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    let resp: Response;
-    try {
-      resp = await fetch(`${ROLE_MEMORY_URL}/health`, { signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!resp.ok) {
-      return {
-        status: "unavailable", last_updated: null, procedure_count: 0,
-        role_index_count: 0, role_index_present: false, stale: true,
-        reason: `role-memory /health HTTP ${resp.status}`,
-      };
-    }
-    const health = await resp.json() as any;
-
-    let role_index_present = false;
-    try {
-      const idxResp = await fetch(
-        `${ROLE_MEMORY_URL}/procedures/${encodeURIComponent(role)}`
-      );
-      if (idxResp.ok) {
-        const idx = await idxResp.json();
-        role_index_present = Array.isArray(idx) && idx.length > 0;
-      }
-    } catch { /* index probe best-effort */ }
-
-    const stale = Boolean(health.stale);
-    const degraded = stale || health.status === "degraded" || !role_index_present;
-    return {
-      status: degraded ? "degraded" : "ok",
-      last_updated: health.lastUpdated ?? health.last_updated ?? null,
-      procedure_count: health.procedureCount ?? health.procedure_count ?? 0,
-      role_index_count: health.roleIndexCount ?? health.role_index_count ?? 0,
-      role_index_present,
-      stale,
-      reason: degraded
-        ? (!role_index_present ? `role index for '${role}' missing/empty` : "role-memory cache stale/degraded")
-        : undefined,
-    };
-  } catch {
-    return {
-      status: "unavailable", last_updated: null, procedure_count: 0,
-      role_index_count: 0, role_index_present: false, stale: true,
-      reason: "role-memory unreachable",
-    };
   }
 }
 
@@ -1287,7 +1217,8 @@ app.post("/run-direct", async (req, res) => {
     // which inverted the primary-bundle selection vs resolveRoleModel's
     // ascending priority sort — picking the fallback model instead of the
     // primary. One role reference must resolve deterministically, T20.)
-    const modelConfig = await resolveRoleModel(role);
+    const scoped = gs09 !== undefined;
+    const modelConfig = await resolveRoleModel(role, scoped);
 
     if (!modelConfig) {
       await log("warn", `run-direct job=${jobId} role=${role} — no active config_bundle found`);
@@ -1315,7 +1246,6 @@ app.post("/run-direct", async (req, res) => {
     }
     const effectiveModel = modelOverride || modelConfig.opencode_model_id;
     const invocationMode = modelConfig.invocation_mode;
-    const scoped = gs09 !== undefined;
     if (scoped && (modelOverride || agent || work_request_claim_id || asyncMode !== true ||
         invocationMode !== "CLI" || !validLaunch(gs09, role, effectiveModel, harnessId))) {
       return res.status(400).json({ error: "invalid_gs09_launch" });
@@ -1323,15 +1253,17 @@ app.post("/run-direct", async (req, res) => {
     const fallbacks = scoped ? [] : modelConfig.fallback_models;
 
     // ── P1 item 8 — role-memory readiness is part of admission ─────
-    // Probe the role-memory cache; a stale/empty cache or a missing role
-    // index marks the plan degraded (visible + warn-logged) instead of
-    // silently resolving to zero procedure cards.
-    const roleMemory = await checkRoleMemoryReadiness(role);
+    // Ordinary launches retain advisory readiness. Scoped launches must
+    // verify their role index before consuming capacity or lease units.
+    const roleMemory = await checkRoleMemoryReadiness(role, scoped);
     if (roleMemory.status !== "ok") {
       await log(
         "warn",
         `run-direct job=${jobId} role=${role} — role-memory ${roleMemory.status}: ${roleMemory.reason ?? ""}`
       );
+      if (scoped) {
+        return res.status(503).json({ error: "gs09_procedures_unavailable", role_memory: roleMemory });
+      }
     }
 
     // Versioned execution plan — a stable fingerprint of the resolved plan

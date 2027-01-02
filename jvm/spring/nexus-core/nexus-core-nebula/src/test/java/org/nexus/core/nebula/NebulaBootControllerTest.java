@@ -106,7 +106,7 @@ class NebulaBootControllerTest {
         }
 
         @Override
-        public Map<String, Object> createAgentRecord(String role, String recordType, String title, String content, List<String> tags, String model, Map<String, Object> metadata) {
+        public Map<String, Object> createAgentRecord(String role, String recordType, String title, String content, List<String> tags, String model, Map<String, Object> metadata, boolean rolePrivate) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", "rec-" + (records.size() + 1));
             m.put("role", role);
@@ -116,6 +116,8 @@ class NebulaBootControllerTest {
             m.put("tags", tags);
             m.put("model", model);
             m.put("metadata", metadata);
+            m.put("level", rolePrivate ? 2 : 1);
+            m.put("visibilityScope", rolePrivate ? role : "all");
             m.put("createdAt", Instant.parse("2027-01-01T12:00:00Z").plusSeconds(records.size()).toString());
             records.add(0, m);
             return m;
@@ -162,6 +164,23 @@ class NebulaBootControllerTest {
     }
 
     @Test
+    void roleJournalRequiresSpecificRoleAndKeepsOrdinaryDefaults() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new NebulaBootController(new InMemoryNebulaBootPort())).build();
+        String record = """
+                {"role":"planner","title":"tick","content":"bound","recordType":"engineering_log"}
+                """;
+        mvc.perform(post("/api/agent-records/role-private").contentType(MediaType.APPLICATION_JSON).content(record))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.level").value(2))
+                .andExpect(jsonPath("$.visibilityScope").value("planner"));
+        mvc.perform(post("/api/agent-records/role-private").contentType(MediaType.APPLICATION_JSON)
+                        .content(record.replace("planner", "all")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/agent-records").contentType(MediaType.APPLICATION_JSON).content(record))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.level").value(1))
+                .andExpect(jsonPath("$.visibilityScope").value("all"));
+    }
+
+    @Test
     void compositeInboxTruncationGuardAndAgentRecordCrud() throws Exception {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new NebulaBootController(new InMemoryNebulaBootPort())).build();
 
@@ -199,7 +218,7 @@ class NebulaBootControllerTest {
     void compositeInboxTruncationGuardAtMaxLimit200() throws Exception {
         InMemoryNebulaBootPort store = new InMemoryNebulaBootPort();
         for (int i = 0; i < 201; i++) {
-            store.createAgentRecord("engineer", "report", "Msg " + i, "Body " + i, List.of("to:planner"), "test", Map.of());
+            store.createAgentRecord("engineer", "report", "Msg " + i, "Body " + i, List.of("to:planner"), "test", Map.of(), false);
         }
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new NebulaBootController(store)).build();
 

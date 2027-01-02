@@ -2,7 +2,7 @@
  * run-direct-capacity-route.test.ts — /run-direct returns a queue outcome
  * (429 capacity_denied) before binding a claim, registering a job, or spawning.
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 
 vi.mock("../db", () => ({
@@ -169,7 +169,24 @@ describe("GS09 direct route", () => {
       expect(capacityMock).not.toHaveBeenCalled();
       expect(recordStartMock).not.toHaveBeenCalled();
     });
+  afterEach(() => vi.unstubAllEnvs());
+  it("refuses unavailable role memory before reservation or debit", async () => {
+    vi.mocked(pool.connect).mockClear();
+    const response = await request(app).post("/run-direct").send(body);
+    expect(response.status).toBe(503);
+    expect(response.body.error).toBe("gs09_procedures_unavailable");
+    expect(pool.connect).not.toHaveBeenCalled();
+    expect(capacityMock).not.toHaveBeenCalled();
+    expect(recordStartMock).not.toHaveBeenCalled();
+  });
   it("requires a successful charge before registering the supplied job id", async () => {
+    vi.stubEnv("NEXUS_CORE_URL", "http://127.0.0.1:18092");
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ status: "UP" }))
+      .mockResolvedValueOnce(Response.json({
+        role: "planner", count: 1,
+        procedures: [{ slug: "contained-environment", summary: "Stay local" }],
+      })));
     capacityMock.mockResolvedValue({ok:true});
     const query = vi.fn(async () => ({ rows: [] }));
     vi.mocked(pool.connect).mockImplementationOnce(async () => ({query, release: vi.fn()}));

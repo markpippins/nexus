@@ -125,12 +125,12 @@ public class InMemoryHarnessAdmissionStore implements HarnessAdmissionStore {
     @Override
     public AdmissionReservationResult atomicReserve(
             HarnessJobEnvelope candidate,
-            int unitsToDebit,
-            Instant now,
+            String requester,
+            RunBudgetClock clock,
             HarnessEvidenceReceipt admittedReceipt
     ) {
         Objects.requireNonNull(candidate, "candidate is required");
-        Objects.requireNonNull(now, "now is required");
+        Objects.requireNonNull(clock, "clock is required");
         Objects.requireNonNull(admittedReceipt, "admittedReceipt is required");
 
         lock.lock();
@@ -138,6 +138,14 @@ public class InMemoryHarnessAdmissionStore implements HarnessAdmissionStore {
             String issuer = candidate.issuer();
             String scopedJobKey = scopeKey(issuer, candidate.jobId());
             String scopedIdemKey = scopeKey(issuer, candidate.idempotencyKey());
+
+            String leaseKey = scopeKey(issuer, candidate.leaseId());
+            RoleLease lease = leases.get(leaseKey);
+            Instant now = clock.now();
+            if (lease == null || !lease.authorizes(candidate, requester, now)) {
+                return AdmissionReservationResult.leaseInvalid(
+                        "Scoped role lease '" + candidate.leaseId() + "' no longer authorizes this job");
+            }
 
             // 1. Check existing by idempotencyKey or jobId within the same installation.
             String existingScopedKey = scopedIdByIdempotencyKey.get(scopedIdemKey);
@@ -155,12 +163,7 @@ public class InMemoryHarnessAdmissionStore implements HarnessAdmissionStore {
             }
 
             // 2. Atomically validate lease remaining units and active concurrency.
-            String leaseKey = scopeKey(issuer, candidate.leaseId());
-            RoleLease lease = leases.get(leaseKey);
-            if (lease == null || lease.revoked() || !now.isBefore(lease.expiresAt())) {
-                return AdmissionReservationResult.leaseInvalid(
-                        "Scoped role lease '" + candidate.leaseId() + "' is missing, revoked, or expired");
-            }
+            int unitsToDebit = candidate.effectiveBudget().maxLeaseUnits();
 
             long activeForLease = countActiveJobsForLease(issuer, candidate.leaseId());
             if (activeForLease >= lease.maxConcurrent()) {

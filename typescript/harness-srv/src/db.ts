@@ -20,11 +20,15 @@ const pool = new Pool({
   password: process.env.PG_PASSWORD || "pgpass",
 });
 
-const redis = new Redis({
-  host: process.env.REDIS_HOST || "localhost",
-  port: parseInt(process.env.REDIS_PORT || "6379"),
-  maxRetriesPerRequest: 3,
-});
+// Titanium supplies an authenticated local Redis URL. Keep host/port
+// deployments working when no URL is configured.
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 3 })
+  : new Redis({
+      host: process.env.REDIS_HOST || "localhost",
+      port: parseInt(process.env.REDIS_PORT || "6379"),
+      maxRetriesPerRequest: 3,
+    });
 
 // ── Types ───────────────────────────────────────────────────────────
 
@@ -230,7 +234,7 @@ export async function resolveContext(
  * when the role has no active bundle (caller falls back to the harness
  * default).
  */
-export async function resolveRoleModel(role: string): Promise<ResolvedModelConfig | null> {
+export async function resolveRoleModel(role: string, scoped = false): Promise<ResolvedModelConfig | null> {
   const result = await pool.query(
     `SELECT m.model_identifier,
             COALESCE(m.lifecycle_status, 'active') AS model_status,
@@ -244,7 +248,7 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
             COALESCE(h.name, '') AS harness_name,
             COALESCE(h.invocation_semantics, '{}') AS invocation_semantics,
             COALESCE(cb.invocation_mode, '') AS invocation_mode,
-            cb.priority
+            cb.priority, cb.metadata, m.verified
      FROM tackle.config_bundle cb
      JOIN tackle.models m          ON cb.model_id = m.id
      LEFT JOIN tackle.providers p  ON COALESCE(cb.provider_id, m.provider_id) = p.id
@@ -273,8 +277,44 @@ export async function resolveRoleModel(role: string): Promise<ResolvedModelConfi
       (PROVIDER_RANK[a.provider_id] ?? 6) - (PROVIDER_RANK[b.provider_id] ?? 6)
   );
 
-  const primary = rows[0];
-  const fallbacks: ResolvedFallbackModel[] = rows.slice(1).map((f: any) => ({
+  let primary = rows[0];
+  if (scoped) {
+    if ((role !== "planner" && role !== "reviewer") || primary.invocation_mode !== "CLI") return null;
+    // The ordinary role ladder remains untouched. Only the active primary
+    // bundle can nominate an alternative GS-09 primary, never the request.
+    let metadata;
+    try {
+      metadata = parseJson(primary.metadata ?? {});
+    } catch {
+      return null;
+    }
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+    if (Object.hasOwn(metadata, "gs09_model_id")) {
+      const pin = metadata.gs09_model_id;
+      if (typeof pin !== "string" || !pin.trim()) return null;
+      const pinned = await pool.query(
+        `SELECT m.model_identifier, m.verified, m.lifecycle_status AS model_status,
+                m.provider_id, p.name AS provider_name, p.type AS provider_type,
+                h.id AS harness_id, h.name AS harness_name, h.invocation_semantics,
+                'CLI' AS invocation_mode
+           FROM tackle.models m
+           JOIN tackle.providers p ON p.id = m.provider_id
+           JOIN tackle.harnesses h ON h.id = m.harness_id
+          WHERE m.id = $1 AND m.verified AND m.lifecycle_status = 'active'
+            AND m.provider_id = 'prov-codex' AND h.id = 'harn-codex-cli'`, [pin]);
+      if (pinned.rows.length !== 1) return null;
+      primary = pinned.rows[0];
+    }
+    if (primary.harness_id !== "harn-codex-cli" || primary.provider_id !== "prov-codex" ||
+        !primary.verified || primary.model_status !== "active" ||
+        !primary.model_identifier?.trim() || primary.model_identifier.trim().endsWith("/")) return null;
+    try {
+      if (parseJson(primary.invocation_semantics)?.binary !== "codex") return null;
+    } catch {
+      return null;
+    }
+  }
+  const fallbacks: ResolvedFallbackModel[] = scoped ? [] : rows.slice(1).map((f: any) => ({
     priority: f.priority,
     model_identifier: f.model_identifier,
     model_status: f.model_status === "deprecated" ? "deprecated" : "active",

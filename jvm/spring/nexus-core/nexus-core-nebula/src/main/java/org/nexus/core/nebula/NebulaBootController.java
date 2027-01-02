@@ -192,12 +192,26 @@ public class NebulaBootController {
     @SuppressWarnings("unchecked")
     @PostMapping("/agent-records")
     public ResponseEntity<Map<String, Object>> createAgentRecord(@RequestBody Map<String, Object> body) {
+        return createRecord(body, false);
+    }
+
+    // A separate route prevents older servers from silently writing a shared
+    // record when clients require the level-2 role scope.
+    @PostMapping("/agent-records/role-private")
+    public ResponseEntity<Map<String, Object>> createRoleRecord(@RequestBody Map<String, Object> body) {
+        return createRecord(body, true);
+    }
+
+    private ResponseEntity<Map<String, Object>> createRecord(Map<String, Object> body, boolean rolePrivate) {
         String role = str(body.get("role"));
         String recordType = str(body.get("recordType"));
         String title = str(body.get("title"));
         String content = str(body.get("content"));
         if (role == null || role.isBlank() || title == null || title.isBlank() || content == null || content.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "role, title, and content are required"));
+        }
+        if (rolePrivate && (!role.matches("[a-z][a-z0-9-]*") || "all".equals(role))) {
+            return ResponseEntity.badRequest().body(Map.of("error", "specific role required"));
         }
         String rt = (recordType == null || recordType.isBlank()) ? "report" : recordType;
         if (!ALLOWED_RECORD_TYPES.contains(rt)) {
@@ -209,7 +223,7 @@ public class NebulaBootController {
         Map<String, Object> metadata = body.get("metadata") instanceof Map<?, ?> m
                 ? (Map<String, Object>) m
                 : Map.of();
-        Map<String, Object> created = store.createAgentRecord(role, rt, title, content, tags, str(body.get("model")), metadata);
+        Map<String, Object> created = store.createAgentRecord(role, rt, title, content, tags, str(body.get("model")), metadata, rolePrivate);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 

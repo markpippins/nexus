@@ -42,7 +42,7 @@ public interface NebulaBootPort {
             String content,
             List<String> tags,
             String model,
-            Map<String, Object> metadata);
+            Map<String, Object> metadata, boolean rolePrivate);
 
     Optional<Map<String, Object>> patchAgentRecord(
             String id,

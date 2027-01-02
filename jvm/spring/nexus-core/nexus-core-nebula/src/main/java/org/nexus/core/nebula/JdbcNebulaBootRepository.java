@@ -298,7 +298,7 @@ public class JdbcNebulaBootRepository implements NebulaBootPort {
             String content,
             List<String> tags,
             String model,
-            Map<String, Object> metadata) {
+            Map<String, Object> metadata, boolean rolePrivate) {
         UUID id = UUID.randomUUID();
         String[] tagArr = (tags == null ? List.<String>of() : tags).toArray(new String[0]);
         String metaJson;
@@ -309,8 +309,8 @@ public class JdbcNebulaBootRepository implements NebulaBootPort {
         }
         return jdbc.queryForObject(
                 "INSERT INTO nebula.agent_records " +
-                "(id, record_type, role, title, content, tags, model, metadata, created_at) " +
-                "VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?::jsonb, now()) " +
+                "(id, record_type, role, title, content, tags, model, metadata, level, visibility_scope, created_at) " +
+                "VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, now()) " +
                 "RETURNING id, record_type, role, title, content, tags, model, metadata, created_at",
                 (rs, i) -> mapAgentRecord(rs),
                 id.toString(),
@@ -320,7 +320,9 @@ public class JdbcNebulaBootRepository implements NebulaBootPort {
                 content,
                 tagArr,
                 model,
-                metaJson);
+                metaJson,
+                rolePrivate ? 2 : 1,
+                rolePrivate ? role : "all");
     }
 
     @Override
