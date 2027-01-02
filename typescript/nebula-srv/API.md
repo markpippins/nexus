@@ -5,7 +5,7 @@
 
 Canonical asset graph: systems, subsystems, features, documents, harvests, agent records, projections, knowledge graph, and cross-references.
 
-**263 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
+**264 endpoints** — inventory generated from source route registrations (`nexus/tools/api-docs/`).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -50,8 +50,9 @@ Canonical asset graph: systems, subsystems, features, documents, harvests, agent
 | GET | `/api/conversations/:id/snapshots` | GET /api/conversations/:id/snapshots — list all snapshots for a conversation |
 | GET | `/api/conversations/by-snapshot/:snapshotId` | for a *conversation_id*); this returns the single snapshot whose `id` equals the supplied UUID — the exact semantics assembly-srv's former `GET /api/conversations/:id` provided (where `:id` was the snapshot id). Returns the snapshot row enriched with `source_filename` from the harvests join (same co |
 | GET | `/api/conversations/by-snapshot/:snapshotId/blocks` | a cross-reference, or a previous /api/snapshots fetch). Returning the same envelope shape as `/api/conversations/:id/blocks` and `/api/snapshots/:id/blocks` (`{ snapshotId, blocks }`) lets assembly-srv act as a transparent proxy without a response-shape transform — see assembly-srv `routes/conversat |
+| POST | `/api/correspondence/admissions/evaluate` | POST /api/correspondence/admissions/evaluate — NC-04 deterministic non-commissioning visiting-lease admission |
 | POST | `/api/correspondence/compatibility/assess` | POST /api/correspondence/compatibility/assess — NC-07 semantic compatibility vs implementation conformance |
-| GET | `/api/correspondence/discovery` | GET /api/correspondence/discovery — NC-04 peer-scoped capability discovery within local disclosure policy |
+| GET | `/api/correspondence/discovery` | GET /api/correspondence/discovery — NC-04 peer-scoped capability & role opportunity discovery |
 | POST | `/api/correspondence/inquiries/compile` | POST /api/correspondence/inquiries/compile — NC-05 local slash command compiler (read-only, zero mutations) |
 | POST | `/api/correspondence/packages` | POST /api/correspondence/packages — NC-06 specification + as-of governing decisions package intake |
 | POST | `/api/correspondence/packages/:id/adoption` |  |

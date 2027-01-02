@@ -183,6 +183,7 @@ export default class ApiService extends Service {
               "POST /api/correspondence/reports": "nebula.dispatch",
               "GET /api/correspondence/receipts/:receiptId": "nebula.dispatch",
               "GET /api/correspondence/discovery": "nebula.dispatch",
+              "POST /api/correspondence/admissions/evaluate": "nebula.dispatch",
               "POST /api/correspondence/inquiries/compile": "nebula.dispatch",
               "POST /api/correspondence/packages": "nebula.dispatch",
               "POST /api/correspondence/packages/:id/adoption": "nebula.dispatch",

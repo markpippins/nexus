@@ -819,8 +819,8 @@ describe('NC-04: Role opportunity advertisement & visiting-lease admission evalu
       verifiedAt: '2027-01-01T11:50:00Z',
       disclosable: true,
       authorizedPeers: ['peer:titanium'],
-      internalEndpoint: 'http://192.168.1.207:5432/secret',
-      internalCredentials: 'super-secret-token',
+      internalEndpoint: 'https://internal.example.test:5432/private',
+      internalCredentials: 'opaque-marker-value',
       internalRoleAssignments: ['planner@iridium'],
       privateMemberCount: 7,
     });
@@ -933,7 +933,7 @@ describe('NC-04: Role opportunity advertisement & visiting-lease admission evalu
     const serialized = JSON.stringify(d1.response);
     expect(serialized).not.toContain('internalEndpoint');
     expect(serialized).not.toContain('internalCredentials');
-    expect(serialized).not.toContain('super-secret-token');
+    expect(serialized).not.toContain('opaque-marker-value');
     expect(serialized).not.toContain('internalRoleAssignments');
     expect(serialized).not.toContain('privateMemberCount');
     expect(serialized).not.toContain('opp-restricted-dba');
@@ -1136,7 +1136,7 @@ describe('NC-04: Role opportunity advertisement & visiting-lease admission evalu
             verifiedAt: new Date().toISOString(),
             disclosable: true,
             authorizedPeers: ['nexus-titanium'],
-            internalEndpoint: 'http://192.168.1.207:5432',
+            internalEndpoint: 'https://internal.example.test:5432',
           },
         ],
       }),
