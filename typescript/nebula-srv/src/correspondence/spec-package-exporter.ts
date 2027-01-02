@@ -63,7 +63,26 @@ export interface DecisionExportRecord {
 
 export interface SpecExportSource {
   fetchSpecsAsOf(specIds: string[], asOfCutoff: string): Promise<SpecExportRecord[]>;
-  fetchDecisionsAsOf(decisionIds: string[], asOfCutoff: string): Promise<DecisionExportRecord[]>;
+  fetchDecisionsAsOf(
+    decisionIds: string[],
+    asOfCutoff: string,
+    specKeys?: string[],
+  ): Promise<DecisionExportRecord[]>;
+}
+
+export interface ExportSpecPackageInput {
+  specIds: string[];
+  decisionIds?: string[];
+  asOfCutoff: string;
+  peerId: string;
+  packageId?: string;
+  nowIso?: string;
+}
+
+export interface ExportSignedBundleInput extends ExportSpecPackageInput {
+  signedAt: string;
+  credentials: SigningCredentials;
+  outputPath?: string;
 }
 
 /**
@@ -107,14 +126,24 @@ export class InMemorySpecExportSource implements SpecExportSource {
       .sort((a, b) => a.stableId.localeCompare(b.stableId) || a.revision - b.revision);
   }
 
-  async fetchDecisionsAsOf(decisionIds: string[], asOfCutoff: string): Promise<DecisionExportRecord[]> {
+  async fetchDecisionsAsOf(
+    decisionIds: string[],
+    asOfCutoff: string,
+    specKeys: string[] = [],
+  ): Promise<DecisionExportRecord[]> {
     const cutoffMs = Date.parse(asOfCutoff);
     if (Number.isNaN(cutoffMs)) {
       throw new Error(`Invalid asOfCutoff timestamp: ${asOfCutoff}`);
     }
-    const wanted = new Set(decisionIds);
+    const wantedIds = new Set(decisionIds);
+    const wantedKeys = new Set(specKeys);
     return this.decisions
-      .filter((d) => wanted.has(d.stableId) && Date.parse(d.createdAt) <= cutoffMs)
+      .filter((d) => {
+        if (Date.parse(d.createdAt) > cutoffMs) return false;
+        if (wantedIds.has(d.stableId)) return true;
+        if (wantedKeys.size > 0 && d.affectedKeys?.some((k) => wantedKeys.has(k))) return true;
+        return false;
+      })
       .sort((a, b) => a.stableId.localeCompare(b.stableId));
   }
 }
@@ -124,10 +153,23 @@ interface ArchitectSpecHistoryRow extends Record<string, unknown> {
   title: string;
   content: Record<string, unknown> | null;
   metadata: Record<string, unknown> | null;
+  resolved_key?: string | null;
+  resolved_revision?: number | string | null;
+  resolved_namespace?: string | null;
   valid_from: string | Date;
   valid_until: string | Date;
   recorded_on_dt: string | Date;
   recorded_until_dt: string | Date;
+}
+
+interface AgentRecordDecisionRow extends Record<string, unknown> {
+  id: string;
+  role: string | null;
+  title: string;
+  content: string | Record<string, unknown> | null;
+  tags: string[] | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string | Date;
 }
 
 interface PebDecisionRow extends Record<string, unknown> {
@@ -145,9 +187,22 @@ function toIso(v: string | Date): string {
   return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
 }
 
+function parseRevision(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isInteger(val) && val > 0) return val;
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number.parseInt(val.trim(), 10);
+    if (parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+function nonEmptyString(val: unknown): string | undefined {
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+}
+
 /**
  * PostgreSQL SpecExportSource querying `nebula.architect_specs_history` at half-open UTC
- * `asOfCutoff` plus linked `peb.decisions`.
+ * `asOfCutoff` plus governing decisions from `nebula.agent_records` (with `peb.decisions` fallback).
  */
 export class PostgresSpecExportSource implements SpecExportSource {
   constructor(private readonly db: PgQueryable) {}
@@ -155,30 +210,53 @@ export class PostgresSpecExportSource implements SpecExportSource {
   async fetchSpecsAsOf(specIds: string[], asOfCutoff: string): Promise<SpecExportRecord[]> {
     if (specIds.length === 0) return [];
     const sql = `
-      SELECT id::text, title, content, metadata, valid_from, valid_until, recorded_on_dt, recorded_until_dt
+      SELECT
+        id::text,
+        title,
+        content,
+        metadata,
+        COALESCE(content->>'key', metadata->>'key', metadata->>'stableId', id::text) AS resolved_key,
+        COALESCE(NULLIF(content->>'revision', '')::int, NULLIF(metadata->>'revision', '')::int, 1) AS resolved_revision,
+        COALESCE(metadata->>'artifactNamespace', metadata->>'branch', metadata->>'series', 'gestalt') AS resolved_namespace,
+        valid_from,
+        valid_until,
+        recorded_on_dt,
+        recorded_until_dt
       FROM nebula.architect_specs_history
       WHERE ($1::timestamptz >= recorded_on_dt AND $1::timestamptz < recorded_until_dt)
         AND ($1::timestamptz >= valid_from AND $1::timestamptz < valid_until)
-        AND (id::text = ANY($2::text[]) OR metadata->>'stableId' = ANY($2::text[]) OR metadata->>'key' = ANY($2::text[]))
-      ORDER BY COALESCE(metadata->>'stableId', metadata->>'key', id::text) ASC, id ASC
+        AND (
+          COALESCE(content->>'key', metadata->>'key', metadata->>'stableId', id::text) = ANY($2::text[])
+          OR id::text = ANY($2::text[])
+        )
+      ORDER BY COALESCE(content->>'key', metadata->>'key', metadata->>'stableId', id::text) ASC, id ASC
     `;
     const res = await this.db.query<ArchitectSpecHistoryRow>(sql, [asOfCutoff, specIds]);
     return res.rows.map((row) => {
+      const content = row.content ?? {};
       const meta = row.metadata ?? {};
       const stableId =
-        typeof meta.stableId === 'string'
-          ? meta.stableId
-          : typeof meta.key === 'string'
-            ? meta.key
-            : row.id;
-      const revision = typeof meta.revision === 'number' ? meta.revision : 1;
+        nonEmptyString(row.resolved_key) ??
+        nonEmptyString(content.key) ??
+        nonEmptyString(meta.key) ??
+        nonEmptyString(meta.stableId) ??
+        row.id;
+      const revision =
+        parseRevision(row.resolved_revision) ??
+        parseRevision(content.revision) ??
+        parseRevision(meta.revision) ??
+        1;
       const classification = (
         typeof meta.classification === 'string' && meta.classification in CLASSIFICATION_RANK
           ? meta.classification
           : 'internal'
       ) as ClassificationLevel;
       const artifactNamespace =
-        typeof meta.artifactNamespace === 'string' ? meta.artifactNamespace : 'specifications';
+        nonEmptyString(row.resolved_namespace) ??
+        nonEmptyString(meta.artifactNamespace) ??
+        nonEmptyString(meta.branch) ??
+        nonEmptyString(meta.series) ??
+        'gestalt';
       const governingDecisionIds = Array.isArray(meta.governingDecisionIds)
         ? meta.governingDecisionIds.map(String)
         : [];
@@ -189,7 +267,7 @@ export class PostgresSpecExportSource implements SpecExportSource {
         revision,
         classification,
         artifactNamespace,
-        content: row.content ?? {},
+        content,
         metadata: meta,
         governingDecisionIds,
         validFrom: toIso(row.valid_from),
@@ -200,28 +278,126 @@ export class PostgresSpecExportSource implements SpecExportSource {
     });
   }
 
-  async fetchDecisionsAsOf(decisionIds: string[], asOfCutoff: string): Promise<DecisionExportRecord[]> {
-    if (decisionIds.length === 0) return [];
-    const sql = `
-      SELECT id::text, adr_number, title, status, summary, affected_keys, author_id, created_at
-      FROM peb.decisions
-      WHERE created_at <= $1::timestamptz
-        AND id::text = ANY($2::text[])
+  async fetchDecisionsAsOf(
+    decisionIds: string[],
+    asOfCutoff: string,
+    specKeys: string[] = [],
+  ): Promise<DecisionExportRecord[]> {
+    const cutoffMs = Date.parse(asOfCutoff);
+    if (Number.isNaN(cutoffMs)) {
+      throw new Error(`Invalid asOfCutoff timestamp: ${asOfCutoff}`);
+    }
+    const cleanDecisionIds = [...new Set(decisionIds.filter(Boolean))].sort();
+    const cleanSpecKeys = [...new Set(specKeys.filter(Boolean))].sort();
+    if (cleanDecisionIds.length === 0 && cleanSpecKeys.length === 0) {
+      return [];
+    }
+
+    const byId = new Map<string, DecisionExportRecord>();
+
+    // 1. Primary source: nebula.agent_records (record_type = 'decision') with temporal cutoff & half-open bitemporal window
+    const specKeyPatterns = cleanSpecKeys.map((k) => `%${k}%`);
+    const specKeyTags = [
+      ...new Set(
+        cleanSpecKeys.flatMap((k) => [k, k.toLowerCase(), `spec:${k}`, `spec:${k.toLowerCase()}`]),
+      ),
+    ];
+    const agentRecordsSql = `
+      SELECT id::text, role, title, content, tags, metadata, created_at
+      FROM nebula.agent_records
+      WHERE record_type = 'decision'
+        AND created_at <= $1::timestamptz
+        AND ($1::timestamptz >= recorded_on_dt AND $1::timestamptz < recorded_until_dt)
+        AND (
+          id::text = ANY($2::text[])
+          OR title ILIKE ANY($3::text[])
+          OR tags && $4::text[]
+        )
       ORDER BY id::text ASC
     `;
-    const res = await this.db.query<PebDecisionRow>(sql, [asOfCutoff, decisionIds]);
-    return res.rows.map((row) => ({
-      stableId: row.id,
-      adrNumber: row.adr_number ?? undefined,
-      title: row.title,
-      status: row.status,
-      classification: 'internal',
-      artifactNamespace: 'decisions',
-      summary: row.summary ?? {},
-      affectedKeys: row.affected_keys ?? [],
-      authorId: row.author_id,
-      createdAt: toIso(row.created_at),
-    }));
+    const agentRes = await this.db.query<AgentRecordDecisionRow>(agentRecordsSql, [
+      asOfCutoff,
+      cleanDecisionIds,
+      specKeyPatterns,
+      specKeyTags,
+    ]);
+    for (const row of agentRes.rows) {
+      const createdAtIso = toIso(row.created_at);
+      if (Date.parse(createdAtIso) > cutoffMs) {
+        continue;
+      }
+      const meta = row.metadata ?? {};
+      const tags = Array.isArray(row.tags) ? row.tags : [];
+      const matchedSpecKeys = cleanSpecKeys.filter(
+        (k) =>
+          row.title.toLowerCase().includes(k.toLowerCase()) ||
+          tags.some((t) => t.toLowerCase() === k.toLowerCase() || t.toLowerCase() === `spec:${k.toLowerCase()}`),
+      );
+      const metaAffected = Array.isArray(meta.affectedKeys) ? meta.affectedKeys.map(String) : [];
+      const affectedKeys = [...new Set([...metaAffected, ...matchedSpecKeys])].sort();
+      const summary: Record<string, unknown> =
+        row.content && typeof row.content === 'object' && !Array.isArray(row.content)
+          ? row.content
+          : typeof row.content === 'string' && row.content.length > 0
+            ? { text: row.content }
+            : {};
+
+      byId.set(row.id, {
+        stableId: row.id,
+        adrNumber: nonEmptyString(meta.adrNumber) ?? nonEmptyString(meta.adr_number),
+        title: row.title,
+        status: nonEmptyString(meta.status) ?? 'ACCEPTED',
+        classification: (
+          typeof meta.classification === 'string' && meta.classification in CLASSIFICATION_RANK
+            ? meta.classification
+            : 'internal'
+        ) as ClassificationLevel,
+        artifactNamespace: nonEmptyString(meta.artifactNamespace) ?? 'decisions',
+        summary,
+        affectedKeys,
+        authorId: nonEmptyString(row.role) ?? 'architect',
+        createdAt: createdAtIso,
+      });
+    }
+
+    // 2. Fallback / supplement: peb.decisions (gracefully tolerate missing or empty table)
+    try {
+      const pebSql = `
+        SELECT id::text, adr_number, title, status, summary, affected_keys, author_id, created_at
+        FROM peb.decisions
+        WHERE created_at <= $1::timestamptz
+          AND (id::text = ANY($2::text[]) OR affected_keys && $3::text[])
+        ORDER BY id::text ASC
+      `;
+      const pebRes = await this.db.query<PebDecisionRow>(pebSql, [
+        asOfCutoff,
+        cleanDecisionIds,
+        cleanSpecKeys,
+      ]);
+      for (const row of pebRes.rows) {
+        if (byId.has(row.id)) continue;
+        const createdAtIso = toIso(row.created_at);
+        if (Date.parse(createdAtIso) > cutoffMs) {
+          continue;
+        }
+        byId.set(row.id, {
+          stableId: row.id,
+          adrNumber: row.adr_number ?? undefined,
+          title: row.title,
+          status: row.status,
+          classification: 'internal',
+          artifactNamespace: 'decisions',
+          summary: row.summary ?? {},
+          affectedKeys: row.affected_keys ?? [],
+          authorId: row.author_id,
+          createdAt: createdAtIso,
+        });
+      }
+    } catch {
+      // peb.decisions is optional fallback; missing relation or empty result is non-fatal
+    }
+
+    return [...byId.values()].sort((a, b) => a.stableId.localeCompare(b.stableId));
   }
 }
 
@@ -300,16 +476,10 @@ export class SpecPackageExporter {
   /**
    * Export a deterministic, policy-filtered SpecExchangePackage as of `asOfCutoff`.
    */
-  async exportPackage(params: {
-    specIds: string[];
-    asOfCutoff: string;
-    peerId: string;
-    packageId?: string;
-    nowIso?: string;
-  }): Promise<ExportPackageOutcome> {
+  async exportPackage(params: ExportSpecPackageInput): Promise<ExportPackageOutcome> {
     const nowIso = params.nowIso ?? params.asOfCutoff;
     const auth = authorizeOfflineExport(this.peerRegistry.getBinding(params.peerId), nowIso);
-    if (!auth.ok) {
+    if ('error' in auth) {
       return auth;
     }
     const binding = auth.binding;
@@ -321,16 +491,86 @@ export class SpecPackageExporter {
     const decisionApprovedFields =
       binding.approvedFields['decision.read'] ?? ['stableId', 'adrNumber', 'title', 'status', 'summary', 'authorId', 'createdAt'];
 
-    const items: PackageManifestItem[] = [];
-    const referencedDecisionIds = new Set<string>();
+    const eligibleSpecs = specs.filter(
+      (spec) =>
+        CLASSIFICATION_RANK[spec.classification] <= CLASSIFICATION_RANK[binding.classificationCeiling] &&
+        binding.artifactNamespaces.includes(spec.artifactNamespace),
+    );
 
-    for (const spec of specs) {
-      if (CLASSIFICATION_RANK[spec.classification] > CLASSIFICATION_RANK[binding.classificationCeiling]) {
+    const explicitDecisionIds = new Set<string>(params.decisionIds ?? []);
+    const referencedDecisionIds = new Set<string>(explicitDecisionIds);
+    for (const spec of eligibleSpecs) {
+      for (const depId of spec.governingDecisionIds ?? []) {
+        referencedDecisionIds.add(depId);
+      }
+    }
+    const exportedSpecKeys = eligibleSpecs.map((s) => s.stableId);
+
+    const resolvedDecisions =
+      referencedDecisionIds.size > 0 || exportedSpecKeys.length > 0
+        ? await this.source.fetchDecisionsAsOf(
+            [...referencedDecisionIds].sort(),
+            params.asOfCutoff,
+            exportedSpecKeys,
+          )
+        : [];
+
+    const items: PackageManifestItem[] = [];
+    const includedDecisionIds = new Set<string>();
+
+    for (const dec of resolvedDecisions) {
+      const decClass = dec.classification ?? 'internal';
+      if (CLASSIFICATION_RANK[decClass] > CLASSIFICATION_RANK[binding.classificationCeiling]) {
         continue;
       }
-      if (!binding.artifactNamespaces.includes(spec.artifactNamespace)) {
+      const decNamespace = dec.artifactNamespace ?? 'decisions';
+      if (
+        binding.artifactNamespaces.length > 0 &&
+        !binding.artifactNamespaces.includes(decNamespace) &&
+        !binding.artifactNamespaces.includes('specifications')
+      ) {
         continue;
       }
+      const fullDecPayload: Record<string, unknown> = {
+        stableId: dec.stableId,
+        ...(dec.adrNumber ? { adrNumber: dec.adrNumber } : {}),
+        title: dec.title,
+        status: dec.status,
+        summary: dec.summary,
+        ...(dec.affectedKeys ? { affectedKeys: [...dec.affectedKeys].sort() } : {}),
+        authorId: dec.authorId,
+        createdAt: dec.createdAt,
+      };
+      const projectedDec = projectFields(fullDecPayload, decisionApprovedFields);
+      if (Object.keys(projectedDec).length === 0) {
+        continue;
+      }
+      includedDecisionIds.add(dec.stableId);
+      const decSha = sha256Hex(canonicalJson(projectedDec));
+      items.push({
+        sourceInstance: this.sourceInstance,
+        stableId: dec.stableId,
+        kind: 'governing_decision',
+        revision: 1,
+        canonicalizationVersion: 'c14n-v1',
+        sha256: decSha,
+        required: true,
+        payload: projectedDec,
+      });
+    }
+
+    for (const spec of eligibleSpecs) {
+      const linkedDecisions = new Set<string>(spec.governingDecisionIds ?? []);
+      for (const dec of resolvedDecisions) {
+        if (!includedDecisionIds.has(dec.stableId)) continue;
+        if (
+          dec.affectedKeys?.includes(spec.stableId) ||
+          (explicitDecisionIds.has(dec.stableId) && eligibleSpecs.length === 1)
+        ) {
+          linkedDecisions.add(dec.stableId);
+        }
+      }
+      const deps = [...linkedDecisions].sort();
 
       const fullSpecPayload: Record<string, unknown> = {
         key: spec.stableId,
@@ -340,18 +580,13 @@ export class SpecPackageExporter {
         classification: spec.classification,
         artifactNamespace: spec.artifactNamespace,
         content: spec.content,
-        governingDecisionIds: [...new Set(spec.governingDecisionIds ?? [])].sort(),
+        governingDecisionIds: deps,
         validFrom: spec.validFrom,
         validUntil: spec.validUntil,
       };
       const projectedPayload = projectFields(fullSpecPayload, specApprovedFields);
       if (Object.keys(projectedPayload).length === 0) {
         continue;
-      }
-
-      const deps = [...new Set(spec.governingDecisionIds ?? [])].sort();
-      for (const depId of deps) {
-        referencedDecisionIds.add(depId);
       }
 
       const itemSha = sha256Hex(canonicalJson(projectedPayload));
@@ -366,52 +601,6 @@ export class SpecPackageExporter {
         ...(deps.length > 0 ? { dependsOn: deps } : {}),
         payload: projectedPayload,
       });
-    }
-
-    if (referencedDecisionIds.size > 0) {
-      const decisions = await this.source.fetchDecisionsAsOf(
-        [...referencedDecisionIds].sort(),
-        params.asOfCutoff,
-      );
-      for (const dec of decisions) {
-        const decClass = dec.classification ?? 'internal';
-        if (CLASSIFICATION_RANK[decClass] > CLASSIFICATION_RANK[binding.classificationCeiling]) {
-          continue;
-        }
-        const decNamespace = dec.artifactNamespace ?? 'decisions';
-        if (
-          binding.artifactNamespaces.length > 0 &&
-          !binding.artifactNamespaces.includes(decNamespace) &&
-          !binding.artifactNamespaces.includes('specifications')
-        ) {
-          continue;
-        }
-        const fullDecPayload: Record<string, unknown> = {
-          stableId: dec.stableId,
-          ...(dec.adrNumber ? { adrNumber: dec.adrNumber } : {}),
-          title: dec.title,
-          status: dec.status,
-          summary: dec.summary,
-          ...(dec.affectedKeys ? { affectedKeys: [...dec.affectedKeys].sort() } : {}),
-          authorId: dec.authorId,
-          createdAt: dec.createdAt,
-        };
-        const projectedDec = projectFields(fullDecPayload, decisionApprovedFields);
-        if (Object.keys(projectedDec).length === 0) {
-          continue;
-        }
-        const decSha = sha256Hex(canonicalJson(projectedDec));
-        items.push({
-          sourceInstance: this.sourceInstance,
-          stableId: dec.stableId,
-          kind: 'governing_decision',
-          revision: 1,
-          canonicalizationVersion: 'c14n-v1',
-          sha256: decSha,
-          required: true,
-          payload: projectedDec,
-        });
-      }
     }
 
     items.sort((a, b) => a.stableId.localeCompare(b.stableId));
@@ -445,18 +634,10 @@ export class SpecPackageExporter {
    * Export and sign a byte-identical `.nexus-pkg.json` bundle.
    * Writes zero bytes if the peer fails the export policy gate.
    */
-  async exportSignedBundle(params: {
-    specIds: string[];
-    asOfCutoff: string;
-    peerId: string;
-    packageId?: string;
-    nowIso?: string;
-    signedAt: string;
-    credentials: SigningCredentials;
-    outputPath?: string;
-  }): Promise<ExportSignedBundleOutcome> {
+  async exportSignedBundle(params: ExportSignedBundleInput): Promise<ExportSignedBundleOutcome> {
     const exported = await this.exportPackage({
       specIds: params.specIds,
+      decisionIds: params.decisionIds,
       asOfCutoff: params.asOfCutoff,
       peerId: params.peerId,
       packageId: params.packageId,

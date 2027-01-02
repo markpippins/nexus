@@ -284,4 +284,101 @@ class SignedPackageBundleTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("INVALID_SIGNATURE"));
     }
+
+    @Test
+    void verifiesAndIngestsRealTsExportedGs05BundleAcrossCleanAndSeededStores(@TempDir Path tmpDir) throws Exception {
+        byte[] bundleBytes;
+        String pubKeyPem;
+        try (var bundleStream = getClass().getResourceAsStream("/correspondence/ts-exported-gs05-bundle.nexus-pkg.json");
+             var pubKeyStream = getClass().getResourceAsStream("/correspondence/ts-exported-gs05-pubkey.pem")) {
+            assertNotNull(bundleStream, "TS-exported golden bundle resource must exist");
+            assertNotNull(pubKeyStream, "TS-exported golden public key PEM resource must exist");
+            bundleBytes = bundleStream.readAllBytes();
+            pubKeyPem = new String(pubKeyStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        Path goldenFile = tmpDir.resolve("ts-exported-gs05-bundle.nexus-pkg.json");
+        Files.write(goldenFile, bundleBytes);
+
+        JsonNode goldenJson = CanonicalJson.MAPPER.readTree(bundleBytes);
+        String expectedPackageId = goldenJson.path("package").path("packageId").asText();
+        String expectedSourceDigest = goldenJson.path("package").path("sourceDigest").asText();
+        assertEquals("pkg-ts-exported-gs05-rev1", expectedPackageId);
+
+        CapabilityRegistry registry = new CapabilityRegistry();
+        registry.bind(peerBinding("iridium", "allow_offline_package", "ed25519", "iridium-ed25519-k1", pubKeyPem, null));
+        PeerSignatureVerifier verifier = new PeerSignatureVerifier();
+
+        // 1. Clean independent store
+        CorrespondenceService cleanStore = new CorrespondenceService("titanium-clean", 256 * 1024);
+        FileCorrespondenceAdapter cleanAdapter = new FileCorrespondenceAdapter(cleanStore, registry);
+        PackageReceipt cleanReceipt = cleanAdapter.submitSignedPackageBundle(
+                goldenFile, verifier, registry, Instant.parse(SIGNED_AT));
+
+        assertEquals(expectedPackageId, cleanReceipt.packageId());
+        assertEquals("iridium", cleanReceipt.sourceInstance());
+        assertEquals("understood", cleanReceipt.state());
+        assertEquals(expectedSourceDigest, cleanReceipt.packageDigest());
+        assertEquals(expectedSourceDigest, cleanReceipt.sourceDigest());
+        assertTrue(cleanReceipt.rulingAccounted());
+        assertEquals("pending", cleanReceipt.localAdoptionStatus());
+        assertEquals(0, cleanReceipt.automaticAdoptions());
+        assertEquals(0, cleanReceipt.executionEffects());
+
+        // 2. Seeded independent store (pre-populated with a different package)
+        CorrespondenceService seededStore = new CorrespondenceService("titanium-seeded", 256 * 1024);
+        ObjectNode priorPkgNode = buildGs05PackageNode("iridium", "pkg-prior-seed-other", "2026-12-20T00:00:00.000Z");
+        var priorPkg = CanonicalJson.MAPPER.treeToValue(
+                priorPkgNode, org.nexus.correspondence.model.CorrespondenceModels.PackageRequest.class);
+        PackageReceipt priorReceipt = seededStore.ingest(priorPkg, "iridium");
+        assertEquals("understood", priorReceipt.state());
+
+        FileCorrespondenceAdapter seededAdapter = new FileCorrespondenceAdapter(seededStore, registry);
+        PackageReceipt seededReceipt = seededAdapter.submitSignedPackageBundle(
+                goldenFile, verifier, registry, Instant.parse(SIGNED_AT));
+
+        assertEquals(cleanReceipt.packageDigest(), seededReceipt.packageDigest());
+        assertEquals("understood", seededReceipt.state());
+        assertTrue(seededReceipt.rulingAccounted());
+        assertEquals("pending", seededReceipt.localAdoptionStatus());
+        assertEquals(0, seededReceipt.automaticAdoptions());
+        assertEquals(0, seededReceipt.executionEffects());
+
+        // 3. Re-delivery idempotency on seeded store
+        PackageReceipt replayedReceipt = seededAdapter.submitSignedPackageBundle(
+                goldenFile, verifier, registry, Instant.parse(SIGNED_AT));
+        assertEquals(seededReceipt.packageDigest(), replayedReceipt.packageDigest());
+        assertEquals(0, seededStore.packageConflictCount());
+
+        // 4. Conflicting-version quarantine (409 / PACKAGE_CONFLICT_QUARANTINED) for same packageId
+        ObjectNode conflictingPkgNode = buildGs05PackageNode("iridium", expectedPackageId, "2026-12-31T13:00:00.000Z");
+        var conflictingPkg = CanonicalJson.MAPPER.treeToValue(
+                conflictingPkgNode, org.nexus.correspondence.model.CorrespondenceModels.PackageRequest.class);
+        CorrespondenceService.Rejected conflictEx = assertThrows(
+                CorrespondenceService.Rejected.class,
+                () -> seededStore.ingest(conflictingPkg, "iridium"));
+        assertEquals("PACKAGE_CONFLICT_QUARANTINED", conflictEx.getMessage());
+        assertEquals(1, seededStore.packageConflictCount());
+
+        // 5. Tampered golden bundle rejected with BUNDLE_SHA256_MISMATCH
+        Path tamperedGolden = tmpDir.resolve("ts-exported-gs05-tampered.nexus-pkg.json");
+        String goldenText = new String(bundleBytes, java.nio.charset.StandardCharsets.UTF_8);
+        Files.writeString(tamperedGolden, goldenText.replace("ADR-062", "ADR-999"));
+        CorrespondenceService.Rejected tamperedEx = assertThrows(
+                CorrespondenceService.Rejected.class,
+                () -> cleanAdapter.submitSignedPackageBundle(tamperedGolden, verifier, registry, Instant.parse(SIGNED_AT)));
+        assertEquals("BUNDLE_SHA256_MISMATCH", tamperedEx.getMessage());
+
+        // 6. Wrong-provenance rejection (signature.originId != package.sourceInstance)
+        KeyPair rogueKp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        registry.bind(peerBinding("rogue-peer", "allow_offline_package", "ed25519", "rogue-k1",
+                PeerSignatureVerifier.toPublicKeyPem(rogueKp.getPublic()), null));
+        Path wrongProvFile = tmpDir.resolve("ts-exported-gs05-wrong-prov.nexus-pkg.json");
+        Files.writeString(wrongProvFile, buildSignedBundleJson(
+                (ObjectNode) goldenJson.path("package"), "ed25519", "rogue-k1", "rogue-peer", SIGNED_AT, rogueKp, null));
+        CorrespondenceService.Rejected wrongProvEx = assertThrows(
+                CorrespondenceService.Rejected.class,
+                () -> cleanAdapter.submitSignedPackageBundle(wrongProvFile, verifier, registry, Instant.parse(SIGNED_AT)));
+        assertEquals("UNTRUSTED_PROVENANCE", wrongProvEx.getMessage());
+    }
 }

@@ -86,6 +86,7 @@ export async function runOfflinePackageCli(
     const asOfCutoff = flags['as-of'] ?? new Date().toISOString();
     const signedAt = flags['signed-at'] ?? asOfCutoff;
     const specIds = (flags['spec-ids'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const decisionIds = (flags['decision-ids'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const outPath = flags['out'];
     const sourceFile = flags['source-file'];
     const algorithm = (flags['algorithm'] ?? 'ed25519') as PeerAuthScheme;
@@ -119,6 +120,7 @@ export async function runOfflinePackageCli(
 
     const res = await exporter.exportSignedBundle({
       specIds,
+      ...(decisionIds.length > 0 ? { decisionIds } : {}),
       asOfCutoff,
       peerId,
       packageId: flags['package-id'],

@@ -584,7 +584,7 @@ describe('NC-06 Phase 1: Signed Offline Specification Package Exchange & Peer Au
     expect(receipt.executionEffects).toBe(0);
   });
 
-  it('queries nebula.architect_specs_history and peb.decisions via PostgresSpecExportSource with half-open UTC bounds', async () => {
+  it('queries nebula.architect_specs_history, nebula.agent_records, and peb.decisions via PostgresSpecExportSource with half-open UTC bounds', async () => {
     const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
     const mockDb: PgQueryable = {
       async query<T extends Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> {
@@ -611,6 +611,9 @@ describe('NC-06 Phase 1: Signed Offline Specification Package Exchange & Peer Au
             ],
           };
         }
+        if (sql.includes('agent_records')) {
+          return { rows: [] };
+        }
         return {
           rows: [
             {
@@ -630,7 +633,7 @@ describe('NC-06 Phase 1: Signed Offline Specification Package Exchange & Peer Au
 
     const pgSource = new PostgresSpecExportSource(mockDb);
     const specs = await pgSource.fetchSpecsAsOf(['GS-05'], AS_OF_CUTOFF);
-    const decisions = await pgSource.fetchDecisionsAsOf([GS05_DECISION_ID], AS_OF_CUTOFF);
+    const decisions = await pgSource.fetchDecisionsAsOf([GS05_DECISION_ID], AS_OF_CUTOFF, ['GS-05']);
 
     expect(specs).toHaveLength(1);
     expect(specs[0].stableId).toBe('GS-05');
@@ -638,7 +641,151 @@ describe('NC-06 Phase 1: Signed Offline Specification Package Exchange & Peer Au
     expect(decisions).toHaveLength(1);
     expect(decisions[0].stableId).toBe(GS05_DECISION_ID);
     expect(calls[0].sql).toContain('nebula.architect_specs_history');
+    expect(calls[0].sql).toContain("COALESCE(content->>'key', metadata->>'key', metadata->>'stableId', id::text)");
     expect(calls[0].sql).toContain('$1::timestamptz >= recorded_on_dt AND $1::timestamptz < recorded_until_dt');
-    expect(calls[1].sql).toContain('peb.decisions');
+    expect(calls[1].sql).toContain('nebula.agent_records');
+    expect(calls[2].sql).toContain('peb.decisions');
+  });
+
+  it('maps live iridium architect_specs_history content.key + nebula.agent_records decisions and enforces temporal cutoff', async () => {
+    const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+    const FUTURE_DECISION_ID = '99999999-2d49-4a70-98d1-88409d477216';
+
+    const mockDb: PgQueryable = {
+      async query<T extends Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> {
+        calls.push({ sql, params });
+        if (sql.includes('architect_specs_history')) {
+          return {
+            rows: [
+              {
+                id: '6319dc16-86fc-4beb-a08a-cbe1d2c0b8a6',
+                title: 'Gestalt Execution-Gate Prerequisite Semantics',
+                content: {
+                  key: 'GS-05',
+                  revision: '1',
+                  ruleId: 'GS-05',
+                  blockedByDirection: 'dependent_parent_to_prerequisite_child',
+                  temporalConvention: 'half_open_utc',
+                },
+                metadata: { branch: 'gestalt' },
+                valid_from: '2026-12-01T00:00:00.000Z',
+                valid_until: '9999-12-31T00:00:00.000Z',
+                recorded_on_dt: '2026-12-01T00:00:00.000Z',
+                recorded_until_dt: '9999-12-31T00:00:00.000Z',
+              } as unknown as T,
+            ],
+          };
+        }
+        if (sql.includes('agent_records')) {
+          // Include both an in-window ruling and a post-cutoff ruling to prove temporal cutoff exclusion
+          return {
+            rows: [
+              {
+                id: GS05_DECISION_ID,
+                role: 'architect',
+                title: 'GS-05 binding ruling: blocked_by edge orientation',
+                content: { ruling: 'dependent_parent_to_prerequisite_child' },
+                tags: ['GS-05', 'type:decision'],
+                metadata: { adrNumber: 'ADR-062', status: 'ACCEPTED' },
+                created_at: '2026-12-10T00:00:00.000Z',
+              } as unknown as T,
+              {
+                id: FUTURE_DECISION_ID,
+                role: 'architect',
+                title: 'GS-05 post-cutoff amendment',
+                content: { ruling: 'future_amendment' },
+                tags: ['GS-05', 'type:decision'],
+                metadata: { status: 'ACCEPTED' },
+                created_at: '2027-01-05T00:00:00.000Z',
+              } as unknown as T,
+            ],
+          };
+        }
+        // Simulate missing/empty peb.decisions gracefully
+        throw new Error('relation "peb.decisions" does not exist');
+      },
+    };
+
+    const pgSource = new PostgresSpecExportSource(mockDb);
+    const registry = new PeerDiscoveryRegistry();
+    registry.enrollPeer(
+      makeBinding({
+        peerInstanceId: 'titanium',
+        artifactNamespaces: ['gestalt', 'specifications', 'decisions'],
+      }),
+    );
+
+    const exporter = new SpecPackageExporter({
+      sourceInstance: 'iridium',
+      source: pgSource,
+      peerRegistry: registry,
+    });
+
+    const outcome = await exporter.exportPackage({
+      specIds: ['GS-05'],
+      decisionIds: [GS05_DECISION_ID, FUTURE_DECISION_ID],
+      asOfCutoff: AS_OF_CUTOFF,
+      peerId: 'titanium',
+    });
+
+    expect(outcome.ok).toBe(true);
+    const pkg = outcome.package!;
+    expect(pkg.items.map((i) => i.stableId)).toEqual([GS05_DECISION_ID, 'GS-05']);
+    expect(pkg.items.some((i) => i.stableId === FUTURE_DECISION_ID)).toBe(false);
+
+    const gs05 = pkg.items.find((i) => i.stableId === 'GS-05')!;
+    expect(gs05.revision).toBe(1);
+    expect(gs05.dependsOn).toEqual([GS05_DECISION_ID]);
+
+    const dec = pkg.items.find((i) => i.stableId === GS05_DECISION_ID)!;
+    expect(dec.kind).toBe('governing_decision');
+    expect(calls[0].sql).toContain("COALESCE(metadata->>'artifactNamespace', metadata->>'branch', metadata->>'series', 'gestalt')");
+    expect(calls[1].sql).toContain("record_type = 'decision'");
+    expect(calls[1].sql).toContain('created_at <= $1::timestamptz');
+  });
+
+  it('verifies the committed cross-runtime TS-exported golden GS-05 .nexus-pkg.json bundle', () => {
+    const resDir = path.resolve(
+      __dirname,
+      '../../../../../jvm/spring/nexus-core/nexus-core-correspondence/src/test/resources/correspondence',
+    );
+    const bundlePath = path.join(resDir, 'ts-exported-gs05-bundle.nexus-pkg.json');
+    const pubKeyPath = path.join(resDir, 'ts-exported-gs05-pubkey.pem');
+
+    expect(fs.existsSync(bundlePath)).toBe(true);
+    expect(fs.existsSync(pubKeyPath)).toBe(true);
+
+    const rawBundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+    const pubKeyPem = fs.readFileSync(pubKeyPath, 'utf8');
+
+    const receiverRegistry = new PeerDiscoveryRegistry();
+    receiverRegistry.enrollPeer(
+      makeBinding({
+        peerInstanceId: 'iridium',
+        artifactNamespaces: ['gestalt', 'specifications', 'decisions'],
+        authScheme: 'ed25519',
+        keyId: 'iridium-ed25519-k1',
+        publicKeyPem: pubKeyPem,
+      }),
+    );
+
+    const verdict = verifySignedPackageBundle({
+      bundle: rawBundle,
+      peerRegistry: receiverRegistry,
+      nowIso: SIGNED_AT,
+    });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.bundle!.package.packageId).toBe('pkg-ts-exported-gs05-rev1');
+    expect(verdict.bundle!.package.items.map((i) => i.stableId)).toEqual([GS05_DECISION_ID, 'GS-05']);
+
+    const exchange = new SpecPackageExchange(['iridium']);
+    const ingested = exchange.ingest(verdict.bundle!.package, 'iridium');
+    expect(ingested.ok).toBe(true);
+    expect(ingested.receipt!.state).toBe('understood');
+    expect(ingested.receipt!.packageDigest).toBe(verdict.bundle!.package.sourceDigest);
+    expect(ingested.receipt!.rulingAccounted).toBe(true);
+    expect(ingested.receipt!.localAdoptionStatus).toBe('pending');
+    expect(ingested.receipt!.automaticAdoptions).toBe(0);
+    expect(ingested.receipt!.executionEffects).toBe(0);
   });
 });
