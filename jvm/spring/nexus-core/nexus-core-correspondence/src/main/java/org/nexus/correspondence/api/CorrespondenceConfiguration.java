@@ -1,4 +1,5 @@
 package org.nexus.correspondence.api;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import org.nexus.correspondence.core.CanonicalJson;
 import org.nexus.correspondence.core.CapabilityRegistry;
@@ -9,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import javax.sql.DataSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -34,8 +36,9 @@ public class CorrespondenceConfiguration {
   }
 
   /**
-   * Load NC-04 peer bindings and publishable capabilities from NEXUS_CORRESPONDENCE_PEERS_CONFIG /
-   * nexus.correspondence.peers-config. Fails closed (empty registry) when unset or missing.
+   * Load NC-04 peer bindings, publishable capabilities, and visiting-role opportunities from
+   * NEXUS_CORRESPONDENCE_PEERS_CONFIG / nexus.correspondence.peers-config.
+   * Fails closed (empty registry, zero opportunities) when unset or missing.
    */
   @Bean
   public CapabilityRegistry capabilityRegistry(
@@ -81,14 +84,31 @@ public class CorrespondenceConfiguration {
         if (peer.get("approvedFields") instanceof Map<?, ?> fields) {
           fields.forEach((contract, names) -> approved.put((String) contract, strings(names)));
         }
-        Instant validFrom = Instant.parse(required(peer,"validFrom"));
-        Instant validUntil = Instant.parse(required(peer,"validUntil"));
+        Instant validFrom = Instant.parse(required(peer, "validFrom"));
+        Instant validUntil = Instant.parse(required(peer, "validUntil"));
         long freshnessMs = peer.get("evidenceFreshnessMaxAgeMs") instanceof Number n ? n.longValue() : -1;
-        int ceiling = CapabilityRegistry.classification(required(peer,"classificationCeiling"));
-        reg.bind(new CapabilityRegistry.Binding(id, audience, Set.copyOf(approved.keySet()),
+        int ceiling = CapabilityRegistry.classification(required(peer, "classificationCeiling"));
+        String policyVersion = Objects.toString(peer.get("policyVersion"), "pol-1");
+        Set<String> allowedRoles = peer.get("allowedRoles") instanceof List<?> list
+            ? new LinkedHashSet<>(list.stream().map(String::valueOf).toList())
+            : null;
+        Set<String> allowedScopes = peer.get("allowedScopes") instanceof List<?> list
+            ? new LinkedHashSet<>(list.stream().map(String::valueOf).toList())
+            : null;
+        List<CapabilityRegistry.RoleOpportunity> peerOpportunities = new ArrayList<>();
+        if (peer.get("opportunities") instanceof List<?> rawPeerOpps) {
+          for (Object o : rawPeerOpps) {
+            if (o instanceof Map<?, ?> oppMap) {
+              peerOpportunities.add(parseOpportunity((Map<String, Object>) oppMap));
+            }
+          }
+        }
+        reg.bind(new CapabilityRegistry.Binding(
+            id, audience, Set.copyOf(approved.keySet()),
             Set.copyOf(strings(peer.get("supportedRevisions"))), !Boolean.FALSE.equals(peer.get("revoked")),
             validFrom, validUntil, Instant.now(), freshnessMs, ceiling, Map.copyOf(approved),
-            Set.copyOf(strings(peer.get("allowedOperations"))), Set.copyOf(strings(peer.get("artifactNamespaces")))));
+            Set.copyOf(strings(peer.get("allowedOperations"))), Set.copyOf(strings(peer.get("artifactNamespaces"))),
+            policyVersion, allowedRoles, allowedScopes, peerOpportunities));
         count++;
       }
       List<Map<String, Object>> caps = (List<Map<String, Object>>) root.getOrDefault("capabilities", List.of());
@@ -106,9 +126,34 @@ public class CorrespondenceConfiguration {
             cap.get("verifiedAt") == null ? null : Instant.parse(required(cap,"verifiedAt")));
         count++;
       }
+      List<Map<String, Object>> opps = (List<Map<String, Object>>) root.getOrDefault("opportunities", List.of());
+      for (Map<String, Object> opp : opps) {
+        reg.publishOpportunity(parseOpportunity(opp));
+        count++;
+      }
       return count;
     } catch (Exception ex) {
       throw new IllegalStateException("Failed to load correspondence peers config: " + peersConfigPath, ex);
     }
+  }
+
+  private static CapabilityRegistry.RoleOpportunity parseOpportunity(Map<String, Object> opp) {
+    String opportunityId = Objects.toString(opp.get("opportunityId"), "");
+    String role = Objects.toString(opp.get("role"), "");
+    String scope = Objects.toString(opp.get("scope"), "");
+    String channel = Objects.toString(opp.get("channel"), "workrequest");
+    String requiredDoctrineDigest = Objects.toString(opp.get("requiredDoctrineDigest"), "");
+    int maxTtlSeconds = opp.get("maxTtlSeconds") instanceof Number n ? n.intValue() : 3600;
+    int maxBudgetUnits = opp.get("maxBudgetUnits") instanceof Number n ? n.intValue() : 100;
+    String classification = Objects.toString(opp.get("classification"), "internal");
+    boolean verified = Boolean.TRUE.equals(opp.get("locallyVerified"));
+    Instant verifiedAt = opp.get("verifiedAt") != null ? Instant.parse(String.valueOf(opp.get("verifiedAt"))) : Instant.now();
+    boolean disclosable = !Boolean.FALSE.equals(opp.get("disclosable"));
+    Set<String> authorizedPeers = opp.get("authorizedPeers") instanceof List<?> list
+        ? new LinkedHashSet<>(list.stream().map(String::valueOf).toList())
+        : null;
+    return new CapabilityRegistry.RoleOpportunity(
+        opportunityId, role, scope, channel, requiredDoctrineDigest,
+        maxTtlSeconds, maxBudgetUnits, classification, verified, verifiedAt, disclosable, authorizedPeers);
   }
 }

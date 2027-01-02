@@ -109,6 +109,7 @@ class CorrespondenceControllerTest {
                 "validFrom": "%s",
                 "validUntil": "%s",
                 "revoked": false,
+                "policyVersion": "pol-1",
                 "evidenceFreshnessMaxAgeMs": 86400000
               }],
               "capabilities": [{
@@ -122,6 +123,18 @@ class CorrespondenceControllerTest {
                 "locallyVerified": true,
                 "classification": "internal",
                 "disclosable": true
+              }],
+              "opportunities": [{
+                "opportunityId": "opp-unauth",
+                "role": "planner",
+                "scope": "gestalt",
+                "channel": "workrequest",
+                "requiredDoctrineDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "maxTtlSeconds": 3600,
+                "maxBudgetUnits": 200,
+                "classification": "internal",
+                "locallyVerified": true,
+                "disclosable": true
               }]
             }
             """.formatted(now.minusSeconds(3600), now.plusSeconds(3600), now));
@@ -132,12 +145,156 @@ class CorrespondenceControllerTest {
                         .param("audience", "nexus-titanium")
                         .param("revisions", "1.0"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].name").value("specification.read"))
-                .andExpect(jsonPath("$[0].fields.length()").value(2));
+                .andExpect(jsonPath("$.contracts[0].contractName").value("specification.read"))
+                .andExpect(jsonPath("$.contracts[0].approvedFields.length()").value(2))
+                .andExpect(jsonPath("$.opportunities.length()").value(0));
         configuredMvc.perform(get("/api/correspondence/discovery")
                         .header("x-correspondence-origin", "unknown")
                         .param("audience", "nexus-titanium")
                         .param("revisions", "1.0"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test void filtersOpportunitiesWithholdsOnRevocationAndEvaluatesVisitingAdmissions(@TempDir Path tmpDir) throws Exception {
+        String digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        Path cfg = tmpDir.resolve("mobility-peers.json");
+        Files.writeString(cfg, """
+            {
+              "peers": [{
+                "peerInstanceId": "nexus-iridium",
+                "audience": "nexus-titanium",
+                "approvedFields": { "specification.read": ["key"] },
+                "classificationCeiling": "internal",
+                "supportedRevisions": ["1.0"],
+                "validFrom": "2026-01-01T00:00:00Z",
+                "validUntil": "2028-01-01T00:00:00Z",
+                "revoked": false,
+                "policyVersion": "pol-mob-1",
+                "evidenceFreshnessMaxAgeMs": 86400000,
+                "allowedRoles": ["planner", "dba"],
+                "allowedScopes": ["gestalt", "migrations"]
+              }],
+              "opportunities": [
+                {
+                  "opportunityId": "opp-planner-gestalt",
+                  "role": "planner",
+                  "scope": "gestalt",
+                  "channel": "workrequest",
+                  "requiredDoctrineDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "maxTtlSeconds": 3600,
+                  "maxBudgetUnits": 300,
+                  "classification": "internal",
+                  "locallyVerified": true,
+                  "disclosable": true,
+                  "authorizedPeers": ["nexus-iridium"]
+                },
+                {
+                  "opportunityId": "opp-restricted-dba",
+                  "role": "dba",
+                  "scope": "migrations",
+                  "channel": "interactive",
+                  "requiredDoctrineDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "maxTtlSeconds": 3600,
+                  "maxBudgetUnits": 300,
+                  "classification": "restricted",
+                  "locallyVerified": true,
+                  "disclosable": true,
+                  "authorizedPeers": ["nexus-iridium"]
+                },
+                {
+                  "opportunityId": "opp-default-forbidden",
+                  "role": "planner",
+                  "scope": "default",
+                  "channel": "workrequest",
+                  "requiredDoctrineDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "maxTtlSeconds": 3600,
+                  "maxBudgetUnits": 300,
+                  "classification": "public",
+                  "locallyVerified": true,
+                  "disclosable": true,
+                  "authorizedPeers": ["nexus-iridium"]
+                }
+              ]
+            }
+            """);
+
+        CapabilityRegistry reg = new CorrespondenceConfiguration().capabilityRegistry(cfg.toString());
+        MockMvc configuredMvc = MockMvcBuilders.standaloneSetup(new CorrespondenceController(new CorrespondenceService(), reg)).build();
+
+        // Only internal non-default opportunity is advertised
+        configuredMvc.perform(get("/api/correspondence/discovery")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .param("audience", "nexus-titanium")
+                        .param("revisions", "1.0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.opportunities.length()").value(1))
+                .andExpect(jsonPath("$.opportunities[0].opportunityId").value("opp-planner-gestalt"))
+                .andExpect(jsonPath("$.opportunities[0].requiredDoctrineDigest").value(digest));
+
+        // Valid visiting admission -> 200 non-commissioning verdict
+        String validBody = """
+            {
+              "originInstanceId": "nexus-iridium",
+              "homeLeaseRef": "lease-iridium-1",
+              "role": "planner",
+              "requestedScope": "gestalt",
+              "channel": "workrequest",
+              "ttlSeconds": 1800,
+              "budgetUnits": 150,
+              "presentedDoctrineDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+            """;
+        configuredMvc.perform(post("/api/correspondence/admissions/evaluate")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verdict").value("admitted"))
+                .andExpect(jsonPath("$.reason").value("ADMITTED"))
+                .andExpect(jsonPath("$.ambientAccessGranted").value(false))
+                .andExpect(jsonPath("$.automaticWorkCommissioned").value(0))
+                .andExpect(jsonPath("$.opportunityId").value("opp-planner-gestalt"));
+
+        // scope='default' denied -> 409 DEFAULT_SCOPE_FORBIDDEN
+        configuredMvc.perform(post("/api/correspondence/admissions/evaluate")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validBody.replace("\"gestalt\"", "\"default\"")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.verdict").value("denied"))
+                .andExpect(jsonPath("$.reason").value("DEFAULT_SCOPE_FORBIDDEN"))
+                .andExpect(jsonPath("$.ambientAccessGranted").value(false))
+                .andExpect(jsonPath("$.automaticWorkCommissioned").value(0));
+
+        // Doctrine digest mismatch denied -> 409 DOCTRINE_DIGEST_MISMATCH
+        configuredMvc.perform(post("/api/correspondence/admissions/evaluate")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validBody.replace(digest, "f".repeat(64))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.verdict").value("denied"))
+                .andExpect(jsonPath("$.reason").value("DOCTRINE_DIGEST_MISMATCH"))
+                .andExpect(jsonPath("$.opportunityId").value("opp-planner-gestalt"));
+
+        // Origin mismatch -> 403
+        configuredMvc.perform(post("/api/correspondence/admissions/evaluate")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validBody.replace("\"nexus-iridium\"", "\"nexus-spoof\"")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("DISCLOSURE_REFUSED"));
+
+        // Revocation withholds discovery & admission -> 403
+        reg.revoke("nexus-iridium");
+        configuredMvc.perform(get("/api/correspondence/discovery")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .param("audience", "nexus-titanium")
+                        .param("revisions", "1.0"))
+                .andExpect(status().isForbidden());
+        configuredMvc.perform(post("/api/correspondence/admissions/evaluate")
+                        .header("x-correspondence-origin", "nexus-iridium")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validBody))
                 .andExpect(status().isForbidden());
     }
 }
