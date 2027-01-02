@@ -87,14 +87,46 @@ model PublishedContractSummary {
   verificationState: "locally_verified" | "unverified_claim";
 }
 
+model RoleOpportunitySummary {
+  opportunityId: string;
+  role: string;
+  scope: string;
+  channel: string;
+  requiredDoctrineDigest: string;
+  maxTtlSeconds: int32;
+  maxBudgetUnits: int32;
+  classification: "public" | "internal" | "restricted" | "confidential";
+  verificationState: "locally_verified" | "unverified_claim";
+}
+
 model PeerDiscoveryResponse {
   peerInstanceId: string;
   audience: string;
   policyVersion: string;
   negotiatedRevision: string;
   contracts: PublishedContractSummary[];
+  opportunities?: RoleOpportunitySummary[];
   claimsAutoTrusted: boolean;
   directDotsAdvertised: boolean;
+}
+
+model VisitingAdmissionRequest {
+  originInstanceId: string;
+  homeLeaseRef: string;
+  role: string;
+  requestedScope: string;
+  channel: string;
+  ttlSeconds: int32;
+  budgetUnits: int32;
+  presentedDoctrineDigest: string;
+}
+
+model VisitingAdmissionVerdict {
+  verdict: "admitted" | "denied";
+  reason: string;
+  ambientAccessGranted: boolean;
+  automaticWorkCommissioned: int32;
+  opportunityId?: string;
 }
 
 model CompiledPeerInquiry {
@@ -135,6 +167,35 @@ model SpecPackageIntakeRequest {
   canonicalizationVersion: string;
   sourceDigest: string;
   items: PackageManifestItem[];
+}
+
+model PackageSignature {
+  algorithm: "ed25519" | "hmac-sha256";
+  keyId: string;
+  originId: string;
+  signedAt: string;
+  signatureB64: string;
+}
+
+model SignedPackageBundle {
+  bundleVersion: "1.0";
+  `package`: SpecPackageIntakeRequest;
+  signature: PackageSignature;
+  bundleSha256: string;
+}
+
+model PeerAuthHeaders {
+  @header("x-correspondence-origin")
+  originId: string;
+
+  @header("x-correspondence-key-id")
+  keyId?: string;
+
+  @header("x-correspondence-timestamp")
+  timestamp?: string;
+
+  @header("x-correspondence-signature")
+  signature?: string;
 }
 
 model ContractVectorObservation {
@@ -259,6 +320,22 @@ interface CorrespondenceApi {
     @query revisions?: string,
   ): PeerDiscoveryResponse | {
     @statusCode statusCode: 401 | 403 | 409;
+    @body error: { error: string; code: string };
+  };
+
+  @post
+  @route("/admissions/evaluate")
+  evaluateVisitingAdmission(
+    @header("x-correspondence-origin") callerOrigin: string,
+    @body request: VisitingAdmissionRequest,
+  ): {
+    @statusCode statusCode: 200;
+    @body verdict: VisitingAdmissionVerdict;
+  } | {
+    @statusCode statusCode: 409;
+    @body verdict: VisitingAdmissionVerdict;
+  } | {
+    @statusCode statusCode: 400 | 401 | 403;
     @body error: { error: string; code: string };
   };
 

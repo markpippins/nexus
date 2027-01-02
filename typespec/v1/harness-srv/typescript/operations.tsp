@@ -52,4 +52,44 @@ namespace org.nexus.harnesssrv {
   @get
   @doc("Health check; verifies PostgreSQL and Redis connectivity.")
   op health(): HealthResponse | HarnessErrorResponse;
+
+  // ========================================================================
+  // Portable Governed Jobs (JH-01..JH-03)
+  // ========================================================================
+
+  @route("/jobs")
+  @post
+  @doc("Submit a portable governed harness job (jh.v1). Returns 202 Accepted on admission, 200 OK on idempotent reconciliation, 403 ADMISSION_DENIED on policy/issuer refusal, or 429 CAPACITY_DENIED on atomic reservation denial.")
+  op submitJob(@body body: HarnessJobRequest):
+    | { @statusCode statusCode: 202; @body body: HarnessJobEnvelope; }
+    | { @statusCode statusCode: 200; @body body: HarnessJobEnvelope; }
+    | { @statusCode statusCode: 403; @body body: AdmissionDeniedResponse; }
+    | { @statusCode statusCode: 429; @body body: CapacityDeniedResponse; }
+    | HarnessErrorResponse;
+
+  @route("/jobs")
+  @get
+  @doc("List governed harness jobs owned by the local installation.")
+  op listJobs(): JobListResponse;
+
+  @route("/jobs/{jobId}")
+  @get
+  @doc("Inspect the authoritative envelope of a governed harness job by durable job ID.")
+  op getJob(@path jobId: string): HarnessJobEnvelope | HarnessErrorResponse;
+
+  @route("/jobs/{jobId}/events")
+  @get
+  @doc("Replay monotonically sequenced lifecycle events for a job after an optional cursor.")
+  op getJobEvents(
+    @path jobId: string,
+    @query afterSequence?: int64,
+  ): JobEventsResponse | HarnessErrorResponse;
+
+  @route("/jobs/{jobId}/interrupt")
+  @post
+  @doc("Interrupt an active governed harness job; terminal jobs remain immutable.")
+  op interruptJob(
+    @path jobId: string,
+    @body body?: JobInterruptRequest,
+  ): HarnessJobEnvelope | HarnessErrorResponse;
 }

@@ -100,11 +100,24 @@ public final class CorrespondenceModels {
                     rawDispatches, mutations);
         }
     }
-
     private static String formatInstant(Instant instant) {
         return instant == null ? null : java.time.format.DateTimeFormatter
                 .ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
                 .withZone(java.time.ZoneOffset.UTC)
                 .format(instant);
     }
+    public record PublishedContractSummary(String contractName, String version, List<String> approvedFields,
+                                           int maxPageSize, String verificationState) {}
+    public record RoleOpportunitySummary(String opportunityId, String role, String scope, String channel,
+                                         String requiredDoctrineDigest, int maxTtlSeconds, int maxBudgetUnits,
+                                         String classification, String verificationState) {}
+    public record PeerDiscoveryResponse(String peerInstanceId, String audience, String policyVersion,
+                                        String negotiatedRevision, List<PublishedContractSummary> contracts,
+                                        List<RoleOpportunitySummary> opportunities, boolean claimsAutoTrusted,
+                                        boolean directDotsAdvertised, boolean ambientAccessGranted) {}
+    public record VisitingAdmissionRequest(String originInstanceId, String homeLeaseRef, String role,
+                                           String requestedScope, String channel, int ttlSeconds,
+                                           int budgetUnits, String presentedDoctrineDigest) {}
+    public record VisitingAdmissionVerdict(String verdict, String reason, boolean ambientAccessGranted,
+                                           int automaticWorkCommissioned, String opportunityId) {}
 }

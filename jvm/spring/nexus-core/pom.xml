@@ -53,6 +53,7 @@
         <module>nexus-core-shrapnel</module>
         <module>nexus-core-nebula</module>
         <module>nexus-core-boot</module>
+        <module>nexus-core-harness</module>
         <module>nexus-core-app</module>
     </modules>
 
@@ -94,6 +95,11 @@
             <dependency>
                 <groupId>org.nexus.core</groupId>
                 <artifactId>nexus-core-boot</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.nexus.core</groupId>
+                <artifactId>nexus-core-harness</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

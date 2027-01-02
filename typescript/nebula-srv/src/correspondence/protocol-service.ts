@@ -45,6 +45,66 @@ export interface CapabilityDescriptor {
   privateMemberCount?: number;
 }
 
+export interface RoleOpportunityDescriptor {
+  opportunityId: string;
+  role: string;
+  scope: string;
+  channel: string;
+  requiredDoctrineDigest: string;
+  maxTtlSeconds: number;
+  maxBudgetUnits: number;
+  classification: ClassificationLevel;
+  locallyVerified: boolean;
+  verifiedAt?: string;
+  disclosable: boolean;
+  /** Optional explicit peer allowlist; if provided, only listed peers may see this opportunity. */
+  authorizedPeers?: string[];
+  /** Internal-only metadata that must NEVER be exported to peers. */
+  internalEndpoint?: string;
+  internalCredentials?: string;
+  internalRoleAssignments?: string[];
+  privateMemberCount?: number;
+}
+
+export interface RoleOpportunitySummary {
+  opportunityId: string;
+  role: string;
+  scope: string;
+  channel: string;
+  requiredDoctrineDigest: string;
+  maxTtlSeconds: number;
+  maxBudgetUnits: number;
+  classification: ClassificationLevel;
+  verificationState: 'locally_verified' | 'unverified_claim';
+}
+
+export interface VisitingAdmissionRequest {
+  originInstanceId: string;
+  homeLeaseRef: string;
+  role: string;
+  requestedScope: string;
+  channel: string;
+  ttlSeconds: number;
+  budgetUnits: number;
+  presentedDoctrineDigest: string;
+}
+
+export interface VisitingAdmissionVerdict {
+  verdict: 'admitted' | 'denied';
+  reason: string;
+  ambientAccessGranted: false;
+  automaticWorkCommissioned: 0;
+  opportunityId?: string;
+}
+
+export interface VisitingAdmissionOutcome {
+  status: number;
+  ok: boolean;
+  code?: string;
+  error?: string;
+  verdict?: VisitingAdmissionVerdict;
+}
+
 export interface PeerBinding {
   peerInstanceId: string;
   audience: string;
@@ -60,6 +120,20 @@ export interface PeerBinding {
   policyVersion: string;
   evidenceFreshnessMaxAgeMs: number;
   exportPolicy: 'allow_offline_package' | 'online_only' | 'deny';
+  /** Optional visiting-role allowlist; fail-closed if neither allowedRoles nor peer-scoped opportunities is set. */
+  allowedRoles?: string[];
+  /** Optional visiting-scope allowlist; if provided, advertised opportunities must match an allowed scope. */
+  allowedScopes?: string[];
+  /** Optional peer-scoped visiting role opportunities. */
+  opportunities?: RoleOpportunityDescriptor[];
+  /** Optional cryptographic peer authentication scheme (Ed25519 primary, HMAC-SHA256 fallback). */
+  authScheme?: 'ed25519' | 'hmac-sha256';
+  /** Optional key identifier bound to this peer credential. */
+  keyId?: string;
+  /** Optional SPKI PEM public key for Ed25519 verification. */
+  publicKeyPem?: string;
+  /** Optional environment variable name holding the HMAC-SHA256 shared key (never a literal secret). */
+  secretEnvRef?: string;
 }
 
 export interface PublishedContractView {
@@ -81,6 +155,7 @@ export interface PeerDiscoveryOutcome {
     policyVersion: string;
     negotiatedRevision: string;
     contracts: PublishedContractView[];
+    opportunities: RoleOpportunitySummary[];
     claimsAutoTrusted: false;
     directDotsAdvertised: false;
     ambientAccessGranted: false;
@@ -100,6 +175,7 @@ export interface RemoteDeclarationClaim {
 export class PeerDiscoveryRegistry {
   private bindings = new Map<string, PeerBinding>();
   private capabilities = new Map<string, CapabilityDescriptor>();
+  private opportunities = new Map<string, RoleOpportunityDescriptor>();
   private remoteClaims: RemoteDeclarationClaim[] = [];
   private usageByPeer = new Map<string, number>();
 
@@ -125,6 +201,10 @@ export class PeerDiscoveryRegistry {
     this.capabilities.set(`${cap.contractName}@${cap.version}`, { ...cap });
   }
 
+  registerOpportunity(opp: RoleOpportunityDescriptor): void {
+    this.opportunities.set(opp.opportunityId, { ...opp });
+  }
+
   /** Record a remote peer's self-declaration strictly as an unverified attributed claim. */
   recordRemoteDeclaration(originPeerId: string, contractName: string, version: string, declaredAt: string): RemoteDeclarationClaim {
     const claim: RemoteDeclarationClaim = {
@@ -147,6 +227,11 @@ export class PeerDiscoveryRegistry {
   isEnrolledPeer(peerInstanceId: string): boolean {
     const b = this.bindings.get(peerInstanceId);
     return Boolean(b && !b.revoked);
+  }
+
+  getBinding(peerInstanceId: string): PeerBinding | undefined {
+    const b = this.bindings.get(peerInstanceId);
+    return b ? { ...b } : undefined;
   }
 
   private authorizeBinding(
@@ -174,6 +259,76 @@ export class PeerDiscoveryRegistry {
   }
 
   /**
+   * Filter candidate visiting-role opportunities through a peer's enrolled PeerBinding.
+   * Fails closed (advertises zero opportunities) when peer authorization is omitted.
+   * Never leaks internalEndpoint, internalCredentials, internalRoleAssignments, or privateMemberCount.
+   */
+  private filterOpportunitiesForBinding(binding: PeerBinding, nowMs: number): RoleOpportunitySummary[] {
+    const candidates: Array<{ opp: RoleOpportunityDescriptor; peerScoped: boolean }> = [];
+    const seenIds = new Set<string>();
+    for (const opp of binding.opportunities ?? []) {
+      if (!seenIds.has(opp.opportunityId)) {
+        seenIds.add(opp.opportunityId);
+        candidates.push({ opp, peerScoped: true });
+      }
+    }
+    for (const opp of this.opportunities.values()) {
+      if (!seenIds.has(opp.opportunityId)) {
+        seenIds.add(opp.opportunityId);
+        candidates.push({ opp, peerScoped: false });
+      }
+    }
+
+    const prepared: RoleOpportunitySummary[] = [];
+    for (const { opp, peerScoped } of candidates) {
+      if (!opp.disclosable) continue;
+      if (!opp.scope || opp.scope.trim() === '' || opp.scope === 'default') continue;
+      if (CLASSIFICATION_RANK[opp.classification] > CLASSIFICATION_RANK[binding.classificationCeiling]) continue;
+
+      // Explicit peer allowlist on the opportunity always applies if present.
+      if (opp.authorizedPeers !== undefined && !opp.authorizedPeers.includes(binding.peerInstanceId)) {
+        continue;
+      }
+
+      // Fail closed when peer authorization is omitted on instance-level opportunities:
+      // peer must either be listed in opp.authorizedPeers or have non-empty binding.allowedRoles.
+      if (!peerScoped) {
+        const explicitlyAuthorizedByOpp = Boolean(opp.authorizedPeers?.includes(binding.peerInstanceId));
+        const hasRoleGrant = Array.isArray(binding.allowedRoles) && binding.allowedRoles.length > 0;
+        if (!explicitlyAuthorizedByOpp && !hasRoleGrant) {
+          continue;
+        }
+      }
+
+      if (binding.allowedRoles !== undefined && !binding.allowedRoles.includes(opp.role)) {
+        continue;
+      }
+      if (binding.allowedScopes !== undefined && !binding.allowedScopes.includes(opp.scope)) {
+        continue;
+      }
+
+      const isFresh =
+        opp.locallyVerified &&
+        opp.verifiedAt !== undefined &&
+        nowMs - Date.parse(opp.verifiedAt) <= binding.evidenceFreshnessMaxAgeMs;
+
+      prepared.push({
+        opportunityId: opp.opportunityId,
+        role: opp.role,
+        scope: opp.scope,
+        channel: opp.channel,
+        requiredDoctrineDigest: opp.requiredDoctrineDigest,
+        maxTtlSeconds: opp.maxTtlSeconds,
+        maxBudgetUnits: opp.maxBudgetUnits,
+        classification: opp.classification,
+        verificationState: isFresh ? 'locally_verified' : 'unverified_claim',
+      });
+    }
+
+    return prepared.sort((a, b) => a.opportunityId.localeCompare(b.opportunityId));
+  }
+
+  /**
    * Perform purpose-limited discovery with authorization BEFORE preparation
    * and AGAIN AT RESPONSE RELEASE (optional `beforeReleaseHook` lets tests mutate policy mid-flight).
    */
@@ -186,7 +341,7 @@ export class PeerDiscoveryRegistry {
   }): PeerDiscoveryOutcome {
     const nowIso = params.nowIso ?? new Date().toISOString();
     const pre = this.authorizeBinding(params.authenticatedPeerId, params.audience, nowIso);
-    if (!pre.ok) {
+    if ('error' in pre) {
       return { status: pre.status, ok: false, code: pre.code, error: pre.error };
     }
     const prePolicyVersion = pre.binding.policyVersion;
@@ -230,6 +385,8 @@ export class PeerDiscoveryRegistry {
       });
     }
 
+    const preparedOpportunities = this.filterOpportunitiesForBinding(pre.binding, nowMs);
+
     // Simulate mid-flight policy change if hook provided
     if (params.beforeReleaseHook) {
       params.beforeReleaseHook();
@@ -237,7 +394,7 @@ export class PeerDiscoveryRegistry {
 
     // Re-check authorization at response release (withhold cached/prepared data if policy tightened or revoked)
     const release = this.authorizeBinding(params.authenticatedPeerId, params.audience, nowIso);
-    if (!release.ok) {
+    if ('error' in release) {
       return { status: release.status, ok: false, code: release.code, error: release.error };
     }
     if (release.binding.policyVersion !== prePolicyVersion) {
@@ -260,9 +417,133 @@ export class PeerDiscoveryRegistry {
         policyVersion: release.binding.policyVersion,
         negotiatedRevision,
         contracts: prepared.sort((a, b) => a.contractName.localeCompare(b.contractName)),
+        opportunities: preparedOpportunities,
         claimsAutoTrusted: false,
         directDotsAdvertised: false,
         ambientAccessGranted: false,
+      },
+    };
+  }
+
+  /**
+   * NC-04 Visiting-Lease Admission Evaluation (pure, deterministic, non-commissioning).
+   * Validates the visiting request against the authenticated PeerBinding and its advertised opportunities.
+   *
+   * Status codes:
+   * - 401: missing authenticated peer header
+   * - 403: peer unenrolled/revoked/expired, originInstanceId mismatch, or policy changed at release
+   * - 400: malformed admission request
+   * - 409: deterministic admission denial (default scope, unadvertised opportunity, TTL/budget ceiling, doctrine digest mismatch)
+   * - 200: deterministic admission verdict (ambientAccessGranted: false, automaticWorkCommissioned: 0)
+   */
+  evaluateVisitingAdmission(params: {
+    authenticatedPeerId: string;
+    request: VisitingAdmissionRequest;
+    nowIso?: string;
+    beforeReleaseHook?: () => void;
+  }): VisitingAdmissionOutcome {
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    if (!params.authenticatedPeerId) {
+      return { status: 401, ok: false, code: 'UNAUTHORIZED', error: 'Authenticated peer identity required' };
+    }
+    const binding = this.bindings.get(params.authenticatedPeerId);
+    const nowMs = Date.parse(nowIso);
+    if (
+      !binding ||
+      binding.revoked ||
+      Number.isNaN(nowMs) ||
+      nowMs < Date.parse(binding.validFrom) ||
+      nowMs >= Date.parse(binding.validUntil)
+    ) {
+      return { status: 403, ok: false, code: 'DISCLOSURE_DENIED', error: 'Access denied' };
+    }
+    const req = params.request;
+    if (!req || typeof req !== 'object') {
+      return { status: 400, ok: false, code: 'INVALID_ADMISSION_REQUEST', error: 'Admission request payload is required' };
+    }
+    if (req.originInstanceId !== params.authenticatedPeerId) {
+      return { status: 403, ok: false, code: 'ORIGIN_MISMATCH', error: 'Access denied' };
+    }
+    if (
+      typeof req.homeLeaseRef !== 'string' || !req.homeLeaseRef.trim() ||
+      typeof req.role !== 'string' || !req.role.trim() ||
+      typeof req.requestedScope !== 'string' || !req.requestedScope.trim() ||
+      typeof req.channel !== 'string' || !req.channel.trim() ||
+      typeof req.presentedDoctrineDigest !== 'string' || !req.presentedDoctrineDigest.trim() ||
+      typeof req.ttlSeconds !== 'number' || !Number.isFinite(req.ttlSeconds) || req.ttlSeconds <= 0 ||
+      typeof req.budgetUnits !== 'number' || !Number.isFinite(req.budgetUnits) || req.budgetUnits <= 0
+    ) {
+      return {
+        status: 400,
+        ok: false,
+        code: 'INVALID_ADMISSION_REQUEST',
+        error: 'originInstanceId, homeLeaseRef, role, requestedScope, channel, positive ttlSeconds/budgetUnits, and presentedDoctrineDigest are required',
+      };
+    }
+
+    const prePolicyVersion = binding.policyVersion;
+
+    const deny = (reason: string, opportunityId?: string): VisitingAdmissionOutcome => ({
+      status: 409,
+      ok: false,
+      code: reason,
+      verdict: {
+        verdict: 'denied',
+        reason,
+        ambientAccessGranted: false,
+        automaticWorkCommissioned: 0,
+        ...(opportunityId ? { opportunityId } : {}),
+      },
+    });
+
+    if (req.requestedScope === 'default') {
+      return deny('DEFAULT_SCOPE_FORBIDDEN');
+    }
+
+    const advertised = this.filterOpportunitiesForBinding(binding, nowMs);
+    const matched = advertised.find(
+      (opp) => opp.role === req.role && opp.scope === req.requestedScope && opp.channel === req.channel,
+    );
+    if (!matched) {
+      return deny('OPPORTUNITY_NOT_ADVERTISED');
+    }
+
+    if (req.ttlSeconds > matched.maxTtlSeconds) {
+      return deny('TTL_EXCEEDS_CEILING', matched.opportunityId);
+    }
+    if (req.budgetUnits > matched.maxBudgetUnits) {
+      return deny('BUDGET_EXCEEDS_CEILING', matched.opportunityId);
+    }
+    if (req.presentedDoctrineDigest !== matched.requiredDoctrineDigest) {
+      return deny('DOCTRINE_DIGEST_MISMATCH', matched.opportunityId);
+    }
+
+    if (params.beforeReleaseHook) {
+      params.beforeReleaseHook();
+    }
+
+    const releaseBinding = this.bindings.get(params.authenticatedPeerId);
+    if (
+      !releaseBinding ||
+      releaseBinding.revoked ||
+      nowMs < Date.parse(releaseBinding.validFrom) ||
+      nowMs >= Date.parse(releaseBinding.validUntil)
+    ) {
+      return { status: 403, ok: false, code: 'DISCLOSURE_DENIED', error: 'Access denied' };
+    }
+    if (releaseBinding.policyVersion !== prePolicyVersion) {
+      return { status: 403, ok: false, code: 'POLICY_CHANGED_AT_RELEASE', error: 'Access denied' };
+    }
+
+    return {
+      status: 200,
+      ok: true,
+      verdict: {
+        verdict: 'admitted',
+        reason: 'ADMITTED',
+        ambientAccessGranted: false,
+        automaticWorkCommissioned: 0,
+        opportunityId: matched.opportunityId,
       },
     };
   }
@@ -271,22 +552,24 @@ export class PeerDiscoveryRegistry {
 export interface CorrespondencePeersConfig {
   peers?: PeerBinding[];
   capabilities?: CapabilityDescriptor[];
+  opportunities?: RoleOpportunityDescriptor[];
 }
 
 /**
- * Load locally enrolled peer bindings and publishable capabilities from a JSON file.
- * Fails closed (registers nothing) if filePath is empty or does not exist.
+ * Load locally enrolled peer bindings, publishable capabilities, and visiting-role opportunities
+ * from a JSON file. Fails closed (registers nothing) if filePath is empty or does not exist.
  */
 export function loadCorrespondencePeersConfig(
   filePath: string | undefined,
   registry: PeerDiscoveryRegistry,
-): { peersLoaded: number; capabilitiesLoaded: number } {
+): { peersLoaded: number; capabilitiesLoaded: number; opportunitiesLoaded: number } {
   if (!filePath || !fs.existsSync(filePath)) {
-    return { peersLoaded: 0, capabilitiesLoaded: 0 };
+    return { peersLoaded: 0, capabilitiesLoaded: 0, opportunitiesLoaded: 0 };
   }
   const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CorrespondencePeersConfig;
   let peersLoaded = 0;
   let capabilitiesLoaded = 0;
+  let opportunitiesLoaded = 0;
   for (const peer of raw.peers ?? []) {
     registry.enrollPeer(peer);
     peersLoaded++;
@@ -295,7 +578,11 @@ export function loadCorrespondencePeersConfig(
     registry.registerCapability(cap);
     capabilitiesLoaded++;
   }
-  return { peersLoaded, capabilitiesLoaded };
+  for (const opp of raw.opportunities ?? []) {
+    registry.registerOpportunity(opp);
+    opportunitiesLoaded++;
+  }
+  return { peersLoaded, capabilitiesLoaded, opportunitiesLoaded };
 }
 
 // ============================================================================
