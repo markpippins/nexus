@@ -21,9 +21,11 @@ import { projectionsRouter } from "./routes/projections";
 import { insertLog } from "./db";
 import { startHeartbeat } from "heartbeat-client";
 import { app } from "./app";
+import { heartbeatServiceId } from "./heartbeat";
 
 const PORT = parseInt(process.env.TACKLE_SRV_PORT || "3410", 10);
 const HOST = process.env.TACKLE_SRV_HOST || "127.0.0.1";
+const HEARTBEAT_SERVICE_ID = heartbeatServiceId();
 
 // ── Process-level safety net ─────────────────────────────────────
 process.on('uncaughtException', (err: Error & { code?: string }) => {
@@ -54,12 +56,14 @@ async function start() {
     console.log(`Health: http://${HOST}:${PORT}/health`);
     console.log(`AI Config: http://${HOST}:${PORT}/config/ai`);
 
-    startHeartbeat({
-      serviceId: 119,
-      serviceName: 'tackle-srv',
-      interval: 30,
-      log: (...args: any[]) => console.log(new Date().toISOString(), '[heartbeat tackle-srv]', ...args),
-    });
+    if (HEARTBEAT_SERVICE_ID > 0) {
+      startHeartbeat({
+        serviceId: HEARTBEAT_SERVICE_ID,
+        serviceName: 'tackle-srv',
+        interval: 30,
+        log: (...args: any[]) => console.log(new Date().toISOString(), '[heartbeat tackle-srv]', ...args),
+      });
+    }
   });
 
   server.on('error', (err: NodeJS.ErrnoException) => {
