@@ -178,7 +178,8 @@ public class JdbcBootServicesRepository implements BootServicesPort {
     public List<Map<String, Object>> listForums() {
         return jdbc.query(
                 "SELECT id, name, slug, description, sort_order, thread_count, comment_count " +
-                "FROM assembly.forum_list_v WHERE expiration_dt IS NULL ORDER BY sort_order, name",
+                "FROM assembly.forum_list_v WHERE (expiration_dt = 'infinity'::timestamptz OR expiration_dt > now()) " +
+                "ORDER BY sort_order, name",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", String.valueOf(rs.getObject("id")));
@@ -200,7 +201,7 @@ public class JdbcBootServicesRepository implements BootServicesPort {
                 "SELECT post_id, title, post_created, text, role, model, user_id, alias, " +
                 "forum_slug, forum_name, reply_count, last_reply_at, rating " +
                 "FROM assembly.thread_list_v " +
-                "WHERE forum_slug = ? AND expiration_dt IS NULL " +
+                "WHERE forum_slug = ? AND (expiration_dt = 'infinity'::timestamptz OR expiration_dt > now()) " +
                 "ORDER BY post_created DESC LIMIT ? OFFSET ?",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
@@ -225,7 +226,7 @@ public class JdbcBootServicesRepository implements BootServicesPort {
     public Optional<Map<String, Object>> getThread(String threadId) {
         Optional<Map<String, Object>> postOpt = jdbc.query(
                 "SELECT id, title, text, created, role, model, posted_by_id, rating " +
-                "FROM assembly.posts WHERE id = ?::uuid AND expiration_dt IS NULL",
+                "FROM assembly.posts WHERE id = ?::uuid AND (expiration_dt = 'infinity'::timestamptz OR expiration_dt > now())",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", String.valueOf(rs.getObject("id")));
@@ -243,7 +244,7 @@ public class JdbcBootServicesRepository implements BootServicesPort {
         List<Map<String, Object>> comments = jdbc.query(
                 "SELECT c.id, c.text, c.created, c.parent_id, c.role, c.model, c.posted_by_id, u.alias " +
                 "FROM assembly.comments c LEFT JOIN assembly.users u ON u.id = c.posted_by_id " +
-                "WHERE c.post_id = ?::uuid AND c.expiration_dt IS NULL ORDER BY c.created ASC",
+                "WHERE c.post_id = ?::uuid AND (c.expiration_dt = 'infinity'::timestamptz OR c.expiration_dt > now()) ORDER BY c.created ASC",
                 (rs, i) -> {
                     Map<String, Object> c = new LinkedHashMap<>();
                     c.put("id", String.valueOf(rs.getObject("id")));
