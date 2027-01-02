@@ -1257,6 +1257,79 @@ class Boot:
         return self.report()
 
 
+def discover_peer(
+    url: str,
+    audience: str,
+    origin_instance: str,
+    revisions: str = "1.0",
+    as_json: bool = False,
+) -> int:
+    """Opt-in read-only NC-04 peer discovery (--discover-peer).
+
+    Queries GET <url>/api/correspondence/discovery, prints advertised visiting-role
+    opportunities and required doctrine digests, and exits cleanly WITHOUT issuing
+    leases, mutating pointers, or writing any local state.
+    """
+    base = url.rstrip("/")
+    query = f"audience={_url_quote(audience, safe='')}&revisions={_url_quote(revisions, safe=',')}"
+    endpoint = f"{base}/api/correspondence/discovery?{query}"
+    req = urllib.request.Request(
+        endpoint,
+        method="GET",
+        headers={
+            "Accept": "application/json",
+            "x-correspondence-origin": origin_instance,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        print(
+            f"ERROR: peer discovery refused (HTTP {exc.code}) from {endpoint}: {body or exc.reason}",
+            file=sys.stderr,
+        )
+        return 1
+    except Exception as exc:
+        print(f"ERROR: peer discovery failed for {endpoint}: {exc}", file=sys.stderr)
+        return 1
+
+    peer_id = data.get("peerInstanceId", origin_instance)
+    policy_ver = data.get("policyVersion", "unknown")
+    negotiated_rev = data.get("negotiatedRevision", revisions)
+    contracts = data.get("contracts") or []
+    opportunities = data.get("opportunities") or []
+
+    print(
+        f"== peer discovery (read-only, NC-04) ==\n"
+        f"  endpoint: {base}\n"
+        f"  origin: {peer_id} | audience: {data.get('audience', audience)} | "
+        f"policy: {policy_ver} | revision: {negotiated_rev}\n"
+        f"  contracts: {len(contracts)} | visiting opportunities: {len(opportunities)}"
+    )
+    if not opportunities:
+        print("  opportunities: (none advertised)")
+    else:
+        for opp in opportunities:
+            print(
+                f"  - [{opp.get('opportunityId', '?')}] "
+                f"role={opp.get('role', '?')} scope={opp.get('scope', '?')} "
+                f"channel={opp.get('channel', '?')} "
+                f"ttl<={opp.get('maxTtlSeconds', '?')}s budget<={opp.get('maxBudgetUnits', '?')} "
+                f"class={opp.get('classification', '?')} state={opp.get('verificationState', '?')}\n"
+                f"      requiredDoctrineDigest={opp.get('requiredDoctrineDigest', '')}"
+            )
+    if as_json:
+        print(json.dumps(data, indent=2))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="freebuff-boot.py",
@@ -1264,7 +1337,7 @@ def main(argv: list[str]) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__.split("Usage:")[0],
     )
-    ap.add_argument("--role", "-r", required=True, help="role name (e.g. engineer, DBA)")
+    ap.add_argument("--role", "-r", default=None, help="role name (e.g. engineer, DBA; required unless --discover-peer is set)")
     ap.add_argument("--model", default=os.environ.get("NEXUS_AGENT_MODEL", "freebuff/agent"),
                     help="model ID recorded on the lease and clock-in")
     ap.add_argument("--channel", default=DEFAULT_CHANNEL, help=f"lease channel (default {DEFAULT_CHANNEL})")
@@ -1342,7 +1415,27 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--nexus-core-url", default=os.environ.get("NEXUS_CORE_URL"),
                     help="single-endpoint Gestalt JVM nexus-core base URL (env NEXUS_CORE_URL; "
                          "uses direct REST without MCP/TS services)")
+    ap.add_argument("--discover-peer", metavar="URL", default=None,
+                    help="opt-in read-only NC-04 peer discovery: query GET <URL>/api/correspondence/discovery, "
+                         "print advertised visiting opportunities and required doctrine digests, and exit "
+                         "without issuing leases, mutating pointers, or writing local state")
+    ap.add_argument("--peer-audience", default=os.environ.get("NEXUS_PEER_AUDIENCE", "nexus-local"),
+                    help="target audience for --discover-peer (default env NEXUS_PEER_AUDIENCE or nexus-local)")
+    ap.add_argument("--origin-instance", default=os.environ.get("NEXUS_INSTANCE_ID", "nexus-local"),
+                    help="caller origin instance ID sent in x-correspondence-origin for --discover-peer "
+                         "(default env NEXUS_INSTANCE_ID or nexus-local)")
     args = ap.parse_args(argv)
+
+    if args.discover_peer:
+        return discover_peer(
+            url=args.discover_peer,
+            audience=args.peer_audience,
+            origin_instance=args.origin_instance,
+            as_json=args.json,
+        )
+
+    if not args.role:
+        ap.error("the following arguments are required: --role/-r")
 
     if not args.nexus_core_url and McpClient is None:
         print(f"ERROR: nebula-mcp-client library not importable: {_MCP_IMPORT_ERROR}", file=sys.stderr)

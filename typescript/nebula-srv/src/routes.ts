@@ -10740,7 +10740,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
     res.status(result.status).json(result.body);
   });
 
-  // GET /api/correspondence/discovery — NC-04 peer-scoped capability discovery within local disclosure policy
+  // GET /api/correspondence/discovery — NC-04 peer-scoped capability & role opportunity discovery
   router.get('/correspondence/discovery', (req: Request, res: Response) => {
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
@@ -10755,6 +10755,18 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
       requestedRevisions: revisions,
     });
     res.status(result.status).json(result.ok ? result.response : { error: result.error, code: result.code });
+  });
+
+  // POST /api/correspondence/admissions/evaluate — NC-04 deterministic non-commissioning visiting-lease admission
+  router.post('/correspondence/admissions/evaluate', (req: Request, res: Response) => {
+    const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
+      ? req.headers['x-correspondence-origin'].trim()
+      : '';
+    const result = peerDiscovery.evaluateVisitingAdmission({
+      authenticatedPeerId: callerOrigin,
+      request: req.body,
+    });
+    res.status(result.status).json(result.verdict ?? { error: result.error, code: result.code });
   });
 
   // POST /api/correspondence/inquiries/compile — NC-05 local slash command compiler (read-only, zero mutations)
