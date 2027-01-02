@@ -14,7 +14,7 @@ import { fetchSubstance, substanceToCamel } from './substance-proxy';
 import { CrossReferenceType } from './crossref-taxonomy';
 import { normalizeTags } from './tagNormalizer';
 import { expandTags } from './tagExpansion';
-import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, artifactProvenanceLimiter, attestationsLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter, roleLeasesLimiter, workRequestDispenseLimiter } from './limiter';
+import { agentRecordCreateLimiter, agentRecordPatchLimiter, agentRecordPointLimiter, artifactProvenanceLimiter, attestationsLimiter, correspondenceLimiter, fleetReleaseLimiter, nativeWorkRequestLimiter, requirementCompileLimiter, requirementDeleteCascadeLimiter, requirementMoveLimiter, roleLeasesLimiter, workRequestDispenseLimiter } from './limiter';
 import { fleetReleaseHandlers } from './fleet-release';
 import { routingTagErrorMessage, routingCaseErrorMessage } from './routing-tags';
 import { blankRecordError, bodyRequiredError, normalizeHarnessJobId } from './agent-record-write-guard';
@@ -10740,7 +10740,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects)
   // Principal is derived strictly from authenticated header (never from untrusted payload fields).
-  router.post('/correspondence/reports', (req: Request, res: Response) => {
+  router.post('/correspondence/reports', correspondenceLimiter, (req: Request, res: Response) => {
     if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim() || undefined
@@ -10754,7 +10754,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval
-  router.get('/correspondence/receipts/:receiptId', (req: Request, res: Response) => {
+  router.get('/correspondence/receipts/:receiptId', correspondenceLimiter, (req: Request, res: Response) => {
     if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim() || undefined
@@ -10764,7 +10764,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // GET /api/correspondence/discovery — NC-04 peer-scoped capability & role opportunity discovery
-  router.get('/correspondence/discovery', (req: Request, res: Response) => {
+  router.get('/correspondence/discovery', correspondenceLimiter, (req: Request, res: Response) => {
     if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
@@ -10782,7 +10782,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // POST /api/correspondence/admissions/evaluate — NC-04 deterministic non-commissioning visiting-lease admission
-  router.post('/correspondence/admissions/evaluate', (req: Request, res: Response) => {
+  router.post('/correspondence/admissions/evaluate', correspondenceLimiter, (req: Request, res: Response) => {
     if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
@@ -10809,7 +10809,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   });
 
   // POST /api/correspondence/packages — NC-06 specification + as-of governing decisions package intake
-  router.post('/correspondence/packages', (req: Request, res: Response) => {
+  router.post('/correspondence/packages', correspondenceLimiter, (req: Request, res: Response) => {
     if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
