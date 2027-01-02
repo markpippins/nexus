@@ -341,7 +341,7 @@ export class PeerDiscoveryRegistry {
   }): PeerDiscoveryOutcome {
     const nowIso = params.nowIso ?? new Date().toISOString();
     const pre = this.authorizeBinding(params.authenticatedPeerId, params.audience, nowIso);
-    if (!pre.ok) {
+    if ('error' in pre) {
       return { status: pre.status, ok: false, code: pre.code, error: pre.error };
     }
     const prePolicyVersion = pre.binding.policyVersion;
@@ -394,7 +394,7 @@ export class PeerDiscoveryRegistry {
 
     // Re-check authorization at response release (withhold cached/prepared data if policy tightened or revoked)
     const release = this.authorizeBinding(params.authenticatedPeerId, params.audience, nowIso);
-    if (!release.ok) {
+    if ('error' in release) {
       return { status: release.status, ok: false, code: release.code, error: release.error };
     }
     if (release.binding.policyVersion !== prePolicyVersion) {
