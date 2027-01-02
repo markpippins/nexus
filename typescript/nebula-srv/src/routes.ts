@@ -58,6 +58,7 @@ import {
   CompatibilityAssessor,
   GestaltReferralProjector,
 } from './correspondence/protocol-service';
+import { verifyHttpPeerRequest } from './correspondence/peer-auth';
 
 export {
   camelCaseRow,
@@ -10717,9 +10718,30 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
   const compatibilityAssessor = new CompatibilityAssessor();
   const gestaltProjector = new GestaltReferralProjector(process.env.NEXUS_GESTALT_REFERRALS_STORE);
 
+  const verifyPeerRequestSignature = (req: Request, res: Response): boolean => {
+    const auth = verifyHttpPeerRequest({
+      headers: {
+        originId: typeof req.headers['x-correspondence-origin'] === 'string' ? req.headers['x-correspondence-origin'] : undefined,
+        keyId: typeof req.headers['x-correspondence-key-id'] === 'string' ? req.headers['x-correspondence-key-id'] : undefined,
+        timestamp: typeof req.headers['x-correspondence-timestamp'] === 'string' ? req.headers['x-correspondence-timestamp'] : undefined,
+        signature: typeof req.headers['x-correspondence-signature'] === 'string' ? req.headers['x-correspondence-signature'] : undefined,
+      },
+      method: req.method,
+      path: `${req.baseUrl || '/api'}${req.path}`,
+      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body,
+      peerRegistry: peerDiscovery,
+    });
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error, code: auth.code });
+      return false;
+    }
+    return true;
+  };
+
   // POST /api/correspondence/reports — bounded external observation intake (receipt only, zero side effects)
   // Principal is derived strictly from authenticated header (never from untrusted payload fields).
   router.post('/correspondence/reports', (req: Request, res: Response) => {
+    if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim() || undefined
       : undefined;
@@ -10733,6 +10755,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // GET /api/correspondence/receipts/:receiptId — origin-scoped receipt retrieval
   router.get('/correspondence/receipts/:receiptId', (req: Request, res: Response) => {
+    if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim() || undefined
       : undefined;
@@ -10742,6 +10765,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // GET /api/correspondence/discovery — NC-04 peer-scoped capability & role opportunity discovery
   router.get('/correspondence/discovery', (req: Request, res: Response) => {
+    if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
       : '';
@@ -10759,6 +10783,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // POST /api/correspondence/admissions/evaluate — NC-04 deterministic non-commissioning visiting-lease admission
   router.post('/correspondence/admissions/evaluate', (req: Request, res: Response) => {
+    if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
       : '';
@@ -10785,6 +10810,7 @@ The lease has been auto-revoked. Issue a new lease to resume work.`,
 
   // POST /api/correspondence/packages — NC-06 specification + as-of governing decisions package intake
   router.post('/correspondence/packages', (req: Request, res: Response) => {
+    if (!verifyPeerRequestSignature(req, res)) return;
     const callerOrigin = typeof req.headers['x-correspondence-origin'] === 'string'
       ? req.headers['x-correspondence-origin'].trim()
       : '';

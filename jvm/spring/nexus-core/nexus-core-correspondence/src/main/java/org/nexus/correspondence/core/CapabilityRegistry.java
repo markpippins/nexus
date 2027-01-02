@@ -55,18 +55,32 @@ public final class CapabilityRegistry {
       String policyVersion,
       Set<String> allowedRoles,
       Set<String> allowedScopes,
-      List<RoleOpportunity> opportunities
+      List<RoleOpportunity> opportunities,
+      String exportPolicy,
+      String authScheme,
+      String keyId,
+      String publicKeyPem,
+      String secretEnvRef
   ) {
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked) {
       this(peer, audience, allowed, revisions, revoked, Instant.MIN, Instant.MAX, Instant.now(), Long.MAX_VALUE, 3,
-          Map.of(), "pol-1", null, null, List.of());
+          Map.of(), "pol-1", null, null, List.of(), "deny", null, null, null, null);
     }
 
     public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
                    Instant validFrom, Instant validUntil, Instant evidenceAt, long freshnessMs,
                    int classificationCeiling, Map<String, List<String>> approvedFields) {
       this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
-          classificationCeiling, approvedFields, "pol-1", null, null, List.of());
+          classificationCeiling, approvedFields, "pol-1", null, null, List.of(), "deny", null, null, null, null);
+    }
+
+    public Binding(String peer, String audience, Set<String> allowed, Set<String> revisions, boolean revoked,
+                   Instant validFrom, Instant validUntil, Instant evidenceAt, long freshnessMs,
+                   int classificationCeiling, Map<String, List<String>> approvedFields, String policyVersion,
+                   Set<String> allowedRoles, Set<String> allowedScopes, List<RoleOpportunity> opportunities) {
+      this(peer, audience, allowed, revisions, revoked, validFrom, validUntil, evidenceAt, freshnessMs,
+          classificationCeiling, approvedFields, policyVersion, allowedRoles, allowedScopes, opportunities,
+          "deny", null, null, null, null);
     }
   }
 
@@ -86,12 +100,20 @@ public final class CapabilityRegistry {
     bindings.put(b.peer(), b);
   }
 
+  public Optional<Binding> findBinding(String peer) {
+    if (peer == null || peer.isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(bindings.get(peer));
+  }
+
   public void revoke(String p) {
     var b = bindings.get(p);
     if (b != null) {
       bindings.put(p, new Binding(b.peer(), b.audience(), b.allowed(), b.revisions(), true,
           b.validFrom(), b.validUntil(), b.evidenceAt(), b.freshnessMs(), b.classificationCeiling(),
-          b.approvedFields(), b.policyVersion(), b.allowedRoles(), b.allowedScopes(), b.opportunities()));
+          b.approvedFields(), b.policyVersion(), b.allowedRoles(), b.allowedScopes(), b.opportunities(),
+          b.exportPolicy(), b.authScheme(), b.keyId(), b.publicKeyPem(), b.secretEnvRef()));
     }
   }
 
@@ -100,7 +122,8 @@ public final class CapabilityRegistry {
     if (b != null) {
       bindings.put(p, new Binding(b.peer(), b.audience(), b.allowed(), b.revisions(), b.revoked(),
           b.validFrom(), b.validUntil(), b.evidenceAt(), b.freshnessMs(), b.classificationCeiling(),
-          b.approvedFields(), policyVersion, b.allowedRoles(), b.allowedScopes(), b.opportunities()));
+          b.approvedFields(), policyVersion, b.allowedRoles(), b.allowedScopes(), b.opportunities(),
+          b.exportPolicy(), b.authScheme(), b.keyId(), b.publicKeyPem(), b.secretEnvRef()));
     }
   }
 

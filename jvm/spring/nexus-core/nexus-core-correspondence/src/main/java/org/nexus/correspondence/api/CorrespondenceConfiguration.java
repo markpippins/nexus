@@ -87,9 +87,15 @@ public class CorrespondenceConfiguration {
             }
           }
         }
+        String exportPolicy = peer.get("exportPolicy") != null ? String.valueOf(peer.get("exportPolicy")) : "deny";
+        String authScheme = peer.get("authScheme") != null ? String.valueOf(peer.get("authScheme")) : null;
+        String keyId = peer.get("keyId") != null ? String.valueOf(peer.get("keyId")) : null;
+        String publicKeyPem = peer.get("publicKeyPem") != null ? String.valueOf(peer.get("publicKeyPem")) : null;
+        String secretEnvRef = peer.get("secretEnvRef") != null ? String.valueOf(peer.get("secretEnvRef")) : null;
         reg.bind(new CapabilityRegistry.Binding(
             id, audience, allowedContracts, revisions, revoked, validFrom, validUntil, Instant.now(),
-            freshnessMs, ceiling, approved, policyVersion, allowedRoles, allowedScopes, peerOpportunities));
+            freshnessMs, ceiling, approved, policyVersion, allowedRoles, allowedScopes, peerOpportunities,
+            exportPolicy, authScheme, keyId, publicKeyPem, secretEnvRef));
         count++;
       }
       List<Map<String, Object>> caps = (List<Map<String, Object>>) root.getOrDefault("capabilities", List.of());
